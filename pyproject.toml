@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "persona"
+version = "0.1.0"
+description = "Personal AI agent that builds a persona of a user from their own online accounts"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "kernel",      # Kernel SDK: creates and deletes cloud browsers
+    "playwright",  # drives the Kernel browser over CDP, as Kernel's docs show
+    "tinfoil",     # Tinfoil's OpenAI-compatible client (wraps the OpenAI SDK, verifies the enclave)
+]
+
+[tool.setuptools]
+packages = ["persona"]
