@@ -9,3 +9,8 @@
 6. Implement only the current step's task. No extra features.
 7. `supabase/` and `docs/` are maintained from the planning chat. Do not edit them.
 8. One branch per step, a pull request, and no direct pushes to main.
+9. Commands that run Persona code connect directly. Clear HTTPS_PROXY, https_proxy,
+   HTTP_PROXY, http_proxy, ALL_PROXY, all_proxy, NODE_EXTRA_CA_CERTS, SSL_CERT_FILE,
+   SSL_CERT_DIR, REQUESTS_CA_BUNDLE and CURL_CA_BUNDLE for that command's process only.
+   Never turn off TLS verification and never add a certificate to a trust store. If a
+   connection fails with a certificate or proxy error, stop and report it.

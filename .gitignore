@@ -10,6 +10,7 @@
 __pycache__/
 *.pyc
 .venv/
+.venv-bu/
 venv/
 
 # Local noise

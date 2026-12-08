@@ -10,7 +10,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = REPO_ROOT / ".env"
 
-REQUIRED_KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY")
+REQUIRED_KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY", "INGEST_URL", "INGEST_TOKEN")
 DEFAULT_DAILY_CAP_USD = 5.0
 
 
@@ -22,6 +22,8 @@ class ConfigError(Exception):
 class Config:
     tinfoil_api_key: str = field(repr=False)
     kernel_api_key: str = field(repr=False)
+    ingest_url: str
+    ingest_token: str = field(repr=False)
     daily_cap_usd: float = DEFAULT_DAILY_CAP_USD
 
 
@@ -70,5 +72,7 @@ def load_config(env_path: Path = ENV_PATH) -> Config:
     return Config(
         tinfoil_api_key=values["TINFOIL_API_KEY"],
         kernel_api_key=values["KERNEL_API_KEY"],
+        ingest_url=values["INGEST_URL"],
+        ingest_token=values["INGEST_TOKEN"],
         daily_cap_usd=cap,
     )
