@@ -131,10 +131,16 @@ For `ingest_batch`, also on 7 December 2026, in a transaction that was rolled ba
 
 Supabase's security advisor shows one notice, about leaked-password protection in Supabase Auth. It does not concern these tables and matters once real users sign up.
 
-Not yet checked: a real HTTP call to the endpoint. That needs `INGEST_TOKEN` to be set first.
+Over HTTP, on 7 December 2026, with the token set:
+
+- The same event sent twice returned 200 both times: one insert, then one duplicate.
+- A wrong token returned 401.
+- One row was in `events` afterwards.
+
+Not yet checked over HTTP: trace steps, danger rows and site records. Step 3 is the first caller that sends them.
 
 ## Deployment notes
 
 - The function is deployed with platform JWT checking off, because it checks `x-ingest-token` itself.
-- Until `INGEST_TOKEN` is set in the function's secrets, every call returns 503 and nothing can be written.
+- `INGEST_TOKEN` is set in the function's secrets. If it is ever missing, every call returns 503 and nothing can be written.
 - Event content is stored as plain JSON in `payload` for the test ground. Production encrypts it with per-user keys before it reaches this table.
