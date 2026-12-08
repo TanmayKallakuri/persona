@@ -1,4 +1,5 @@
-// Persona ingest endpoint: the single write path for events.
+// Persona ingest endpoint: the single write path for events, trace steps, danger rows
+// and proposed site records.
 //
 // The caller (the orchestrator, never the model) sends the shared INGEST_TOKEN in the
 // x-ingest-token header. Platform JWT checking is off for this function because it does
@@ -38,6 +39,10 @@ function databaseSecretKey(): string {
   throw new Error('no database secret key is available to this function')
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== 'POST') return reply(405, { error: 'POST only' })
 
@@ -47,34 +52,68 @@ Deno.serve(async (req: Request) => {
   const given = req.headers.get('x-ingest-token') ?? ''
   if (!(await sameToken(given, expected))) return reply(401, { error: 'invalid token' })
 
-  let body: Record<string, unknown>
+  let body: unknown
   try {
     body = await req.json()
   } catch {
     return reply(400, { error: 'body must be JSON' })
   }
+  if (!isObject(body)) return reply(400, { error: 'body must be a JSON object' })
 
-  const { user_id, site, run_id = null, events } = body ?? {}
-  if (typeof user_id !== 'string' || typeof site !== 'string' || !Array.isArray(events)) {
-    return reply(400, { error: 'user_id, site and an events array are required' })
+  const {
+    user_id = null,
+    site,
+    run_id = null,
+    events = null,
+    trace_steps = null,
+    danger = null,
+    site_record = null,
+  } = body
+
+  if (typeof site !== 'string' || site === '') return reply(400, { error: 'site is required' })
+  if (user_id !== null && typeof user_id !== 'string') {
+    return reply(400, { error: 'user_id must be a string' })
+  }
+  if (run_id !== null && typeof run_id !== 'string') {
+    return reply(400, { error: 'run_id must be a string' })
+  }
+  const lists: [string, unknown][] = [
+    ['events', events],
+    ['trace_steps', trace_steps],
+    ['danger', danger],
+  ]
+  for (const [name, value] of lists) {
+    if (value !== null && !Array.isArray(value)) {
+      return reply(400, { error: `${name} must be an array` })
+    }
+  }
+  if (site_record !== null && !isObject(site_record)) {
+    return reply(400, { error: 'site_record must be an object' })
+  }
+  if (events === null && trace_steps === null && danger === null && site_record === null) {
+    return reply(400, { error: 'send at least one of events, trace_steps, danger or site_record' })
+  }
+  if (events !== null && user_id === null) {
+    return reply(400, { error: 'user_id is required with events' })
   }
 
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, databaseSecretKey(), {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
-  const { data, error } = await admin.rpc('ingest_events', {
+  // One database call, one transaction: if any part is refused, nothing is written.
+  const { data, error } = await admin.rpc('ingest_batch', {
     p_user_id: user_id,
     p_site: site,
     p_run_id: run_id,
     p_events: events,
+    p_trace_steps: trace_steps,
+    p_danger: danger,
+    p_site_record: site_record,
   })
   if (error) return reply(400, { error: error.message })
 
-  const row = Array.isArray(data) ? data[0] : data
-  return reply(200, {
-    received: row.received,
-    inserted: row.inserted,
-    duplicates: row.received - row.inserted,
-  })
+  // Event counts stay at the top level, in the order callers already expect.
+  const { received, inserted, duplicates, ...rest } = (data ?? {}) as Record<string, unknown>
+  return reply(200, events === null ? rest : { received, inserted, duplicates, ...rest })
 })
