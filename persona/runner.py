@@ -13,7 +13,8 @@ from urllib.parse import parse_qsl, urlsplit
 
 from persona.browser import kernel_browser
 from persona.config import REPO_ROOT, Config
-from persona.gateway import Gateway, tinfoil_caller
+from persona.gateway import Gateway, caller_for
+from persona.models import Models
 from persona.spend import SpendGuard
 
 WORKER_SCRIPT = REPO_ROOT / "worker" / "run.py"
@@ -63,17 +64,27 @@ def worker_environment(
 
 
 def run_worker(
-    config: Config, guard: SpendGuard, site: str, start_url: str, extra_args: tuple[str, ...] = ()
+    config: Config,
+    guard: SpendGuard,
+    models: Models,
+    role: str,
+    site: str,
+    start_url: str,
+    extra_args: tuple[str, ...] = (),
 ) -> WorkerRun:
-    """Start the browser and the gateway, run the worker, and clean up whatever happens."""
+    """Start the browser and the gateway, run the worker, and clean up whatever happens.
+
+    The run is for one role; the gateway resolves the role to its model and provider.
+    """
     if not worker_python().is_file():
         raise RuntimeError("The worker environment .venv-bu is missing. See the README.")
 
-    call_model = tinfoil_caller(config.tinfoil_api_key)
+    provider = models.provider_for(role)
+    callers = {provider.name: caller_for(provider, config)}
     secrets = (config.tinfoil_api_key, config.kernel_api_key, config.ingest_token)
     with (
         tempfile.TemporaryDirectory(prefix="persona-run-") as folder,
-        Gateway(guard, call_model, redact=secrets) as gateway,
+        Gateway(guard, models, role, callers, redact=secrets) as gateway,
         kernel_browser(config.kernel_api_key) as cdp_url,
     ):
         workdir = Path(folder)

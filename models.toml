@@ -1,0 +1,33 @@
+# Which model each role uses, and what each model costs. No secrets belong in this file.
+# To move a role to another model, change its line under [roles].
+
+# Roles that read a user's own data. They may only use a private provider.
+private_only_roles = ["account_reader", "extractor"]
+
+[roles]
+main = "deepseek-v4-1-flash"
+site_mapper = "deepseek-v4-1-flash"
+account_reader = "deepseek-v4-1-flash"
+extractor = "deepseek-v4-1-flash"
+
+# private: true when the provider is an attested enclave.
+# api_key_setting: the Config field that holds the provider's key.
+[providers.tinfoil]
+private = true
+api_key_setting = "tinfoil_api_key"
+
+# Prices are US dollars per million tokens.
+[models."deepseek-v4-1-flash"]
+provider = "tinfoil"
+input_usd_per_million = 0.60
+output_usd_per_million = 1.45
+
+[models."kimi-k3-1-pro"]
+provider = "tinfoil"
+input_usd_per_million = 4.00
+output_usd_per_million = 20.00
+
+[models."glm-5-3"]
+provider = "tinfoil"
+input_usd_per_million = 1.80
+output_usd_per_million = 5.75
