@@ -16,4 +16,4 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["persona"]
+packages = ["persona", "persona.collectors"]
