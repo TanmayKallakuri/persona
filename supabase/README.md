@@ -82,7 +82,8 @@ Same endpoint, same header. Any mix of the four parts can go in one request, and
       "allowed": true,
       "latency_ms": 120,
       "tokens_in": 0,
-      "tokens_out": 0
+      "tokens_out": 0,
+      "model": "deepseek-v4-1-flash"
     }
   ],
   "danger": [
@@ -102,7 +103,7 @@ Same endpoint, same header. Any mix of the four parts can go in one request, and
 }
 ```
 
-- `trace_steps`: `step`, `tool` and `allowed` are required. 1 to 500 per request. A step already stored for the same run is skipped.
+- `trace_steps`: `step`, `tool` and `allowed` are required. 1 to 500 per request. A step already stored for the same run is skipped. `model` is optional: the id of the model that chose the step, as named in `models.toml`. A missing or blank `model` is stored as null.
 - `danger`: `kind` is one of `captcha`, `challenge`, `http_403`, `http_429`, `unexpected_mfa`, `tos_notice`, `blocked_action`. 1 to 50 per request. One row is kept per run, site and kind.
 - `site_record`: stored as a proposal. A new proposal replaces the last one. `approved_by`, `approved_at` and `readonly_post_allowlist` cannot be sent here: a person sets them in the database. Once a site is approved, ingest can no longer change its record.
 - The caller redacts before sending. `args_redacted`, `url` and `detail` must never hold a password, a verification code, a cookie or a session token.
@@ -137,7 +138,19 @@ Over HTTP, on 7 December 2026, with the token set:
 - A wrong token returned 401.
 - One row was in `events` afterwards.
 
-Not yet checked over HTTP: trace steps, danger rows and site records. Step 3 is the first caller that sends them.
+Over HTTP, on 8 and 9 December 2026, from the step 3 and step 3b runs:
+
+- Site records for three practice stores were stored as unapproved proposals.
+- Ten runs stored 133 trace steps.
+- One danger row was stored. It was a false alarm from the first block check and is marked `false_alarm` in its `detail`.
+
+For `model` on trace steps, on 9 December 2026, in a transaction that was rolled back:
+
+- A step sent with a model stored it. A step sent without one, or with a blank one, stored null.
+- A step sent twice for the same run was stored once.
+- The 133 steps stored before the column existed were set to `deepseek-v4-1-flash`, the only model used up to then.
+
+Not yet checked over HTTP: `model` on trace steps. The step 3b runs sent it before the column existed, so it was dropped. The next run is the first to store it.
 
 ## Deployment notes
 
