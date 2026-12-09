@@ -6,7 +6,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from persona.gateway import TOKEN_HEADER, Gateway
+from persona.models import build_models
 from persona.spend import SpendGuard
+
+MODELS = {
+    "private_only_roles": [],
+    "providers": {"tinfoil": {"private": True, "api_key_setting": "tinfoil_api_key"}},
+    "models": {
+        "model-a": {"provider": "tinfoil", "input_usd_per_million": 1.0, "output_usd_per_million": 2.0},
+        "model-b": {"provider": "tinfoil", "input_usd_per_million": 3.0, "output_usd_per_million": 4.0},
+    },
+    "roles": {
+        "main": "model-a", "site_mapper": "model-b", "account_reader": "model-a",
+        "extractor": "model-a",
+    },
+}  # fmt: skip
 
 
 def post(gateway: Gateway, token: str) -> tuple[int, dict]:
@@ -28,16 +42,27 @@ class GatewayTest(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.calls = []
 
-    def fake_model(self, messages, schema, schema_name):
-        self.calls.append(messages)
+    def fake_model(self, model_id, messages, schema, schema_name):
+        self.calls.append(model_id)
         return SimpleNamespace(
             usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
             choices=[SimpleNamespace(message=SimpleNamespace(content="hello"))],
         )
 
-    def gateway(self, cap_usd: float) -> Gateway:
+    def gateway(self, cap_usd: float, role: str = "site_mapper") -> Gateway:
         guard = SpendGuard(cap_usd=cap_usd, path=Path(self.folder.name) / "spend.json")
-        return Gateway(guard, self.fake_model)
+        models = build_models(MODELS, environ={})
+        return Gateway(guard, models, role, {"tinfoil": self.fake_model})
+
+    def test_calls_the_model_of_the_role_and_prices_it(self):
+        with self.gateway(cap_usd=1.0, role="site_mapper") as gateway:
+            self.assertEqual(post(gateway, gateway.token)[0], 200)
+            self.assertEqual(self.calls, ["model-b"])
+            # 10 tokens in at $3 per million and 5 out at $4 per million.
+            self.assertAlmostEqual(gateway.cost_usd, (10 * 3.0 + 5 * 4.0) / 1_000_000)
+        with self.gateway(cap_usd=1.0, role="main") as gateway:
+            self.assertEqual(post(gateway, gateway.token)[0], 200)
+            self.assertEqual(self.calls, ["model-b", "model-a"])
 
     def test_refuses_a_call_without_the_right_token(self):
         with self.gateway(cap_usd=1.0) as gateway:

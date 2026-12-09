@@ -57,6 +57,8 @@ def validate_site_record(record: object, site_host: str, today: date | None = No
     quote = record["agent_policy_quote"]
     if quote is not None and (not isinstance(quote, str) or len(quote.split()) >= 15):
         problems.append("agent_policy_quote is not null or under 15 words")
+    elif isinstance(quote, str) and ("\n" in quote or "\r" in quote):
+        problems.append("agent_policy_quote has a line break")
 
     if record["agent_policy_checked_at"] != (today or date.today()).isoformat():
         problems.append("agent_policy_checked_at is not today's date")

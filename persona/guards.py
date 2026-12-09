@@ -1,7 +1,9 @@
-"""The two action guards. Pure functions: nothing here imports Browser Use, Kernel or Tinfoil.
+"""The action guards and the block check. Pure functions: nothing here imports Browser Use,
+Kernel or Tinfoil.
 
 check_navigate decides whether a URL may be opened. check_click decides whether an
-element may be clicked. The worker calls them before the action runs.
+element may be clicked. The worker calls them before the action runs. block_kind decides
+whether the page that just loaded is a block.
 """
 
 from __future__ import annotations
@@ -19,6 +21,12 @@ FORBIDDEN_PATTERNS = ("addtocart", "cartadd", "checkout", "logout", "remove", "d
 NAVIGATION_BUTTON_WORDS = (
     "menu", "more", "next", "previous", "show", "expand", "close", "dismiss", "accept",
 )  # fmt: skip
+
+# Buttons with exactly one of these names (letter case and spacing aside) may also be clicked.
+NAVIGATION_BUTTON_NAMES = ("toggle navigation", "toggle menu")
+
+# A visible CAPTCHA frame is a block only when the page shows less other text than this.
+CAPTCHA_BLOCK_TEXT_CHARS = 200
 
 # Browsers read a backslash as a slash and drop control characters; Python's URL parser
 # does neither. A URL holding any of them is refused before it is parsed.
@@ -87,7 +95,9 @@ def check_click(element: dict, site_host: str, page_url: str) -> Decision:
 
     if tag == "button" or role == "button":
         words = re.findall(r"[a-z]+", name.lower())
-        if not words or words[0] not in NAVIGATION_BUTTON_WORDS or len(words) > 3:
+        by_name = " ".join(name.lower().split()) in NAVIGATION_BUTTON_NAMES
+        by_word = bool(words) and words[0] in NAVIGATION_BUTTON_WORDS and len(words) <= 3
+        if not (by_name or by_word):
             return Decision(False, "the button's name is not on the navigation allowlist")
         button_type = (element.get("type") or "").lower()
         if element.get("in_form") and button_type in ("", "submit"):
@@ -95,3 +105,25 @@ def check_click(element: dict, site_host: str, page_url: str) -> Decision:
         return Decision(True)
 
     return Decision(False, "only same-site links and navigation buttons can be clicked")
+
+
+def block_kind(probe: dict) -> str:
+    """Return the danger kind when the loaded page is a block, or "" when it is not.
+
+    probe holds: status (HTTP status of the page), challenge (the title or markers of a
+    challenge page were found), captcha_visible (a CAPTCHA frame is visible) and
+    text_chars (characters of visible text on the page, outside the CAPTCHA frame).
+    A CAPTCHA widget on a page with its own content is not a block.
+    """
+    status = probe.get("status")
+    if status == 403:
+        return "http_403"
+    if status == 429:
+        return "http_429"
+    if probe.get("challenge"):
+        return "challenge"
+    if probe.get("captcha_visible"):
+        text_chars = probe.get("text_chars")
+        if not isinstance(text_chars, int) or text_chars < CAPTCHA_BLOCK_TEXT_CHARS:
+            return "captcha"
+    return ""

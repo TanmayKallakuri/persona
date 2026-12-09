@@ -3,6 +3,9 @@
 Listens on 127.0.0.1 on a free port, behind a random token made for the run. It takes
 chat messages (and a JSON schema when one is given), calls the model inside the spend
 guard, and returns the reply with its token counts. It refuses once the cap is reached.
+
+A gateway is started for a role. It resolves the role to its model and provider from
+models.toml, so the worker never names a model.
 """
 
 from __future__ import annotations
@@ -14,13 +17,14 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 
-from persona.spend import SpendCapReached, SpendFileError, SpendGuard, cost_usd
+from persona.config import Config
+from persona.models import Models, ModelsError, Provider
+from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
-MODEL = "deepseek-v4-1-flash"  # DeepSeek V4.1 Flash on Tinfoil
 TOKEN_HEADER = "x-gateway-token"
 
-# (messages, schema or None, schema name) -> an OpenAI-style chat completion
-ModelCaller = Callable[[list, dict | None, str], Any]
+# (model id, messages, schema or None, schema name) -> an OpenAI-style chat completion
+ModelCaller = Callable[[str, list, dict | None, str], Any]
 
 
 def tinfoil_caller(api_key: str) -> ModelCaller:
@@ -29,22 +33,44 @@ def tinfoil_caller(api_key: str) -> ModelCaller:
 
     client = TinfoilAI(api_key=api_key)
 
-    def call(messages: list, schema: dict | None, schema_name: str) -> Any:
+    def call(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
         extra: dict[str, Any] = {}
         if schema is not None:
             extra["response_format"] = {
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema},
             }
-        return client.chat.completions.create(model=MODEL, messages=messages, **extra)
+        return client.chat.completions.create(model=model_id, messages=messages, **extra)
 
     return call
 
 
+# One caller function per provider: provider name -> (api key -> ModelCaller).
+PROVIDER_CALLERS: dict[str, Callable[[str], ModelCaller]] = {"tinfoil": tinfoil_caller}
+
+
+def caller_for(provider: Provider, config: Config) -> ModelCaller:
+    """The caller for a provider, given its key from the Config field the provider names."""
+    if provider.name not in PROVIDER_CALLERS:
+        raise ModelsError(f"There is no caller function for the provider {provider.name!r}.")
+    return PROVIDER_CALLERS[provider.name](getattr(config, provider.api_key_setting))
+
+
 class Gateway:
-    def __init__(self, guard: SpendGuard, call_model: ModelCaller, redact: tuple[str, ...] = ()):
+    def __init__(
+        self,
+        guard: SpendGuard,
+        models: Models,
+        role: str,
+        callers: dict[str, ModelCaller],  # provider name -> caller
+        redact: tuple[str, ...] = (),
+    ):
         self.guard = guard
-        self.call_model = call_model
+        self.role = role
+        self.model = models.model_for(role)
+        if self.model.provider not in callers:
+            raise ModelsError(f"No caller was given for the provider {self.model.provider!r}.")
+        self.call_model = callers[self.model.provider]
         self.redact = tuple(value for value in redact if value)
         self.token = secrets.token_urlsafe(32)
         self.calls = 0
@@ -79,7 +105,7 @@ class Gateway:
         with self._lock:
             try:
                 response = self.guard.call(
-                    MODEL, lambda: self.call_model(messages, schema, schema_name)
+                    self.model, lambda: self.call_model(self.model.id, messages, schema, schema_name)
                 )
             except SpendCapReached as error:
                 return 402, {"error": str(error)}
@@ -92,7 +118,7 @@ class Gateway:
             self.calls += 1
             self.tokens_in += usage.prompt_tokens
             self.tokens_out += usage.completion_tokens
-            self.cost_usd += cost_usd(MODEL, usage.prompt_tokens, usage.completion_tokens)
+            self.cost_usd += self.model.cost_usd(usage.prompt_tokens, usage.completion_tokens)
             return 200, {
                 "content": response.choices[0].message.content or "",
                 "tokens_in": usage.prompt_tokens,

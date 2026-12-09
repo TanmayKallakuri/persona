@@ -17,6 +17,7 @@ import uuid
 from persona import ingest
 from persona.config import ConfigError, load_config
 from persona.guards import host_of
+from persona.models import ModelsError, load_models
 from persona.runner import run_worker
 from persona.site_record import validate_site_record
 from persona.spend import SpendCapReached, SpendFileError, SpendGuard
@@ -26,6 +27,8 @@ SITES = {
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
 }
+
+ROLE = "site_mapper"
 
 TRACE_FIELDS = (
     "step", "tool", "args_redacted", "url", "allowed", "latency_ms", "tokens_in", "tokens_out",
@@ -47,6 +50,13 @@ def main() -> int:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
 
+    try:
+        models = load_models()
+    except ModelsError as error:
+        print(f"Models error: {error}", file=sys.stderr)
+        return 1
+    model = models.model_for(ROLE)
+
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     try:
         guard.check()  # do not start a browser when model calls would be refused
@@ -55,10 +65,15 @@ def main() -> int:
         return 1
 
     run_id = str(uuid.uuid4())
+    print(f"Role: {ROLE}, model: {model.id}")
     print(f"Site: {site} ({start_url})")
     print(f"Run id: {run_id}")
     print("Starting the browser, the model gateway and the worker...")
-    run = run_worker(config, guard, site, start_url)
+    try:
+        run = run_worker(config, guard, models, ROLE, site, start_url)
+    except ModelsError as error:
+        print(f"Models error: {error}", file=sys.stderr)
+        return 1
 
     result = run.result
     if result is None:
@@ -83,7 +98,8 @@ def main() -> int:
     exit_code = 0 if status == "ok" else 1
     body: dict = {"site": site, "run_id": run_id}
     trace = [
-        {name: row.get(name) for name in TRACE_FIELDS} for row in result.get("trace_steps") or []
+        {**{name: row.get(name) for name in TRACE_FIELDS}, "model": model.id}
+        for row in result.get("trace_steps") or []
     ]
     if trace:
         body["trace_steps"] = trace

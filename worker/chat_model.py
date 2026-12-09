@@ -33,7 +33,7 @@ class GatewayChat:
     """A Browser Use chat model backed by the gateway."""
 
     _verified_api_keys = True  # there is no key here to verify
-    model = "deepseek-v4-1-flash"
+    model = "persona-gateway"  # the worker never names a model: the gateway picks it
 
     def __init__(self, gateway_url: str, gateway_token: str) -> None:
         self._url = gateway_url.rstrip("/") + "/chat"

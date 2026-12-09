@@ -10,13 +10,14 @@ import sys
 
 from kernel import Kernel
 from playwright.sync_api import sync_playwright
-from tinfoil import TinfoilAI
 
 from persona.config import ConfigError, load_config
-from persona.spend import SpendCapReached, SpendFileError, SpendGuard, cost_usd
+from persona.gateway import caller_for
+from persona.models import ModelsError, load_models
+from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 URL = "https://example.com"
-MODEL = "deepseek-v4-1-flash"  # DeepSeek V4.1 Flash on Tinfoil
+ROLE = "main"
 
 
 def read_title(kernel: Kernel) -> str:
@@ -50,6 +51,13 @@ def main() -> int:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
 
+    try:
+        models = load_models()
+    except ModelsError as error:
+        print(f"Models error: {error}", file=sys.stderr)
+        return 1
+    model = models.model_for(ROLE)
+
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     try:
         guard.check()  # do not start a browser when the model call would be refused
@@ -57,24 +65,28 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 1
 
+    print(f"Role: {ROLE}, model: {model.id}")
+    try:
+        call_model = caller_for(models.provider_for(ROLE), config)
+    except ModelsError as error:
+        print(f"Models error: {error}", file=sys.stderr)
+        return 1
+
     title = read_title(Kernel(api_key=config.kernel_api_key))
     print(f"Page title: {title}")
 
     def ask_model():
-        client = TinfoilAI(api_key=config.tinfoil_api_key)
-        return client.chat.completions.create(
-            model=MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"A web page has the title {title!r}. "
-                    "Describe the page in one sentence.",
-                }
-            ],
-        )
+        messages = [
+            {
+                "role": "user",
+                "content": f"A web page has the title {title!r}. "
+                "Describe the page in one sentence.",
+            }
+        ]
+        return call_model(model.id, messages, None, "")
 
     try:
-        response = guard.call(MODEL, ask_model)
+        response = guard.call(model, ask_model)
     except (SpendCapReached, SpendFileError) as error:
         print(error, file=sys.stderr)
         return 1
@@ -82,7 +94,7 @@ def main() -> int:
     usage = response.usage
     print(f"Model reply: {response.choices[0].message.content}")
     print(f"Tokens: {usage.prompt_tokens} in, {usage.completion_tokens} out")
-    print(f"This call: ${cost_usd(MODEL, usage.prompt_tokens, usage.completion_tokens):.6f}")
+    print(f"This call: ${model.cost_usd(usage.prompt_tokens, usage.completion_tokens):.6f}")
     print(f"Spend today: ${guard.total_today():.6f} of ${guard.cap_usd:.2f} cap")
     return 0
 

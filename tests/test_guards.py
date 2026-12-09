@@ -1,7 +1,7 @@
 import sys
 import unittest
 
-from persona.guards import check_click, check_navigate
+from persona.guards import block_kind, check_click, check_navigate
 
 HOST = "shop.example.com"
 PAGE = "https://shop.example.com/products"
@@ -46,8 +46,42 @@ class ClickGuardTest(unittest.TestCase):
     def test_button_named_next_is_allowed(self):
         self.assertTrue(self.click(tag="button", role="button", name="Next"))
 
+    def test_toggle_navigation_and_toggle_menu_buttons_are_allowed(self):
+        self.assertTrue(self.click(tag="button", role="button", name="Toggle navigation"))
+        self.assertTrue(self.click(tag="button", role="button", name="Toggle menu"))
+        self.assertFalse(self.click(tag="button", role="button", name="Toggle wishlist"))
+        self.assertFalse(self.click(tag="button", role="button", name="Toggle navigation now"))
+
     def test_guards_import_nothing_from_browser_use(self):
         self.assertNotIn("browser_use", sys.modules)
+
+
+class BlockCheckTest(unittest.TestCase):
+    def page(self, **probe):
+        return block_kind({"status": 200, "challenge": False, "captcha_visible": False,
+                           "text_chars": 5000, **probe})  # fmt: skip
+
+    def test_a_normal_page_is_not_a_block(self):
+        self.assertEqual(self.page(), "")
+        self.assertEqual(block_kind({}), "")
+
+    def test_http_403_and_429_are_blocks(self):
+        self.assertEqual(self.page(status=403), "http_403")
+        self.assertEqual(self.page(status=429), "http_429")
+
+    def test_a_challenge_page_is_a_block(self):
+        self.assertEqual(self.page(challenge=True, text_chars=40), "challenge")
+
+    def test_a_captcha_widget_on_a_page_with_content_is_not_a_block(self):
+        self.assertEqual(self.page(captcha_visible=True, text_chars=200), "")
+        self.assertEqual(self.page(captcha_visible=True, text_chars=5000), "")
+
+    def test_a_visible_captcha_with_little_other_text_is_a_block(self):
+        self.assertEqual(self.page(captcha_visible=True, text_chars=199), "captcha")
+        self.assertEqual(self.page(captcha_visible=True, text_chars=None), "captcha")
+
+    def test_a_hidden_captcha_frame_is_not_a_block(self):
+        self.assertEqual(self.page(captcha_visible=False, text_chars=0), "")
 
 
 if __name__ == "__main__":

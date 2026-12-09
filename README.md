@@ -7,7 +7,7 @@ https://claude.ai/artifact/5deYzCRSiNeqmrk8s8F9QT
 
 ## Status
 
-Step 3 of 10: site understanding. `scripts/understand_site.py` sends an agent to a shopping site, signed out, and stores a proposed site record plus a trace of every step.
+Step 3 of 10: site understanding. `scripts/understand_site.py` sends an agent to a shopping site, signed out, and stores a proposed site record plus a trace of every step. Step 3b made the models swappable: each role's model is set in `models.toml`.
 
 ## Setup
 
@@ -43,13 +43,21 @@ python scripts/understand_site.py --site lambdatest-playground
 The sites are `lambdatest-playground`, `practicesoftwaretesting` and `automationexercise`. A run:
 
 1. Starts one Kernel cloud browser (headless, stealth off) and a model gateway on `127.0.0.1`.
-2. Launches the worker, which attaches Browser Use to that browser. Every model call goes through the gateway to DeepSeek V4.1 Flash on Tinfoil, inside the spend guard.
+2. Launches the worker, which attaches Browser Use to that browser. Every model call goes through the gateway to the model of the `site_mapper` role, inside the spend guard.
 3. Lets the agent navigate and read only. It can open same-site links and press navigation buttons. It cannot type, submit, run JavaScript or leave the site.
 4. Checks the site record and sends it, with the trace, to the ingest endpoint.
 
-It prints the step counts, the tokens, the cost and the stored site record. A block (HTTP 403 or 429, a CAPTCHA or a challenge page) ends the run, stores a danger row and is not retried.
+It prints the role and model, the step counts, the tokens, the cost and the stored site record. A block ends the run, stores a danger row and is not retried. A block is HTTP 403 or 429, a challenge page, or a CAPTCHA that stands in the way: its frame is visible and the page shows under 200 characters of other text. A CAPTCHA widget on a normal page is not a block.
 
-`python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model to describe it.
+`python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model of the `main` role to describe it.
+
+## Models
+
+`models.toml` lists the providers, the models with their prices, and which model each role uses. The roles are `main`, `site_mapper`, `account_reader` and `extractor`. To move a role to another model, change its line under `[roles]`. No code changes.
+
+The file is checked at start-up, before any browser starts. Every role must name a listed model, every model needs a listed provider and both prices, and the roles in `private_only_roles` must use a private provider.
+
+To try another model for one command, set `PERSONA_MODEL_<ROLE>`, for example `PERSONA_MODEL_SITE_MAPPER=kimi-k3-1-pro`. It goes through the same checks.
 
 Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored.
 

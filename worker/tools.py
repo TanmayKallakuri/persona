@@ -17,7 +17,7 @@ from browser_use import Tools
 from browser_use.agent.views import ActionResult
 from browser_use.browser.events import GoBackEvent
 
-from persona.guards import Decision, check_click, check_navigate, host_of
+from persona.guards import Decision, block_kind, check_click, check_navigate, host_of
 
 KEEP_ACTIONS = ("navigate", "go_back", "scroll", "click", "extract", "find_text", "wait", "done")
 
@@ -27,16 +27,23 @@ MIN_SECONDS_BETWEEN_LOADS = 2.0
 MAX_REFUSED_IN_A_ROW = 3
 
 # Read-only look at the page that just loaded: its HTTP status and block markers.
-_PROBE_JS = """(() => {
+_PROBE_JS = r"""(() => {
   const nav = performance.getEntriesByType('navigation')[0];
   const title = document.title || '';
   return {
     status: (nav && nav.responseStatus) || 0,
     ready: document.readyState,
     title: title.slice(0, 120),
-    captcha: !!document.querySelector(
-      'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], ' +
-      '.g-recaptcha, .h-captcha, .cf-turnstile'),
+    captcha_visible: [...document.querySelectorAll(
+      'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]'
+    )].some((frame) => {
+      const box = frame.getBoundingClientRect();
+      const style = getComputedStyle(frame);
+      return box.width > 1 && box.height > 1 && style.display !== 'none'
+        && style.visibility !== 'hidden' && (!frame.checkVisibility || frame.checkVisibility());
+    }),
+    // Visible text of the page itself; text inside a CAPTCHA frame is not part of it.
+    text_chars: ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim().length,
     challenge: /just a moment|attention required|verify you are human|checking your browser/i.test(title)
       || !!document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running'),
   };
@@ -224,13 +231,7 @@ class GuardedTools(Tools):
                     result = ActionResult(extracted_content=message, long_term_memory=message)
                 else:
                     probe = await self._probe(browser_session)
-                    kind = (
-                        "http_403" if probe.get("status") == 403
-                        else "http_429" if probe.get("status") == 429
-                        else "captcha" if probe.get("captcha")
-                        else "challenge" if probe.get("challenge")
-                        else ""
-                    )  # fmt: skip
+                    kind = block_kind(probe)
                     if kind:
                         state.blocked = kind
                         state.danger.append({
