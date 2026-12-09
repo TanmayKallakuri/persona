@@ -27,6 +27,11 @@ class Config:
     daily_cap_usd: float = DEFAULT_DAILY_CAP_USD
 
 
+def settings_held(environ) -> list[str]:
+    """The names from REQUIRED_KEYS that are present in the mapping. Names only, never a value."""
+    return [name for name in REQUIRED_KEYS if name in environ]
+
+
 def read_env_file(path: Path) -> dict[str, str]:
     """Parse KEY=VALUE lines. Blank lines and # comments are skipped."""
     values: dict[str, str] = {}

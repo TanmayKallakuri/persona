@@ -91,7 +91,10 @@ def main() -> int:
         f"clicks allowed: {counts.get('clicks_allowed', 0)}, "
         f"clicks refused: {counts.get('clicks_refused', 0)}"
     )
-    print(f"Model calls: {run.model_calls}, tokens: {run.tokens_in} in, {run.tokens_out} out")
+    print(
+        f"Model calls: {run.model_calls}, timed out: {run.model_timeouts}, "
+        f"tokens: {run.tokens_in} in, {run.tokens_out} out"
+    )
     print(f"Cost of this run: ${run.cost_usd:.6f}")
     print(f"Spend today: ${guard.total_today():.6f} of ${guard.cap_usd:.2f} cap")
 

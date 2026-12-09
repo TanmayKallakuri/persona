@@ -23,7 +23,7 @@ python -m venv .venv
 .venv/Scripts/python -m pip install -e .
 ```
 
-Worker environment, `.venv-bu`: holds Browser Use 0.13.14 and nothing of ours. It gets no keys.
+Worker environment, `.venv-bu`: holds Browser Use 0.13.14 and nothing of ours. It gets no keys. The worker's environment sets `PYTHON_DOTENV_DISABLED=1`, because Browser Use calls `load_dotenv()` when it is imported and would otherwise load the repo's `.env`.
 
 ```
 python -m venv .venv-bu

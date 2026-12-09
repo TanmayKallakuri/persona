@@ -4,8 +4,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from persona.gateway import TOKEN_HEADER, Gateway
+import httpx
+import openai
+
+from persona.gateway import (
+    MODEL_CALL_TIMEOUT_SECONDS,
+    TOKEN_HEADER,
+    Gateway,
+    ModelCallTimeout,
+    tinfoil_caller,
+)
 from persona.models import build_models
 from persona.spend import SpendGuard
 
@@ -79,6 +89,78 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(status, 402)
             self.assertIn("cap", body["error"])
             self.assertEqual(self.calls, [])
+
+    def test_a_model_timeout_is_a_504_that_costs_nothing_and_frees_the_gateway(self):
+        replies = [ModelCallTimeout()]
+
+        def model(model_id, messages, schema, schema_name):
+            if replies:
+                raise replies.pop()
+            return self.fake_model(model_id, messages, schema, schema_name)
+
+        guard = SpendGuard(cap_usd=1.0, path=Path(self.folder.name) / "spend.json")
+        with Gateway(guard, build_models(MODELS, environ={}), "site_mapper", {"tinfoil": model}) as gateway:
+            status, body = post(gateway, gateway.token)
+            self.assertEqual(status, 504)
+            self.assertEqual(
+                body, {"error": f"the model did not reply within {MODEL_CALL_TIMEOUT_SECONDS} seconds"}
+            )
+            self.assertEqual(gateway.timeouts, 1)
+            self.assertEqual(gateway.calls, 0)
+            self.assertEqual(gateway.cost_usd, 0.0)
+            self.assertEqual(guard.total_today(), 0.0)
+            # The lock was released: the next call is answered at once (post waits 10 s at most).
+            self.assertEqual(post(gateway, gateway.token)[0], 200)
+            self.assertEqual(gateway.timeouts, 1)
+            self.assertEqual(gateway.calls, 1)
+
+
+class FakeTinfoil:
+    """Stands in for tinfoil.TinfoilAI: records how it was built and what it was asked."""
+
+    built: list["FakeTinfoil"] = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.client = SimpleNamespace(max_retries=2)  # the wrapped OpenAI client
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+        self.requests: list[dict] = []
+        self.error: Exception | None = None
+        FakeTinfoil.built.append(self)
+
+    def create(self, **kwargs):
+        self.requests.append(kwargs)
+        if self.error is not None:
+            raise self.error
+        return "reply"
+
+
+class TinfoilCallerTest(unittest.TestCase):
+    def setUp(self):
+        FakeTinfoil.built = []
+        patcher = mock.patch("tinfoil.TinfoilAI", FakeTinfoil)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_sets_the_time_limit_and_turns_retries_off_on_the_one_client(self):
+        call = tinfoil_caller("dummy-key")
+        self.assertEqual(len(FakeTinfoil.built), 1)
+        fake = FakeTinfoil.built[0]
+        self.assertEqual(fake.kwargs, {"api_key": "dummy-key", "timeout": MODEL_CALL_TIMEOUT_SECONDS})
+        self.assertEqual(fake.client.max_retries, 0)
+
+        messages = [{"role": "user", "content": "hi"}]
+        self.assertEqual(call("model-a", messages, None, ""), "reply")
+        self.assertEqual(fake.requests, [{"model": "model-a", "messages": messages}])
+        self.assertEqual(len(FakeTinfoil.built), 1)  # no second client was built
+
+    def test_an_sdk_timeout_comes_out_as_model_call_timeout(self):
+        call = tinfoil_caller("dummy-key")
+        fake = FakeTinfoil.built[0]
+        fake.error = openai.APITimeoutError(request=httpx.Request("POST", "https://model.invalid"))
+        with self.assertRaises(ModelCallTimeout):
+            call("model-a", [{"role": "user", "content": "hi"}], None, "")
+        self.assertEqual(len(fake.requests), 1)
 
 
 if __name__ == "__main__":

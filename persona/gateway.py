@@ -23,15 +23,27 @@ from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 TOKEN_HEADER = "x-gateway-token"
 
+# How long the gateway waits for a model reply. Lower than the worker's own limit
+# (WORKER_MODEL_TIMEOUT_SECONDS in persona/runner.py), so the gateway gives up first.
+MODEL_CALL_TIMEOUT_SECONDS = 75
+
+
+class ModelCallTimeout(Exception):
+    """The model did not reply within MODEL_CALL_TIMEOUT_SECONDS."""
+
 # (model id, messages, schema or None, schema name) -> an OpenAI-style chat completion
 ModelCaller = Callable[[str, list, dict | None, str], Any]
 
 
 def tinfoil_caller(api_key: str) -> ModelCaller:
     """A caller backed by Tinfoil's verified client. Creating it checks the enclave."""
+    import openai
     from tinfoil import TinfoilAI
 
-    client = TinfoilAI(api_key=api_key)
+    client = TinfoilAI(api_key=api_key, timeout=MODEL_CALL_TIMEOUT_SECONDS)
+    # No retries by the SDK. Set on the OpenAI client that TinfoilAI wraps, which reads it
+    # at request time. The client is never copied: it carries the verified connection.
+    client.client.max_retries = 0
 
     def call(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
         extra: dict[str, Any] = {}
@@ -40,7 +52,10 @@ def tinfoil_caller(api_key: str) -> ModelCaller:
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema},
             }
-        return client.chat.completions.create(model=model_id, messages=messages, **extra)
+        try:
+            return client.chat.completions.create(model=model_id, messages=messages, **extra)
+        except openai.APITimeoutError:
+            raise ModelCallTimeout from None
 
     return call
 
@@ -74,6 +89,7 @@ class Gateway:
         self.redact = tuple(value for value in redact if value)
         self.token = secrets.token_urlsafe(32)
         self.calls = 0
+        self.timeouts = 0
         self.tokens_in = 0
         self.tokens_out = 0
         self.cost_usd = 0.0
@@ -111,6 +127,12 @@ class Gateway:
                 return 402, {"error": str(error)}
             except SpendFileError as error:
                 return 500, {"error": str(error)}
+            except ModelCallTimeout:
+                # No token counts came back, so nothing is added to the cost.
+                self.timeouts += 1
+                return 504, {
+                    "error": f"the model did not reply within {MODEL_CALL_TIMEOUT_SECONDS} seconds"
+                }
             except Exception as error:
                 message = self._clean(f"{type(error).__name__}: {error}")[:800]
                 return 502, {"error": message}

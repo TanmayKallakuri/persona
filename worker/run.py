@@ -13,6 +13,8 @@ import os
 os.environ["ANONYMIZED_TELEMETRY"] = "false"
 os.environ["BROWSER_USE_CLOUD_SYNC"] = "false"
 os.environ["BROWSER_USE_VERSION_CHECK"] = "false"
+# Browser Use calls load_dotenv() when it is imported. This makes python-dotenv load nothing.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 import argparse  # noqa: E402
 import asyncio  # noqa: E402
@@ -23,7 +25,23 @@ from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from persona.config import settings_held  # noqa: E402
+
+
+def stop_if_settings_held() -> None:
+    """The worker holds no keys. Exit with code 3 if it does. Names only, never a value."""
+    held = settings_held(os.environ)
+    if held:
+        print(f"The worker holds settings it must not hold: {', '.join(held)}", file=sys.stderr)
+        sys.exit(3)
+
+
+stop_if_settings_held()
+
 from browser_use import Agent, BrowserSession  # noqa: E402
+
+stop_if_settings_held()
+
 from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
 from persona.guards import FORBIDDEN_PATTERNS, host_of  # noqa: E402
@@ -133,8 +151,8 @@ async def run(agent_steps: int) -> dict:
             use_judge=False,
             max_failures=3,
             # Browser Use picks this from the model's name. The worker names no model,
-            # so it is set here, at the value Browser Use gave the step 3 runs.
-            llm_timeout=90,
+            # so the main process sets it (WORKER_MODEL_TIMEOUT_SECONDS).
+            llm_timeout=int(os.environ["PERSONA_LLM_TIMEOUT_SECONDS"]),
             calculate_cost=False,
             directly_open_url=False,
             initial_actions=[{"navigate": {"url": start_url, "new_tab": False}}],
