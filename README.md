@@ -7,25 +7,58 @@ https://claude.ai/artifact/5deYzCRSiNeqmrk8s8F9QT
 
 ## Status
 
-Step 1 of 10: set up. `scripts/hello.py` proves the cloud browser and the model both connect.
+Step 3 of 10: site understanding. `scripts/understand_site.py` sends an agent to a shopping site, signed out, and stores a proposed site record plus a trace of every step.
 
 ## Setup
 
 1. Copy `.env.example` to `.env`.
-2. Fill in the keys. `.env` is git-ignored and is never committed.
-3. Install the project (Python 3.11 or newer): `pip install -e .`
+2. Fill in the values. `.env` is git-ignored and is never committed.
+
+There are two Python environments (Python 3.11 or newer). They are kept apart because Browser Use pins exact versions of its own dependencies.
+
+Main environment, `.venv`: holds the keys, the spend guard and the ingest client.
+
+```
+python -m venv .venv
+.venv/Scripts/python -m pip install -e .
+```
+
+Worker environment, `.venv-bu`: holds Browser Use 0.13.14 and nothing of ours. It gets no keys.
+
+```
+python -m venv .venv-bu
+.venv-bu/Scripts/python -m pip install -r requirements-bu.lock
+```
+
+`requirements-bu.txt` is the one pin and `requirements-bu.lock` is the full frozen list. On macOS and Linux the interpreter is at `bin/python`, not `Scripts/python`.
 
 ## Run
 
+Run everything with the main environment's Python.
+
 ```
-python scripts/hello.py
+python scripts/understand_site.py --site lambdatest-playground
 ```
 
-It starts one Kernel cloud browser, reads the title of example.com, asks DeepSeek V4.1 Flash on Tinfoil for a one-sentence description, and prints the reply, the token counts and the day's spend.
+The sites are `lambdatest-playground`, `practicesoftwaretesting` and `automationexercise`. A run:
+
+1. Starts one Kernel cloud browser (headless, stealth off) and a model gateway on `127.0.0.1`.
+2. Launches the worker, which attaches Browser Use to that browser. Every model call goes through the gateway to DeepSeek V4.1 Flash on Tinfoil, inside the spend guard.
+3. Lets the agent navigate and read only. It can open same-site links and press navigation buttons. It cannot type, submit, run JavaScript or leave the site.
+4. Checks the site record and sends it, with the trace, to the ingest endpoint.
+
+It prints the step counts, the tokens, the cost and the stored site record. A block (HTTP 403 or 429, a CAPTCHA or a challenge page) ends the run, stores a danger row and is not retried.
+
+`python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model to describe it.
 
 Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored.
 
-Run the test with `python -m unittest discover -s tests`.
+## Tests
+
+```
+.venv/Scripts/python -m unittest discover -s tests
+.venv-bu/Scripts/python -m unittest discover -s tests_bu
+```
 
 ## Ground rules
 

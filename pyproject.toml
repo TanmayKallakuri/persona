@@ -9,9 +9,10 @@ description = "Personal AI agent that builds a persona of a user from their own 
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "kernel",      # Kernel SDK: creates and deletes cloud browsers
-    "playwright",  # drives the Kernel browser over CDP, as Kernel's docs show
-    "tinfoil",     # Tinfoil's OpenAI-compatible client (wraps the OpenAI SDK, verifies the enclave)
+    "kernel==0.160.0",     # Kernel SDK: creates and deletes cloud browsers
+    "playwright==1.65.3",  # drives the Kernel browser over CDP, as Kernel's docs show
+    "tinfoil==0.15.0",     # Tinfoil's OpenAI-compatible client (wraps the OpenAI SDK, verifies the enclave)
+    "httpx==0.29.0",       # sends results to the ingest endpoint
 ]
 
 [tool.setuptools]
