@@ -51,6 +51,20 @@ It prints the role and model, the step counts, the tokens, the cost and the stor
 
 `python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model of the `main` role to describe it.
 
+## Amazon export
+
+`scripts/import_amazon_searches.py` turns the search history in Amazon's official data export into `searched` events. It uses no model, no browser and no worker.
+
+```
+python scripts/import_amazon_searches.py --file <path> --user <uuid>
+python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
+```
+
+`--file` is `Search Queries.csv` or the export's zip, which is read in memory. Without `--send` it is a dry run. With `--send` it posts the events in batches of at most 500.
+
+The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
+It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
+
 ## Models
 
 `models.toml` lists the providers, the models with their prices, and which model each role uses. The roles are `main`, `site_mapper`, `account_reader` and `extractor`. To move a role to another model, change its line under `[roles]`. No code changes.
