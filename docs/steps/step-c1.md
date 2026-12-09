@@ -229,6 +229,9 @@ In `worker_environment`:
 - prints one more line: the number of refused steps and the count per reason code, for
   example `Refused steps: 3 (url_off_site 2, button_not_listed 1)`.
 
+`README.md`: bring the Run section in line with what the agent can now do, and the Status
+line with this step.
+
 The backend already accepts `reason_code`. A value that is not lower-case letters, digits
 and underscores, at most 40 characters, makes ingest refuse the whole request.
 
