@@ -19,6 +19,8 @@ from persona.spend import SpendGuard
 
 WORKER_SCRIPT = REPO_ROOT / "worker" / "run.py"
 WORKER_TIMEOUT_SECONDS = 20 * 60
+# The worker's own wait for one model reply. The gateway's limit is lower.
+WORKER_MODEL_TIMEOUT_SECONDS = 90
 
 # The operating-system variables a Python process needs to start. No keys, and none of
 # the proxy or certificate variables from CLAUDE.md rule 9.
@@ -33,6 +35,7 @@ class WorkerRun:
     result: dict | None  # what the worker wrote, or None if it wrote nothing
     log_tail: str  # end of the worker's output, with secrets removed
     model_calls: int
+    model_timeouts: int
     tokens_in: int
     tokens_out: int
     cost_usd: float
@@ -54,6 +57,10 @@ def worker_environment(
         PERSONA_SITE=site,
         PERSONA_START_URL=start_url,
         PERSONA_RESULT_PATH=str(workdir / "result.json"),
+        PERSONA_LLM_TIMEOUT_SECONDS=str(WORKER_MODEL_TIMEOUT_SECONDS),
+        # Browser Use calls load_dotenv() when it is imported, and the search would reach
+        # the repo's .env. This switch makes python-dotenv load nothing.
+        PYTHON_DOTENV_DISABLED="1",
         ANONYMIZED_TELEMETRY="false",
         BROWSER_USE_CLOUD_SYNC="false",
         BROWSER_USE_VERSION_CHECK="false",
@@ -127,6 +134,14 @@ def run_worker(
         tail = "\n".join(log_text.splitlines()[-40:])
         if timed_out:
             tail += f"\nThe worker was stopped after {WORKER_TIMEOUT_SECONDS} seconds."
-        return WorkerRun(
-            result, tail, gateway.calls, gateway.tokens_in, gateway.tokens_out, gateway.cost_usd
-        )
+
+    # The gateway has closed, so the totals include a call that finished while it closed.
+    return WorkerRun(
+        result,
+        tail,
+        gateway.calls,
+        gateway.timeouts,
+        gateway.tokens_in,
+        gateway.tokens_out,
+        gateway.cost_usd,
+    )

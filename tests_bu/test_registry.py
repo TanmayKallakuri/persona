@@ -5,6 +5,7 @@ import os
 os.environ["ANONYMIZED_TELEMETRY"] = "false"
 os.environ["BROWSER_USE_CLOUD_SYNC"] = "false"
 os.environ["BROWSER_USE_VERSION_CHECK"] = "false"
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 
 import sys  # noqa: E402
 import unittest  # noqa: E402
