@@ -13,13 +13,15 @@ import argparse
 import json
 import sys
 import uuid
+from collections import Counter
+from datetime import date
 
 from persona import ingest
 from persona.config import ConfigError, load_config
 from persona.guards import host_of
 from persona.models import ModelsError, load_models
 from persona.runner import run_worker
-from persona.site_record import validate_site_record
+from persona.site_record import stamp_site_record, validate_site_record
 from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 SITES = {
@@ -31,7 +33,8 @@ SITES = {
 ROLE = "site_mapper"
 
 TRACE_FIELDS = (
-    "step", "tool", "args_redacted", "url", "allowed", "latency_ms", "tokens_in", "tokens_out",
+    "step", "tool", "args_redacted", "url", "allowed", "reason_code", "latency_ms", "tokens_in",
+    "tokens_out",
 )  # fmt: skip
 
 
@@ -65,6 +68,7 @@ def main() -> int:
         return 1
 
     run_id = str(uuid.uuid4())
+    today = date.today()  # taken once: the record is stamped and checked with this date
     print(f"Role: {ROLE}, model: {model.id}")
     print(f"Site: {site} ({start_url})")
     print(f"Run id: {run_id}")
@@ -91,6 +95,13 @@ def main() -> int:
         f"clicks allowed: {counts.get('clicks_allowed', 0)}, "
         f"clicks refused: {counts.get('clicks_refused', 0)}"
     )
+    refused = Counter(
+        str(row.get("reason_code"))
+        for row in result.get("trace_steps") or []
+        if not row.get("allowed")
+    )
+    by_code = ", ".join(f"{code} {count}" for code, count in refused.most_common())
+    print(f"Refused steps: {sum(refused.values())}" + (f" ({by_code})" if by_code else ""))
     print(
         f"Model calls: {run.model_calls}, timed out: {run.model_timeouts}, "
         f"tokens: {run.tokens_in} in, {run.tokens_out} out"
@@ -117,7 +128,10 @@ def main() -> int:
 
     if status == "ok":
         record = result.get("site_record")
-        problems = validate_site_record(record, host)
+        if isinstance(record, dict):
+            # The date and the collector order come from code, not from the model.
+            record = stamp_site_record(record, today)
+        problems = validate_site_record(record, host, today)
         if problems:
             print("The site record failed validation and was not sent:", file=sys.stderr)
             for problem in problems:

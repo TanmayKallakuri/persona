@@ -56,6 +56,22 @@ class WorkerEnvironmentTest(unittest.TestCase):
         self.assertEqual(settings_held(env), [])
         self.assertNotIn("dummy", env.values())
 
+    def test_holds_no_proxy_and_a_temp_folder_inside_the_run_folder(self):
+        gateway = SimpleNamespace(address="http://127.0.0.1:1", token="gateway-token")
+        with tempfile.TemporaryDirectory() as folder:
+            workdir = Path(folder)
+            parent = {**dict.fromkeys(REQUIRED_KEYS, "dummy"), "TEMP": "elsewhere", "TMP": "elsewhere", "TMPDIR": "elsewhere"}
+            with mock.patch.dict(os.environ, parent):
+                env = runner.worker_environment(
+                    "ws://cdp.invalid", gateway, "site", "https://shop.example.com/", workdir
+                )
+            self.assertEqual(env["NO_PROXY"], "127.0.0.1,localhost")
+            for name in ("TEMP", "TMP", "TMPDIR"):
+                self.assertEqual(Path(env[name]), runner.worker_temp_folder(workdir), name)
+                self.assertEqual(Path(env[name]).parent, workdir, name)
+            self.assertEqual(settings_held(env), [])
+            self.assertNotIn("dummy", env.values())
+
     def test_the_gateway_gives_up_before_the_worker_does(self):
         self.assertLess(MODEL_CALL_TIMEOUT_SECONDS, runner.WORKER_MODEL_TIMEOUT_SECONDS)
 
@@ -96,6 +112,9 @@ class RunWorkerTotalsTest(unittest.TestCase):
 
         def fake_worker(command, env, **kwargs):
             """Starts one model call and returns while the gateway is still waiting on it."""
+            # The worker's temp folder was created inside the run folder before it started.
+            self.assertTrue(Path(env["TEMP"]).is_dir())
+            self.assertEqual(Path(env["TEMP"]).parent, Path(kwargs["cwd"]))
             thread = threading.Thread(
                 target=post_one_call,
                 args=(env["PERSONA_GATEWAY_URL"], env["PERSONA_GATEWAY_TOKEN"]),

@@ -8,6 +8,8 @@ checks the action first, and only calls the original act when the action is allo
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,10 +18,32 @@ from urllib.parse import urldefrag
 from browser_use import Tools
 from browser_use.agent.views import ActionResult
 from browser_use.browser.events import GoBackEvent
+from browser_use.tools.registry.views import ActionModel
+from browser_use.tools.views import NavigateAction
+from pydantic import create_model
 
-from persona.guards import Decision, block_kind, check_click, check_navigate, host_of
+from persona.guards import (
+    Decision,
+    block_kind,
+    check_arguments,
+    check_click,
+    check_landing,
+    check_navigate,
+    is_link,
+    link_address,
+    text_for_trace,
+)
+from worker.chat_model import strip_code_fence
 
-KEEP_ACTIONS = ("navigate", "go_back", "scroll", "click", "extract", "find_text", "wait", "done")
+KEEP_ACTIONS = ("navigate", "scroll", "click", "extract", "wait", "done")
+
+# A click on a link is run as a navigation to the link's address, so the page's own click
+# handlers do not run.
+NavigateOnly = create_model(
+    "NavigateOnly", __base__=ActionModel, navigate=(NavigateAction | None, None)
+)
+
+_ACTION_NAME = re.compile(r"[a-z_]{1,40}")
 
 MAX_STEPS = 25
 MAX_PAGE_LOADS = 15
@@ -65,37 +89,89 @@ class RunState:
     clicks_refused: int = 0
     refused_in_a_row: int = 0
     last_load_at: float = 0.0
+    last_url: str = ""  # the last page address the guard saw
     tokens_in_seen: int = 0
     tokens_out_seen: int = 0
     blocked: str = ""  # danger kind when the run hit a block
     failed: str = ""  # reason when the guard ended the run
 
 
+def write_trace_row(
+    state: RunState,
+    llm: Any,
+    tool: str,
+    args: dict,
+    url: str,
+    allowed: bool,
+    code: str,
+    started: float,
+) -> dict:
+    """The one writer of trace rows. Rows are numbered in the order they are written, and
+    each takes the tokens used since the row before it."""
+    row = {
+        "step": len(state.trace) + 1,
+        "tool": tool or "none",
+        "args_redacted": args,
+        "url": url,
+        "allowed": allowed,
+        "reason_code": None if allowed else code,
+        "latency_ms": int((time.monotonic() - started) * 1000),
+        "tokens_in": llm.tokens_in - state.tokens_in_seen,
+        "tokens_out": llm.tokens_out - state.tokens_out_seen,
+    }
+    state.trace.append(row)
+    state.tokens_in_seen = llm.tokens_in
+    state.tokens_out_seen = llm.tokens_out
+    return row
+
+
+def record_invalid_reply(state: RunState, llm: Any, reply: str) -> dict:
+    """Write one refused row for a model reply that failed the reply schema.
+
+    The tool is the name of the reply's first action when that can be read, else "none".
+    The row does not count toward the refusals in a row that end a run.
+    """
+    tool = ""
+    try:
+        first = json.loads(strip_code_fence(reply))["action"][0]
+        name = next(iter(first))
+        if isinstance(first, dict) and isinstance(name, str) and _ACTION_NAME.fullmatch(name):
+            tool = name
+    except Exception:
+        tool = ""
+    code = "action_not_available" if tool and tool not in KEEP_ACTIONS else "reply_not_valid"
+    return write_trace_row(state, llm, tool, {}, state.last_url, False, code, time.monotonic())
+
+
 def describe_element(node: Any) -> dict:
     """What the click guard needs to know about an element."""
     attributes = node.attributes or {}
     ax = node.ax_node
+    # Never from the value attribute: a form field's value is not a name.
     name = (
         (ax.name if ax and ax.name else "")
         or attributes.get("aria-label", "")
         or node.get_all_children_text(max_depth=3)
         or attributes.get("title", "")
-        or attributes.get("value", "")
     )
-    in_form, parent = False, node.parent_node
+    # A form attribute ties a button to a form it does not sit in.
+    in_form, in_frame, parent = "form" in attributes, False, node.parent_node
     while parent is not None:
-        if (parent.node_name or "").lower() == "form":
+        parent_name = (parent.node_name or "").lower()
+        if parent_name == "form":
             in_form = True
-            break
+        if parent_name in ("iframe", "frame"):
+            in_frame = True
         parent = parent.parent_node
     return {
         "tag": (node.node_name or "").lower(),
         "role": (ax.role if ax and ax.role else "") or attributes.get("role", ""),
-        "name": " ".join(str(name).split())[:120],
+        "name": " ".join(str(name).split()),  # whole: the button rule needs the exact name
         "href": attributes.get("href", ""),
         "target": attributes.get("target", ""),
         "type": attributes.get("type", ""),
         "in_form": in_form,
+        "in_frame": in_frame,
     }
 
 
@@ -104,7 +180,7 @@ class GuardedTools(Tools):
         super().__init__(exclude_actions=removed_actions(), output_model=output_model)
         self._state = state
         self._llm = llm
-        self._clicked_link = False
+        self._link_url = ""  # set when the checked click is a link: the address to open
 
     async def _url(self, browser_session: Any) -> str:
         try:
@@ -124,13 +200,8 @@ class GuardedTools(Tools):
         except Exception:
             return {}
 
-    async def _settle(self, browser_session: Any, url_before: str, expect_new_page: bool) -> None:
-        """Wait for a click's page load to start and finish."""
-        if expect_new_page:
-            for _ in range(25):
-                if urldefrag(await self._url(browser_session)).url != urldefrag(url_before).url:
-                    break
-                await asyncio.sleep(0.2)
+    async def _settle(self, browser_session: Any) -> None:
+        """Wait for the page to be ready after a button click."""
         for _ in range(50):
             if (await self._probe(browser_session)).get("ready") == "complete":
                 break
@@ -142,30 +213,44 @@ class GuardedTools(Tools):
         """Return (decision, redacted args for the trace, whether the action loads a page)."""
         state = self._state
         if name not in KEEP_ACTIONS:
-            return Decision(False, f"the action '{name}' is not available"), {}, False
+            return (
+                Decision(False, f"the action '{name}' is not available", "action_not_available"),
+                {},
+                False,
+            )
+        loads_page = name in ("navigate", "click")
+        decision, args = check_arguments(name, params)
+        if not decision.allowed:
+            return decision, args, loads_page
 
         if name == "navigate":
-            url = str(params.get("url") or "")
-            if params.get("new_tab"):
-                return Decision(False, "new tabs are not available"), {"url": url}, True
-            return check_navigate(url, state.site_host), {"url": url}, True
-
-        if name == "go_back":
-            return Decision(True), {}, True
+            return check_navigate(params["url"], state.site_host), args, True
 
         if name == "click":
-            index = params.get("index")
-            node = await browser_session.get_element_by_index(index) if index else None
+            node = await browser_session.get_element_by_index(params["index"])
             if node is None:
-                return Decision(False, "the element was not found on the page"), {}, False
+                return (
+                    Decision(False, "the element was not found on the page", "element_not_found"),
+                    {},
+                    True,
+                )
             element = describe_element(node)
-            args = {"role": element["role"] or element["tag"], "name": element["name"]}
-            self._clicked_link = element["tag"] == "a"
+            args = {
+                "role": text_for_trace(element["role"] or element["tag"], 40),
+                "name": text_for_trace(element["name"], 120),
+            }
             decision = check_click(element, state.site_host, page_url)
+            if decision.allowed and is_link(element):
+                # The address that is opened is this value, checked here as it stands.
+                target = link_address(element, page_url)
+                decision = check_navigate(target, state.site_host)
+                if decision.allowed:
+                    self._link_url = target
+                    args["url"] = text_for_trace(target, 500)
             # Any click may load a page, so every click counts for the limit and the delay.
             return decision, args, True
 
-        return Decision(True), {}, False
+        return decision, args, False
 
     async def act(self, action: Any, browser_session: Any, **kwargs: Any) -> ActionResult:  # type: ignore[override]
         state = self._state
@@ -174,8 +259,6 @@ class GuardedTools(Tools):
             if action_params is not None:
                 name, params = action_name, action_params
                 break
-        if not isinstance(params, dict):
-            params = {}
 
         if state.blocked or state.failed:
             # The run is over: nothing more is executed.
@@ -185,47 +268,58 @@ class GuardedTools(Tools):
 
         started = time.monotonic()
         page_url = await self._url(browser_session)
+        state.last_url = page_url
         step = len(state.trace) + 1
-        self._clicked_link = False
+        self._link_url = ""
         try:
             decision, args, loads_page = await self._check(name, params, browser_session, page_url)
         except Exception as error:  # a guard that cannot decide refuses
             decision, args, loads_page = (
-                Decision(False, f"the action could not be checked ({type(error).__name__})"),
+                Decision(
+                    False,
+                    f"the action could not be checked ({type(error).__name__})",
+                    "check_failed",
+                ),
                 {},
                 False,
             )
 
         if decision.allowed and step > MAX_STEPS:
-            decision = Decision(False, f"the limit of {MAX_STEPS} steps is reached")
+            decision = Decision(False, f"the limit of {MAX_STEPS} steps is reached", "limit_steps")
         if decision.allowed and loads_page and state.page_loads >= MAX_PAGE_LOADS:
             decision = Decision(
-                False, f"the limit of {MAX_PAGE_LOADS} page loads is reached; finish with done"
+                False,
+                f"the limit of {MAX_PAGE_LOADS} page loads is reached; finish with done",
+                "limit_page_loads",
             )
 
-        allowed = decision.allowed
+        allowed, code = decision.allowed, decision.code
         if allowed:
             if loads_page and state.last_load_at:
                 wait = MIN_SECONDS_BETWEEN_LOADS - (time.monotonic() - state.last_load_at)
                 if wait > 0:
                     await asyncio.sleep(wait)
-            result = await super().act(action, browser_session, **kwargs)
-            if name == "click":
-                await self._settle(
-                    browser_session, page_url, expect_new_page=self._clicked_link
-                )
+            if self._link_url:
+                # A link is opened, not clicked.
+                opened = NavigateOnly(navigate=NavigateAction(url=self._link_url, new_tab=False))
+                result = await super().act(opened, browser_session, **kwargs)
+            else:
+                result = await super().act(action, browser_session, **kwargs)
+                if name == "click":
+                    await self._settle(browser_session)
             url_after = await self._url(browser_session)
             page_changed = urldefrag(url_after).url != urldefrag(page_url).url
-            if name in ("navigate", "go_back") or page_changed:
+            if name == "navigate" or self._link_url or page_changed:
                 state.page_loads += 1
                 state.last_load_at = time.monotonic()
-                if url_after.startswith("http") and host_of(url_after) != state.site_host.lower():
+                landing = check_landing(url_after, state.site_host)
+                if not landing.allowed:
                     # The page left the site: go back at once.
-                    allowed = False
+                    allowed, code = False, landing.code
                     back = browser_session.event_bus.dispatch(GoBackEvent())
                     await back
                     message = (
-                        f"REFUSED: that led to another host, off {state.site_host}. "
+                        f"REFUSED: that led to a page that is not https on {state.site_host}. "
                         "The browser went back."
                     )
                     result = ActionResult(extracted_content=message, long_term_memory=message)
@@ -245,6 +339,7 @@ class GuardedTools(Tools):
                         result = ActionResult(
                             is_done=True, success=False, extracted_content=f"Blocked: {kind}."
                         )
+            state.last_url = await self._url(browser_session)
         else:
             message = f"REFUSED, not executed: {decision.reason}."
             result = ActionResult(extracted_content=message, long_term_memory=message)
@@ -256,18 +351,7 @@ class GuardedTools(Tools):
                 state.clicks_refused += 1
         state.refused_in_a_row = 0 if allowed else state.refused_in_a_row + 1
 
-        state.trace.append({
-            "step": step,
-            "tool": name or "none",
-            "args_redacted": args,
-            "url": page_url,
-            "allowed": allowed,
-            "latency_ms": int((time.monotonic() - started) * 1000),
-            "tokens_in": self._llm.tokens_in - state.tokens_in_seen,
-            "tokens_out": self._llm.tokens_out - state.tokens_out_seen,
-        })  # fmt: skip
-        state.tokens_in_seen = self._llm.tokens_in
-        state.tokens_out_seen = self._llm.tokens_out
+        write_trace_row(state, self._llm, name, args, page_url, allowed, code, started)
 
         if not state.blocked and state.refused_in_a_row >= MAX_REFUSED_IN_A_ROW:
             state.failed = f"{MAX_REFUSED_IN_A_ROW} refused steps in a row"

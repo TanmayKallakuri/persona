@@ -20,7 +20,16 @@ def _on_host(url: object, site_host: str) -> bool:
     if not isinstance(url, str):
         return False
     parts = urlsplit(url.strip())
-    return parts.scheme in ("http", "https") and (parts.hostname or "").lower() == site_host.lower()
+    return parts.scheme == "https" and (parts.hostname or "").lower() == site_host.lower()
+
+
+def stamp_site_record(record: dict, checked_at: date) -> dict:
+    """Return the record with the two fields that come from code, not from the model."""
+    return {
+        **record,
+        "agent_policy_checked_at": checked_at.isoformat(),
+        "collector_order": ["session"],
+    }
 
 
 def validate_site_record(record: object, site_host: str, today: date | None = None) -> list[str]:

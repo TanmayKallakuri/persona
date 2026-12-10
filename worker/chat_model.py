@@ -7,7 +7,7 @@ client inside the spend guard and returns the reply with its token counts.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from browser_use.llm.exceptions import ModelProviderError
@@ -35,9 +35,16 @@ class GatewayChat:
     _verified_api_keys = True  # there is no key here to verify
     model = "persona-gateway"  # the worker never names a model: the gateway picks it
 
-    def __init__(self, gateway_url: str, gateway_token: str) -> None:
+    def __init__(
+        self,
+        gateway_url: str,
+        gateway_token: str,
+        on_invalid_reply: Callable[[str], None] | None = None,
+    ) -> None:
         self._url = gateway_url.rstrip("/") + "/chat"
         self._token = gateway_token
+        # Called with the reply text when a reply fails the reply schema, before the raise.
+        self._on_invalid_reply = on_invalid_reply
         self.tokens_in = 0
         self.tokens_out = 0
         self.last_reply = ""
@@ -105,6 +112,8 @@ class GatewayChat:
         try:
             parsed = output_format.model_validate_json(strip_code_fence(content))
         except ValueError as error:
+            if self._on_invalid_reply is not None:
+                self._on_invalid_reply(content)
             raise ModelProviderError(
                 message=f"the model reply did not match the schema: {str(error)[:300]}",
                 model=self.name,
