@@ -99,5 +99,12 @@ class WorkerRefusesKeysTest(unittest.TestCase):
         self.assertNotIn("dummy", done.stdout)
 
 
+class NoLoginStoreTest(unittest.TestCase):
+    def test_keyring_is_not_installed_in_the_worker_environment(self):
+        # Step E: saved logins are read in the main environment only.
+        with self.assertRaises(ImportError):
+            import keyring  # noqa: F401
+
+
 if __name__ == "__main__":
     unittest.main()

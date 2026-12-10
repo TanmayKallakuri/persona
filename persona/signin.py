@@ -1,0 +1,279 @@
+"""Step E: sign a browser in to a site with a saved login, by code.
+
+This runs in the main process with no gateway and no worker started, so no model call
+can happen while a password is typed. It types only on the host of the sign-in address a
+person saved with the login. One pass: no retry, no second form, nothing solved.
+
+The password appears in nothing this module returns or raises. An error from the page is
+turned into the outcome `signin_error`, carrying only the error's class name, because a
+browser error can quote what was being typed.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+from persona.guards import host_of, text_for_trace
+from persona.login_store import Login
+
+SIGNED_IN = "signed_in"
+DANGER_KINDS = ("http_403", "http_429", "captcha", "unexpected_mfa")
+
+FIELD_WAIT_MS = 15_000
+SETTLE_PAUSE_MS = 2_000
+SETTLE_WAIT_MS = 15_000
+ADDRESS_CHARS = 300
+
+PASSWORD_FIELD = 'input[type="password"]:visible'
+TEXT_FIELD = 'input[type="text"]:visible, input[type="email"]:visible, input:not([type]):visible'
+SIGNIN_FIELDS = f"{PASSWORD_FIELD}, {TEXT_FIELD}"
+VISIBLE_INPUTS = "input:visible"
+CAPTCHA_FRAME = (
+    'iframe[src*="recaptcha"]:visible, iframe[src*="hcaptcha"]:visible, '
+    'iframe[src*="challenges.cloudflare.com"]:visible'
+)
+
+# Types into a field only when the field's own document is https on the host and port.
+# The check and the typing are one call inside that document.
+_TYPE_JS = """(field, [value, host, port]) => {
+  const here = field.ownerDocument.location;
+  if (here.protocol !== 'https:' || here.hostname !== host || here.port !== port) return 'wrong_host';
+  if (field.disabled || field.readOnly) return 'not_editable';
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  field.focus();
+  setter.call(field, value);
+  field.dispatchEvent(new Event('input', {bubbles: true}));
+  field.dispatchEvent(new Event('change', {bubbles: true}));
+  return 'typed';
+}"""
+
+# The type of each matched field, in the order the fields stand on the page.
+_FIELD_TYPES_JS = "fields => fields.map((field) => field.type)"
+# Is any of the visible fields a field for a one-time code.
+_CODE_FIELD_JS = r"""fields => fields.some((field) => {
+  const autocomplete = (field.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
+  const named = /otp|code|verification/i;
+  return autocomplete.includes('one-time-code') || named.test(field.name || '')
+    || named.test(field.id || '');
+})"""
+
+
+@dataclass
+class SignInResult:
+    outcome: str  # SIGNED_IN, a danger kind or a reason code
+    steps: list[dict] = field(default_factory=list)  # trace rows, without a model
+    error_class: str = ""  # with signin_error: the class name of the page's error
+
+    @property
+    def danger_kind(self) -> str:
+        return self.outcome if self.outcome in DANGER_KINDS else ""
+
+
+class _Stop(Exception):
+    """Ends the pass with an outcome. Its message is the outcome and nothing else."""
+
+
+class _Trace:
+    """The trace rows of one pass. One step is open at a time."""
+
+    def __init__(self, page) -> None:
+        self._page = page
+        self.rows: list[dict] = []
+        self._tool = ""
+        self._args: dict = {}
+        self._started = 0.0
+
+    def begin(self, tool: str, address: str | None = None) -> None:
+        self._tool = tool
+        self._args = {} if address is None else {"url": text_for_trace(address, ADDRESS_CHARS)}
+        self._started = time.monotonic()
+
+    def end(self, reason_code: str | None = None) -> None:
+        """Close the open step: allowed, or stopped with a reason code."""
+        if not self._tool:
+            return
+        self.rows.append(
+            {
+                "step": len(self.rows) + 1,
+                "tool": self._tool,
+                "args_redacted": self._args,
+                "url": _address_for_trace(self._page),
+                "allowed": reason_code is None,
+                "reason_code": reason_code,
+                "latency_ms": int((time.monotonic() - self._started) * 1000),
+                "tokens_in": 0,
+                "tokens_out": 0,
+            }
+        )
+        self._tool = ""
+
+
+def _address_for_trace(page) -> str:
+    """The page's address without its query and fragment, which can carry a session token."""
+    try:
+        parts = urlsplit(page.url)
+        return text_for_trace(f"{parts.scheme}://{parts.netloc}{parts.path}", ADDRESS_CHARS)
+    except Exception:
+        return ""
+
+
+def _port_of(url: str) -> str:
+    """The address's port as text, or "" when it names none or 443."""
+    port = urlsplit(url).port
+    return "" if port in (None, 443) else str(port)
+
+
+def _on_host(url: str, host: str, port: str | None = None) -> bool:
+    """Is the address https on exactly this host, and on this port when one is given."""
+    try:
+        parts = urlsplit(url)
+        return (
+            parts.scheme == "https"
+            and bool(host)
+            and (parts.hostname or "").lower() == host
+            and (port is None or _port_of(url) == port)
+        )
+    except ValueError:
+        return False
+
+
+def _settle(page) -> None:
+    """Wait for the page to settle after Enter or after an address is opened."""
+    page.wait_for_timeout(SETTLE_PAUSE_MS)
+    try:
+        page.wait_for_load_state("networkidle", timeout=SETTLE_WAIT_MS)
+    except PlaywrightTimeout:
+        pass  # a page that never goes quiet is read as it stands
+
+
+def _wait_for(page, selector: str) -> None:
+    try:
+        page.locator(selector).first.wait_for(state="visible", timeout=FIELD_WAIT_MS)
+    except PlaywrightTimeout:
+        pass  # the counts that follow decide
+
+
+def _field_types(page) -> list[str]:
+    """`password` or `text` for each visible sign-in field, in page order."""
+    types = page.locator(SIGNIN_FIELDS).evaluate_all(_FIELD_TYPES_JS)
+    return ["password" if kind == "password" else "text" for kind in types]
+
+
+def _captcha_visible(page) -> bool:
+    return page.locator(CAPTCHA_FRAME).count() > 0
+
+
+def _require_host(page, host: str, port: str) -> None:
+    if not _on_host(page.url, host, port):
+        raise _Stop("signin_wrong_host")
+
+
+def _type(locator, value: str, host: str, port: str):
+    """Type the value into the one field the locator matches, and return the field's handle.
+
+    The field's own document checks its address and types in the same call, so the page
+    cannot move between the check and the typing.
+    """
+    handle = locator.element_handle()  # raises when more than one element matches
+    answer = handle.evaluate(_TYPE_JS, [value, host, port])
+    if answer == "wrong_host":
+        raise _Stop("signin_wrong_host")
+    if answer != "typed":
+        raise _Stop("signin_form_unclear")
+    return handle
+
+
+def sign_in(page, login: Login, site_host: str) -> SignInResult:
+    """Sign the page's browser in with the login. Returns the outcome and the trace rows."""
+    trace = _Trace(page)
+    error_class = ""
+    try:
+        outcome = _one_pass(page, login, site_host, trace)
+    except _Stop as stop:
+        outcome = str(stop)
+    except Exception as error:
+        # Only the class name is kept: the error's text can quote a login value.
+        outcome, error_class = "signin_error", type(error).__name__
+    trace.end(None if outcome == SIGNED_IN else outcome)
+    return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
+
+
+def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
+    # 1 to 3: open the sign-in address. Nothing is typed on another host or on a block.
+    trace.begin("signin_open", login.signin_url)
+    signin_host = host_of(login.signin_url)
+    signin_port = _port_of(login.signin_url)
+    response = page.goto(login.signin_url)
+    _require_host(page, signin_host, signin_port)
+    status = response.status if response is not None else 0
+    if status in (403, 429):
+        raise _Stop(f"http_{status}")
+    if _captcha_visible(page):
+        raise _Stop("captcha")
+    trace.end()
+
+    # 4: find the form. One step: a text field then a password field. Two steps: one text
+    # field, and the password field after Enter.
+    trace.begin("signin_fill_username")
+    _wait_for(page, SIGNIN_FIELDS)
+    types = _field_types(page)
+    passwords = types.count("password")
+    if passwords == 1:
+        two_steps = False
+        clear = types[: types.index("password")] == ["text"]
+    else:
+        two_steps = True
+        clear = passwords == 0 and types == ["text"]
+    if not clear:
+        raise _Stop("signin_form_unclear")
+
+    # 5: type the username, then the password, and press Enter in the password field.
+    _require_host(page, signin_host, signin_port)
+    username_field = _type(page.locator(TEXT_FIELD).first, login.username, signin_host, signin_port)
+    if two_steps:
+        username_field.press("Enter")
+        _settle(page)
+    trace.end()
+
+    trace.begin("signin_fill_password")
+    if two_steps:
+        _require_host(page, signin_host, signin_port)
+        if _captcha_visible(page):
+            raise _Stop("captcha")
+        _wait_for(page, PASSWORD_FIELD)
+        if page.locator(PASSWORD_FIELD).count() != 1:
+            raise _Stop("signin_form_unclear")
+    _require_host(page, signin_host, signin_port)
+    password_field = _type(page.locator(PASSWORD_FIELD), login.password, signin_host, signin_port)
+    trace.end()
+
+    trace.begin("signin_submit")
+    password_field.press("Enter")
+    _settle(page)
+    trace.end()
+
+    # 6: read the outcome.
+    trace.begin("signin_check", login.check_url)
+    if page.locator(VISIBLE_INPUTS).evaluate_all(_CODE_FIELD_JS):
+        raise _Stop("unexpected_mfa")
+    if _captcha_visible(page):
+        raise _Stop("captcha")
+    if page.locator(PASSWORD_FIELD).count() > 0:
+        raise _Stop("signin_rejected")
+    if not _on_host(login.check_url, site_host):
+        raise _Stop("signin_not_confirmed")  # the check address is not on the site: not opened
+    page.goto(login.check_url)
+    _settle(page)
+    wanted, loaded = urlsplit(login.check_url), urlsplit(page.url)
+    confirmed = (
+        _on_host(page.url, site_host)
+        and loaded.path.rstrip("/") == wanted.path.rstrip("/")
+        and page.locator(PASSWORD_FIELD).count() == 0
+    )
+    if not confirmed:
+        raise _Stop("signin_not_confirmed")
+    return SIGNED_IN

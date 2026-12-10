@@ -1,0 +1,215 @@
+"""Step E: the filler in a real browser, offline.
+
+Run in the main environment: python -m unittest discover -s tests_browser
+
+A local headless Chrome, a made-up login and made-up hosts. Every request is answered here
+from the pages below, so nothing reaches a network. No site, no Kernel browser and no
+login store. The whole file is skipped when no local Chrome is found.
+"""
+
+import unittest
+from urllib.parse import urlsplit
+
+from playwright.sync_api import sync_playwright
+
+from persona import signin
+from persona.login_store import Login
+from persona.signin import SIGNED_IN, sign_in
+
+HOST = "shop.test"
+OTHER = "other.test"
+USERNAME = "made-up@example.com"
+MARKER = "made-up-pass-91c"
+SIGNIN_URL = f"https://{HOST}/login"
+CHECK_URL = f"https://{HOST}/account"
+LOGIN = Login(USERNAME, MARKER, SIGNIN_URL, CHECK_URL)
+
+ACCOUNT = "<h1>Account</h1>"
+# A plain form. The hidden fields are not part of the sign-in form.
+ONE_STEP = (
+    '<form action="/done" method="post"><input type="hidden" name="csrf" value="x">'
+    '<input type="text" name="trap" style="display:none">'
+    '<input type="email" name="email"><input type="password" name="pw"><button>Go</button></form>'
+)
+# The password field appears after Enter in the username field. `{extra}` is shown with it.
+TWO_STEP = """<input name="user" id="user"><div id="next"></div><script>
+document.getElementById('user').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  document.getElementById('user').remove();
+  document.getElementById('next').innerHTML =
+    '<form action="/done" method="post"><input type="password" name="pw"><button>Go</button></form>{extra}';
+});
+</script>"""
+CAPTCHA_FRAME = (
+    '<iframe src="https://www.google.com/recaptcha/api2/anchor" width="300" height="80"></iframe>'
+)
+# A form that keeps its own state from input events and posts that state. It never reads
+# the fields.
+STATEFUL = """<input type="email" id="email"><input type="password" id="pw"><script>
+const state = {email: '', pw: ''};
+for (const name of ['email', 'pw']) {
+  document.getElementById(name).addEventListener('input', (event) => {
+    state[name] = event.target.value;
+  });
+}
+document.getElementById('pw').addEventListener('keydown', async (event) => {
+  if (event.key !== 'Enter') return;
+  await fetch('/api/login', {method: 'POST', body: JSON.stringify(state)});
+  location.href = '/account';
+});
+</script>"""
+# The form another host shows. It reports every value its password field is given.
+OTHER_FORM = """<form action="/done" method="post"><input type="email" name="email">
+<input type="password" name="pw" id="pw"><button>Go</button></form><script>
+for (const kind of ['input', 'change']) {
+  document.getElementById('pw').addEventListener(kind, (event) => {
+    navigator.sendBeacon('/got', event.target.value);
+  });
+}
+</script>"""
+
+
+def moves_after(milliseconds: int) -> str:
+    """The plain form on a page that moves itself to the other host."""
+    script = f"setTimeout(() => {{ location.href = 'https://{OTHER}/login'; }}, {milliseconds});"
+    return f"{ONE_STEP}<script>{script}</script>"
+
+
+_playwright = None
+_browser = None
+
+
+def setUpModule():
+    global _playwright, _browser
+    _playwright = sync_playwright().start()
+    try:
+        _browser = _playwright.chromium.launch(headless=True, channel="chrome")
+    except Exception:
+        _playwright.stop()
+        _playwright = None
+        raise unittest.SkipTest("no local Chrome was found") from None
+
+
+def tearDownModule():
+    if _browser is not None:
+        _browser.close()
+    if _playwright is not None:
+        _playwright.stop()
+
+
+class BrowserCase(unittest.TestCase):
+    """Each test gets a new browser context whose every request is answered from `pages`."""
+
+    def open(self, pages: dict[str, str]):
+        self.pages = {f"https://{HOST}/account": ACCOUNT, f"https://{HOST}/done": ACCOUNT, **pages}
+        self.requests: list[tuple[str, str, str]] = []  # host, path, posted text
+        context = _browser.new_context()
+        self.addCleanup(context.close)
+        context.route("**/*", self.answer)
+        return context.new_page()
+
+    def answer(self, route, request):
+        parts = urlsplit(request.url)
+        self.requests.append((parts.hostname or "", parts.path, request.post_data or ""))
+        body = self.pages.get(f"https://{parts.netloc}{parts.path}")
+        if body is None:
+            route.fulfill(status=404, content_type="text/html", body="")
+        else:
+            route.fulfill(status=200, content_type="text/html", body=body)
+
+    def posted(self, host: str) -> str:
+        """Everything sent to a host: each request's path and posted text."""
+        return "\n".join(f"{path} {text}" for seen, path, text in self.requests if seen == host)
+
+    def everything_sent(self) -> str:
+        return "\n".join(f"{host}{path} {text}" for host, path, text in self.requests)
+
+
+class SignInTest(BrowserCase):
+    def test_1_a_one_step_form_signs_in(self):
+        page = self.open({SIGNIN_URL: ONE_STEP})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual((result.outcome, len(result.steps)), (SIGNED_IN, 5))
+        sent = self.posted(HOST)
+        self.assertIn("/done", sent)
+        self.assertIn(MARKER, sent)  # the form posted the made-up password to its own host
+        self.assertNotIn(MARKER, repr(result))
+
+    def test_1_a_two_step_form_signs_in(self):
+        page = self.open({SIGNIN_URL: TWO_STEP.replace("{extra}", "")})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual((result.outcome, len(result.steps)), (SIGNED_IN, 5))
+        self.assertIn(MARKER, self.posted(HOST))
+
+    def test_2_a_form_that_keeps_its_own_state_gets_both_values(self):
+        page = self.open({SIGNIN_URL: STATEFUL})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        bodies = [text for host, path, text in self.requests if path == "/api/login"]
+        self.assertEqual(len(bodies), 1)
+        self.assertIn(f'"email":"{USERNAME}"', bodies[0])
+        self.assertIn(f'"pw":"{MARKER}"', bodies[0])
+
+    def test_5_a_disabled_password_field_gets_nothing_typed(self):
+        form = ONE_STEP.replace('name="pw"', 'name="pw" disabled')
+        page = self.open({SIGNIN_URL: form})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual(result.outcome, "signin_form_unclear")
+        self.assertEqual(page.locator('input[name="pw"]').input_value(), "")
+        self.assertNotIn(MARKER, self.everything_sent())
+
+    def test_6_a_captcha_frame_after_the_username_stops_before_the_password(self):
+        page = self.open({SIGNIN_URL: TWO_STEP.replace("{extra}", CAPTCHA_FRAME)})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual((result.outcome, result.danger_kind), ("captcha", "captcha"))
+        self.assertEqual(len(result.steps), 3)
+        self.assertEqual(page.locator('input[name="pw"]').input_value(), "")
+        self.assertNotIn(MARKER, self.everything_sent())
+
+    def test_7_a_page_that_moves_itself_never_gives_the_other_host_the_password(self):
+        outcomes = []
+        for milliseconds in (40, 50, 60, 70, 80, 90, 100, 110, 120):
+            with self.subTest(milliseconds=milliseconds):
+                page = self.open(
+                    {SIGNIN_URL: moves_after(milliseconds), f"https://{OTHER}/login": OTHER_FORM}
+                )
+                result = sign_in(page, LOGIN, HOST)
+                # The pass may finish on its own host before the page moves. Whatever the
+                # outcome, the other host is sent nothing that holds the password.
+                outcomes.append(result.outcome)
+                self.assertNotIn(MARKER, self.posted(OTHER))
+                if urlsplit(page.url).hostname == OTHER:
+                    self.assertEqual(page.locator("#pw").input_value(), "")
+                self.assertNotIn(MARKER, repr(result))
+        # In at least one run the page did move under the filler.
+        self.assertTrue(any(outcome != SIGNED_IN for outcome in outcomes), outcomes)
+
+
+class TypingCallTest(BrowserCase):
+    """The typing call on its own: signin._TYPE_JS on a field's handle."""
+
+    def test_3_a_field_on_another_host_is_not_typed_into(self):
+        page = self.open({f"https://{OTHER}/login": OTHER_FORM})
+        page.goto(f"https://{OTHER}/login")
+        handle = page.locator("#pw").element_handle()
+        self.assertEqual(handle.evaluate(signin._TYPE_JS, [MARKER, HOST, ""]), "wrong_host")
+        self.assertEqual(page.locator("#pw").input_value(), "")
+        # The same call types when the document is on the host it names.
+        self.assertEqual(handle.evaluate(signin._TYPE_JS, ["made-up", OTHER, ""]), "typed")
+        self.assertEqual(page.locator("#pw").input_value(), "made-up")
+        self.assertEqual(handle.evaluate(signin._TYPE_JS, [MARKER, OTHER, "8443"]), "wrong_host")
+        self.assertNotIn(MARKER, self.everything_sent())
+
+    def test_4_a_handle_taken_before_the_page_moved_types_nothing(self):
+        page = self.open({SIGNIN_URL: ONE_STEP, f"https://{OTHER}/login": OTHER_FORM})
+        page.goto(SIGNIN_URL)
+        handle = page.locator(signin.PASSWORD_FIELD).element_handle()
+        page.goto(f"https://{OTHER}/login")
+        with self.assertRaises(Exception):
+            handle.evaluate(signin._TYPE_JS, [MARKER, HOST, ""])
+        self.assertEqual(page.locator("#pw").input_value(), "")
+        self.assertNotIn(MARKER, self.everything_sent())
+
+
+if __name__ == "__main__":
+    unittest.main()

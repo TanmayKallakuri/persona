@@ -1,0 +1,920 @@
+"""Step E: sign-in by code. No browser and no network: a fake page records what is typed."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+from urllib.parse import urlsplit
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+from persona import signin
+from persona.config import Config
+from persona.guards import REASON_CODES
+from persona.login_store import SERVICE, KeyringLoginStore, Login, LoginStoreError, MemoryLoginStore
+from persona.signin import SIGNED_IN, sign_in
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+set_login_script = load_script("set_login")
+sign_in_script = load_script("sign_in")
+
+MARKER = "PASSWORD-MARKER-7f3a"
+SITE = "practicesoftwaretesting"
+HOST = "practicesoftwaretesting.com"
+OTHER = "https://other.example.com"
+SIGNIN_URL = f"https://{HOST}/auth/login"
+CHECK_URL = f"https://{HOST}/account"
+LOGIN = Login("someone@example.com", MARKER, SIGNIN_URL, CHECK_URL)
+CONFIG = Config(
+    tinfoil_api_key="made-up", kernel_api_key="made-up",
+    ingest_url="https://x.example.co/functions/v1/ingest", ingest_token="made-up-token",
+)  # fmt: skip
+TOOLS = [
+    "signin_open", "signin_fill_username", "signin_fill_password", "signin_submit",
+    "signin_check",
+]  # fmt: skip
+
+EMAIL = {"type": "email", "name": "email", "id": "email"}
+PASSWORD = {"type": "password", "name": "password", "id": "password"}
+CODE = {"type": "text", "name": "otp", "id": "totp", "autocomplete": "one-time-code"}
+
+
+def screen(url, *fields, status=200, captcha=False, document=None):
+    """`document` is the address of the fields' own document, when it is not the page's."""
+    return SimpleNamespace(
+        url=url, fields=[dict(item) for item in fields], status=status, captcha=captcha,
+        document=document or url,
+    )  # fmt: skip
+
+
+class FakeHandle:
+    """A field's element handle. It belongs to the screen it was taken from."""
+
+    def __init__(self, page, item):
+        self.page, self.item, self.screen = page, item, page.screen
+
+    def _still_here(self):
+        if self.page.screen is not self.screen:
+            raise RuntimeError("Execution context was destroyed")
+
+    def evaluate(self, script, arguments):
+        if script != signin._TYPE_JS:
+            raise AssertionError("a script the filler does not own")
+        value, host, port = arguments
+        if self.page.raise_on_type == self.item["type"]:
+            # A browser error quotes what was being typed.
+            raise RuntimeError(f'evaluate("{value}") failed')
+        self._still_here()
+        here = urlsplit(self.screen.document)
+        here_port = "" if here.port in (None, 443) else str(here.port)
+        if here.scheme != "https" or here.hostname != host or here_port != port:
+            return "wrong_host"
+        if self.item.get("disabled") or self.item.get("readonly"):
+            return "not_editable"
+        self.page.typed.append((here.hostname, self.item["type"], value))
+        return "typed"
+
+    def press(self, key):
+        self._still_here()
+        self.page.pressed.append((self.screen.fields.index(self.item), key))
+        self.page.screen = self.page.after_enter.pop(0)
+
+
+class FakeLocator:
+    def __init__(self, page, selector, only_first=False):
+        self.page, self.selector, self.only_first = page, selector, only_first
+
+    @property
+    def first(self):
+        return FakeLocator(self.page, self.selector, only_first=True)
+
+    def _matches(self):
+        fields = self.page.screen.fields
+        if self.selector == signin.PASSWORD_FIELD:
+            found = [item for item in fields if item["type"] == "password"]
+        elif self.selector == signin.TEXT_FIELD:
+            found = [item for item in fields if item["type"] in ("text", "email")]
+        elif self.selector == signin.SIGNIN_FIELDS:
+            found = [item for item in fields if item["type"] in ("text", "email", "password")]
+        elif self.selector == signin.VISIBLE_INPUTS:
+            found = list(fields)
+        elif self.selector == signin.CAPTCHA_FRAME:
+            found = [{"type": "frame"}] if self.page.screen.captcha else []
+        else:
+            raise AssertionError(f"a selector the filler does not own: {self.selector}")
+        return found[:1] if self.only_first else found
+
+    def _one(self):
+        found = self._matches()
+        if len(found) != 1:
+            raise RuntimeError("strict mode violation")
+        return found[0]
+
+    def count(self):
+        return len(self._matches())
+
+    def wait_for(self, state, timeout):
+        if not self._matches():
+            raise PlaywrightTimeout("Timeout exceeded.")
+
+    def evaluate_all(self, script):
+        found = self._matches()
+        if script == signin._FIELD_TYPES_JS:
+            return [item["type"] for item in found]
+        if script == signin._CODE_FIELD_JS:
+            return any(
+                "one-time-code" in item.get("autocomplete", "").lower().split()
+                or any(
+                    word in (item.get(key) or "").lower()
+                    for key in ("name", "id")
+                    for word in ("otp", "code", "verification")
+                )
+                for item in found
+            )
+        raise AssertionError("a script the filler does not own")
+
+    def element_handle(self):
+        handle = FakeHandle(self.page, self._one())
+        moved = self.page.move_after_handle.get(handle.item["type"])
+        if moved is not None:
+            self.page.screen = moved  # the page moves once the handle is taken
+        return handle
+
+
+class FakePage:
+    """`routes` maps an address to the screen that loads. `after_enter` lists the screens
+    that follow each press of Enter, in order. `move_after_handle` maps a field type to
+    the screen the page moves to once that field's handle is taken."""
+
+    def __init__(self, routes, after_enter=(), raise_on_type="", move_after_handle=None):
+        self.routes = routes
+        self.after_enter = list(after_enter)
+        self.raise_on_type = raise_on_type
+        self.move_after_handle = move_after_handle or {}
+        self.screen = screen("about:blank")
+        self.opened: list[str] = []
+        self.typed: list[tuple] = []
+        self.pressed: list[tuple] = []
+
+    @property
+    def url(self):
+        return self.screen.url
+
+    def goto(self, address):
+        self.opened.append(address)
+        self.screen = self.routes[address]
+        return SimpleNamespace(status=self.screen.status)
+
+    def locator(self, selector):
+        return FakeLocator(self, selector)
+
+    def wait_for_timeout(self, milliseconds):
+        pass
+
+    def wait_for_load_state(self, state, timeout):
+        pass
+
+
+def account():
+    return screen(CHECK_URL)
+
+
+def one_step(**changes):
+    values = {
+        "routes": {SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD), CHECK_URL: account()},
+        "after_enter": [account()],
+    }
+    values.update(changes)
+    return FakePage(**values)
+
+
+# Every case of the brief, by name: the page, the outcome, and how many rows it leaves.
+CASES = {
+    "one step": (one_step, SIGNED_IN, 5),
+    "two steps": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL), CHECK_URL: account()},
+            [screen(SIGNIN_URL, PASSWORD), account()],
+        ),
+        SIGNED_IN,
+        5,
+    ),
+    "sign-in address on another host": (
+        lambda: one_step(
+            routes={SIGNIN_URL: screen("https://other.example.com/login", EMAIL, PASSWORD)}
+        ),
+        "signin_wrong_host",
+        1,
+    ),
+    "sign-in address not https": (
+        lambda: one_step(routes={SIGNIN_URL: screen(f"http://{HOST}/auth/login", EMAIL, PASSWORD)}),
+        "signin_wrong_host",
+        1,
+    ),
+    "other host after the username": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL)},
+            [screen("https://other.example.com/password", PASSWORD)],
+        ),
+        "signin_wrong_host",
+        3,
+    ),
+    "two password fields": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD, PASSWORD)}),
+        "signin_form_unclear",
+        2,
+    ),
+    "no fields": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL)}),
+        "signin_form_unclear",
+        2,
+    ),
+    "two text fields before the password": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, EMAIL, PASSWORD)}),
+        "signin_form_unclear",
+        2,
+    ),
+    "no text field before the password": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, PASSWORD, EMAIL)}),
+        "signin_form_unclear",
+        2,
+    ),
+    "two text fields and no password": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, EMAIL)}),
+        "signin_form_unclear",
+        2,
+    ),
+    "no password field after the username": (
+        lambda: FakePage({SIGNIN_URL: screen(SIGNIN_URL, EMAIL)}, [screen(SIGNIN_URL, EMAIL)]),
+        "signin_form_unclear",
+        3,
+    ),
+    "password field still there": (
+        lambda: one_step(after_enter=[screen(SIGNIN_URL, EMAIL, PASSWORD)]),
+        "signin_rejected",
+        5,
+    ),
+    "one-time code": (
+        lambda: one_step(after_enter=[screen(f"https://{HOST}/auth/totp", CODE)]),
+        "unexpected_mfa",
+        5,
+    ),
+    "403 on open": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD, status=403)}),
+        "http_403",
+        1,
+    ),
+    "429 on open": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD, status=429)}),
+        "http_429",
+        1,
+    ),
+    "captcha on open": (
+        lambda: one_step(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD, captcha=True)}),
+        "captcha",
+        1,
+    ),
+    "captcha after Enter": (
+        lambda: one_step(after_enter=[screen(SIGNIN_URL, captcha=True)]),
+        "captcha",
+        5,
+    ),
+    "check address leads back to sign-in": (
+        lambda: one_step(
+            routes={
+                SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD),
+                CHECK_URL: screen(SIGNIN_URL, EMAIL, PASSWORD),
+            },
+            after_enter=[screen(f"https://{HOST}/")],
+        ),
+        "signin_not_confirmed",
+        5,
+    ),
+    "check address shows a password field": (
+        lambda: one_step(
+            routes={
+                SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD),
+                CHECK_URL: screen(CHECK_URL, PASSWORD),
+            },
+        ),
+        "signin_not_confirmed",
+        5,
+    ),
+    "the page raises while the password is typed": (
+        lambda: one_step(raise_on_type="password"),
+        "signin_error",
+        3,
+    ),
+    "the username field's document is on another host": (
+        lambda: one_step(
+            routes={
+                SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD, document=f"{OTHER}/login")
+            }
+        ),
+        "signin_wrong_host",
+        2,
+    ),
+    "the password field's document is on another host": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL)},
+            [screen(SIGNIN_URL, PASSWORD, document=f"{OTHER}/password")],
+        ),
+        "signin_wrong_host",
+        3,
+    ),
+    "the page moves after the password field's handle is taken": (
+        lambda: one_step(
+            move_after_handle={"password": screen(f"{OTHER}/login", EMAIL, PASSWORD)}
+        ),
+        "signin_error",
+        3,
+    ),
+    "the field's document is on another port": (
+        lambda: one_step(
+            routes={
+                SIGNIN_URL: screen(
+                    SIGNIN_URL, EMAIL, PASSWORD, document=f"https://{HOST}:8443/auth/login"
+                )
+            }
+        ),
+        "signin_wrong_host",
+        2,
+    ),
+    "the page is on another port": (
+        lambda: one_step(
+            routes={SIGNIN_URL: screen(f"https://{HOST}:8443/auth/login", EMAIL, PASSWORD)}
+        ),
+        "signin_wrong_host",
+        1,
+    ),
+    "a disabled username field": (
+        lambda: one_step(
+            routes={SIGNIN_URL: screen(SIGNIN_URL, {**EMAIL, "disabled": True}, PASSWORD)}
+        ),
+        "signin_form_unclear",
+        2,
+    ),
+    "a read-only password field": (
+        lambda: one_step(
+            routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, {**PASSWORD, "readonly": True})}
+        ),
+        "signin_form_unclear",
+        3,
+    ),
+    "a disabled password field": (
+        lambda: one_step(
+            routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, {**PASSWORD, "disabled": True})}
+        ),
+        "signin_form_unclear",
+        3,
+    ),
+    "captcha after the username, with a password field": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL)}, [screen(SIGNIN_URL, PASSWORD, captcha=True)]
+        ),
+        "captcha",
+        3,
+    ),
+    "captcha after the username, without a password field": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL)}, [screen(SIGNIN_URL, captcha=True)]
+        ),
+        "captcha",
+        3,
+    ),
+    "a password field and a one-time-code field after Enter": (
+        lambda: one_step(after_enter=[screen(SIGNIN_URL, PASSWORD, CODE)]),
+        "unexpected_mfa",
+        5,
+    ),
+    "check address lands on the home page": (
+        lambda: one_step(
+            routes={
+                SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD),
+                CHECK_URL: screen(f"https://{HOST}/"),
+            },
+        ),
+        "signin_not_confirmed",
+        5,
+    ),
+    "check address lands on the same path on another host": (
+        lambda: one_step(
+            routes={
+                SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD),
+                CHECK_URL: screen(f"{OTHER}/account"),
+            },
+        ),
+        "signin_not_confirmed",
+        5,
+    ),
+    "the page raises while the username is typed": (
+        lambda: one_step(raise_on_type="email"),
+        "signin_error",
+        2,
+    ),
+}
+
+
+class FillerCase(unittest.TestCase):
+    def run_case(self, name):
+        make_page, outcome, rows = CASES[name]
+        page = make_page()
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual(result.outcome, outcome, name)
+        self.assertEqual(len(result.steps), rows, name)
+        self.assertEqual([row["tool"] for row in result.steps], TOOLS[:rows], name)
+        self.assertEqual([row["step"] for row in result.steps], list(range(1, rows + 1)), name)
+        # Every row but the last ran. The last one stopped unless the browser is signed in.
+        allowed = [row["allowed"] for row in result.steps]
+        self.assertEqual(allowed, [True] * (rows - 1) + [outcome == SIGNED_IN], name)
+        codes = [row["reason_code"] for row in result.steps]
+        self.assertEqual(
+            codes, [None] * (rows - 1) + [None if outcome == SIGNED_IN else outcome], name
+        )
+        for row in result.steps:
+            self.assertNotIn("model", row)
+            self.assertEqual((row["tokens_in"], row["tokens_out"]), (0, 0))
+            wanted = {"signin_open": SIGNIN_URL, "signin_check": CHECK_URL}.get(row["tool"])
+            self.assertEqual(row["args_redacted"], {"url": wanted} if wanted else {})
+        self.assertNotIn(MARKER, repr(result))
+        self.assertNotIn(MARKER, json.dumps(result.steps))
+        return page, result
+
+    def passwords_typed(self, page):
+        return [entry for entry in page.typed if entry[2] == MARKER]
+
+
+class FillerTest(FillerCase):
+    def test_01_a_one_step_form_is_filled_and_the_check_address_confirms(self):
+        page, result = self.run_case("one step")
+        self.assertEqual(
+            page.typed, [(HOST, "email", LOGIN.username), (HOST, "password", MARKER)]
+        )
+        self.assertEqual(page.pressed, [(1, "Enter")])  # Enter in the password field
+        self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL])
+        self.assertEqual(result.danger_kind, "")
+        self.assertEqual(result.steps[-1]["url"], CHECK_URL)
+
+    def test_02_a_two_step_form_gives_the_same_outcome(self):
+        page, _ = self.run_case("two steps")
+        self.assertEqual(
+            page.typed, [(HOST, "email", LOGIN.username), (HOST, "password", MARKER)]
+        )
+        self.assertEqual(page.pressed, [(0, "Enter"), (0, "Enter")])
+        self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL])
+
+    def test_03_a_sign_in_address_that_lands_elsewhere_gets_nothing_typed(self):
+        for name in ("sign-in address on another host", "sign-in address not https"):
+            page, _ = self.run_case(name)
+            self.assertEqual((page.typed, page.pressed), ([], []), name)
+
+    def test_04_another_host_after_the_username_never_gets_the_password(self):
+        page, _ = self.run_case("other host after the username")
+        self.assertEqual(page.typed, [(HOST, "email", LOGIN.username)])
+        self.assertEqual(self.passwords_typed(page), [])
+
+    def test_05_an_unclear_form_gets_nothing_typed(self):
+        for name in (
+            "two password fields", "no fields", "two text fields before the password",
+            "no text field before the password", "two text fields and no password",
+        ):  # fmt: skip
+            page, _ = self.run_case(name)
+            self.assertEqual((page.typed, page.pressed), ([], []), name)
+        page, _ = self.run_case("no password field after the username")
+        self.assertEqual(self.passwords_typed(page), [])
+
+    def test_06_a_password_field_still_visible_after_enter_is_a_rejection(self):
+        page, result = self.run_case("password field still there")
+        self.assertEqual(page.opened, [SIGNIN_URL])  # the check address is not opened
+        self.assertEqual(result.danger_kind, "")
+
+    def test_07_a_one_time_code_field_stops_the_pass(self):
+        page, result = self.run_case("one-time code")
+        self.assertEqual(result.danger_kind, "unexpected_mfa")
+        self.assertEqual(len(page.typed), 2)  # nothing typed after the password
+        self.assertEqual(page.pressed, [(1, "Enter")])
+        self.assertEqual(page.opened, [SIGNIN_URL])
+
+    def test_07_a_code_field_is_known_by_its_autocomplete_name_or_id(self):
+        for field in (
+            {"type": "text", "autocomplete": "one-time-code"},
+            {"type": "text", "name": "userOTP"},
+            {"type": "tel", "id": "verification-input"},
+            {"type": "number", "name": "code"},
+        ):
+            page = one_step(after_enter=[screen(f"https://{HOST}/auth/step", field)])
+            self.assertEqual(sign_in(page, LOGIN, HOST).outcome, "unexpected_mfa", field)
+
+    def test_08_a_block_on_open_gets_nothing_typed(self):
+        for name in ("403 on open", "429 on open", "captcha on open"):
+            page, result = self.run_case(name)
+            self.assertEqual((page.typed, page.pressed), ([], []), name)
+            self.assertEqual(result.danger_kind, result.outcome, name)
+        _, result = self.run_case("captcha after Enter")
+        self.assertEqual(result.danger_kind, "captcha")
+
+    def test_09_a_check_address_that_does_not_stay_open_is_not_confirmed(self):
+        self.run_case("check address leads back to sign-in")
+        self.run_case("check address shows a password field")
+
+    def test_09_a_check_address_off_the_site_is_not_opened(self):
+        elsewhere = Login("someone@example.com", MARKER, SIGNIN_URL, "https://other.example.com/a")
+        page = one_step()
+        result = sign_in(page, elsewhere, HOST)
+        self.assertEqual(result.outcome, "signin_not_confirmed")
+        self.assertEqual(page.opened, [SIGNIN_URL])
+
+    def test_10_an_error_from_the_page_keeps_only_its_class_name(self):
+        for name in (
+            "the page raises while the password is typed",
+            "the page raises while the username is typed",
+        ):
+            _, result = self.run_case(name)
+            self.assertEqual(result.error_class, "RuntimeError", name)
+
+    def test_10_the_sign_in_host_may_differ_from_the_site_host(self):
+        signin_url = "https://login.example.com/start"
+        login = Login("someone@example.com", MARKER, signin_url, CHECK_URL)
+        page = FakePage(
+            {signin_url: screen(signin_url, EMAIL, PASSWORD), CHECK_URL: account()}, [account()]
+        )
+        self.assertEqual(sign_in(page, login, HOST).outcome, SIGNED_IN)
+        self.assertEqual(page.typed[1], ("login.example.com", "password", MARKER))
+
+    def test_b2_a_field_whose_document_is_on_another_host_gets_nothing_typed(self):
+        page, _ = self.run_case("the username field's document is on another host")
+        self.assertEqual((page.typed, page.pressed), ([], []))
+        page, _ = self.run_case("the password field's document is on another host")
+        self.assertEqual(page.typed, [(HOST, "email", LOGIN.username)])
+
+    def test_b3_a_page_that_moves_after_the_handle_is_taken_gets_no_password(self):
+        page, result = self.run_case("the page moves after the password field's handle is taken")
+        self.assertEqual(result.error_class, "RuntimeError")
+        self.assertEqual(self.passwords_typed(page), [])
+        self.assertEqual(page.pressed, [])
+
+    def test_b4_another_port_is_another_host(self):
+        page, _ = self.run_case("the field's document is on another port")
+        self.assertEqual((page.typed, page.pressed), ([], []))
+        page, _ = self.run_case("the page is on another port")
+        self.assertEqual((page.typed, page.pressed), ([], []))
+
+    def test_b4_a_saved_port_is_kept_and_443_is_no_port(self):
+        for signin_url, loaded in (
+            (f"https://{HOST}:8443/login", f"https://{HOST}:8443/login"),
+            (f"https://{HOST}:443/login", f"https://{HOST}/login"),
+        ):
+            login = Login("someone@example.com", MARKER, signin_url, CHECK_URL)
+            page = FakePage(
+                {signin_url: screen(loaded, EMAIL, PASSWORD), CHECK_URL: account()}, [account()]
+            )
+            self.assertEqual(sign_in(page, login, HOST).outcome, SIGNED_IN, signin_url)
+            self.assertEqual(len(self.passwords_typed(page)), 1)
+        # The saved address names a port and the page loads without it.
+        login = Login("someone@example.com", MARKER, f"https://{HOST}:8443/login", CHECK_URL)
+        page = FakePage({login.signin_url: screen(f"https://{HOST}/login", EMAIL, PASSWORD)})
+        self.assertEqual(sign_in(page, login, HOST).outcome, "signin_wrong_host")
+        self.assertEqual(page.typed, [])
+
+    def test_b5_a_field_that_cannot_be_edited_gets_nothing_typed(self):
+        page, _ = self.run_case("a disabled username field")
+        self.assertEqual((page.typed, page.pressed), ([], []))
+        for name in ("a read-only password field", "a disabled password field"):
+            page, _ = self.run_case(name)
+            self.assertEqual(page.typed, [(HOST, "email", LOGIN.username)], name)
+            self.assertEqual(page.pressed, [], name)
+
+    def test_b6_a_captcha_after_the_username_stops_before_the_password(self):
+        for name in (
+            "captcha after the username, with a password field",
+            "captcha after the username, without a password field",
+        ):
+            page, result = self.run_case(name)
+            self.assertEqual(result.danger_kind, "captcha", name)
+            self.assertEqual(self.passwords_typed(page), [], name)
+            self.assertEqual(page.pressed, [(0, "Enter")], name)  # only after the username
+
+    def test_b7_a_code_field_comes_before_a_password_field_still_there(self):
+        _, result = self.run_case("a password field and a one-time-code field after Enter")
+        self.assertEqual(result.danger_kind, "unexpected_mfa")
+
+    def test_b8_a_check_address_that_lands_elsewhere_is_not_confirmed(self):
+        self.run_case("check address lands on the home page")
+        self.run_case("check address lands on the same path on another host")
+
+    def test_the_row_address_drops_the_query_and_the_fragment(self):
+        landed = screen(CHECK_URL + "?token=abc#part")
+        page = one_step(
+            routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD), CHECK_URL: landed},
+            after_enter=[landed],
+        )
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual(result.steps[-1]["url"], CHECK_URL)
+
+    def test_every_outcome_fits_the_reason_code_format_and_the_new_codes_are_listed(self):
+        for _, outcome, _ in CASES.values():
+            self.assertRegex(outcome, r"^[a-z0-9_]{1,40}$")
+        for code in (
+            "signin_wrong_host", "signin_form_unclear", "signin_rejected",
+            "signin_not_confirmed", "signin_error", "no_login_stored",
+        ):  # fmt: skip
+            self.assertIn(code, REASON_CODES)
+
+
+class Capture(io.StringIO):
+    def reconfigure(self, **kwargs):  # the scripts call this on the real streams
+        pass
+
+
+def run_main(script, arguments, **keywords) -> tuple[int, str]:
+    printed = Capture()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+        try:
+            code = script.main(list(arguments), **keywords)
+        except SystemExit as stop:  # argparse refused the arguments
+            code = stop.code
+    return code, printed.getvalue()
+
+
+debug_at_start: list[bool] = []  # was DEBUG set when the last run started its browser
+
+
+def run_sign_in_script(page, store):
+    """Run scripts/sign_in.py on a fake page. Returns (exit code, printed, bodies sent)."""
+    bodies = []
+    debug_at_start.clear()
+
+    def send(url, token, body):
+        bodies.append(body)
+        return 200, '{"trace_steps": {"received": 1}}'
+
+    @contextlib.contextmanager
+    def browser(api_key):
+        debug_at_start.append("DEBUG" in os.environ)
+        yield "the CDP address"
+
+    @contextlib.contextmanager
+    def open_page(cdp_url):
+        yield page
+
+    with (
+        mock.patch.object(sign_in_script, "load_config", return_value=CONFIG),
+        mock.patch.object(sign_in_script, "kernel_browser", browser),
+        mock.patch.object(sign_in_script, "open_page", open_page),
+        mock.patch.object(sign_in_script.ingest, "send", send),
+    ):
+        code, printed = run_main(sign_in_script, ["--site", SITE], store=store)
+    return code, printed, bodies
+
+
+class NoMarkerTest(FillerCase):
+    def test_11_the_marker_is_nowhere_in_what_a_run_returns_sends_or_prints(self):
+        self.assertNotIn(MARKER, repr(LOGIN))
+        self.assertNotIn(MARKER, str(LOGIN))
+        store = MemoryLoginStore()
+        store.set(SITE, LOGIN)
+        for name, (make_page, outcome, rows) in CASES.items():
+            self.run_case(name)  # the outcome and the trace rows
+            code, printed, bodies = run_sign_in_script(make_page(), store)
+            self.assertEqual(code, 0 if outcome == SIGNED_IN else 1, name)
+            self.assertEqual(len(bodies), 1, name)
+            self.assertNotIn(MARKER, json.dumps(bodies[0]), name)
+            self.assertNotIn(MARKER, printed, name)
+            self.assertNotIn(LOGIN.username, printed, name)
+            self.assertIn(f"Outcome: {outcome}", printed, name)
+            self.assertIn(f"Steps: {rows}", printed, name)
+            self.assertIn("Ingest replied 200", printed, name)
+
+
+class SignInScriptTest(unittest.TestCase):
+    def test_the_body_holds_the_trace_rows_and_a_danger_row_when_there_is_one(self):
+        store = MemoryLoginStore()
+        store.set(SITE, LOGIN)
+        _, printed, bodies = run_sign_in_script(CASES["one step"][0](), store)
+        body = bodies[0]
+        self.assertEqual(sorted(body), ["run_id", "site", "trace_steps"])
+        self.assertEqual(body["site"], SITE)
+        self.assertEqual(len(body["trace_steps"]), 5)
+        self.assertNotIn("Reason code", printed)
+
+        code, printed, bodies = run_sign_in_script(CASES["one-time code"][0](), store)
+        self.assertEqual(code, 1)
+        self.assertEqual(bodies[0]["danger"], [{"kind": "unexpected_mfa", "detail": {}}])
+        self.assertIn("Reason code: unexpected_mfa", printed)
+
+        _, printed, bodies = run_sign_in_script(CASES["password field still there"][0](), store)
+        self.assertNotIn("danger", bodies[0])
+        self.assertIn("Reason code: signin_rejected", printed)
+
+    def test_b9_debug_is_not_in_the_environment_when_the_browser_is_started(self):
+        store = MemoryLoginStore()
+        store.set(SITE, LOGIN)
+        with mock.patch.dict(os.environ, {"DEBUG": "pw:api"}):
+            code, _, _ = run_sign_in_script(CASES["one step"][0](), store)
+            self.assertEqual(debug_at_start, [False])
+        self.assertEqual(code, 0)
+
+    def test_14_no_stored_login_ends_with_exit_code_1_and_starts_no_browser(self):
+        def no_browser(*arguments):
+            raise AssertionError("a browser was started")
+
+        with (
+            mock.patch.object(sign_in_script, "load_config", return_value=CONFIG),
+            mock.patch.object(sign_in_script, "kernel_browser", no_browser),
+            mock.patch.object(sign_in_script, "open_page", no_browser),
+            mock.patch.object(sign_in_script.ingest, "send", no_browser),
+        ):
+            code, printed = run_main(sign_in_script, ["--site", SITE], store=MemoryLoginStore())
+        self.assertEqual(code, 1)
+        self.assertIn("scripts/set_login.py", printed)
+
+
+class FakeKeyring:
+    """Stands in for the keyring module."""
+
+    def __init__(self):
+        self.entries: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service, name):
+        return self.entries.get((service, name))
+
+    def set_password(self, service, name, value):
+        self.entries[(service, name)] = value
+
+    def delete_password(self, service, name):
+        del self.entries[(service, name)]
+
+
+class LoginStoreTest(unittest.TestCase):
+    def test_12_a_round_trip_in_the_memory_store(self):
+        store = MemoryLoginStore()
+        self.assertIsNone(store.get(SITE))
+        store.set(SITE, LOGIN)
+        self.assertEqual(store.get(SITE), LOGIN)
+        self.assertIsNone(store.get("automationexercise"))
+        self.assertTrue(store.delete(SITE))
+        self.assertFalse(store.delete(SITE))
+        self.assertIsNone(store.get(SITE))
+
+    def test_12_the_keyring_store_keeps_the_four_fields_under_persona_and_the_site_key(self):
+        keyring = FakeKeyring()
+        store = KeyringLoginStore(keyring)
+        self.assertIsNone(store.get(SITE))
+        store.set(SITE, LOGIN)
+        self.assertEqual(SERVICE, "persona")
+        self.assertEqual(list(keyring.entries), [("persona", SITE)])
+        self.assertEqual(
+            json.loads(keyring.entries[("persona", SITE)]),
+            {
+                "username": LOGIN.username, "password": MARKER, "signin_url": SIGNIN_URL,
+                "check_url": CHECK_URL,
+            },
+        )  # fmt: skip
+        self.assertEqual(store.get(SITE), LOGIN)
+        self.assertTrue(store.delete(SITE))
+        self.assertEqual(keyring.entries, {})
+        self.assertFalse(store.delete(SITE))
+
+    def test_12_a_stored_value_that_cannot_be_read_is_not_quoted(self):
+        keyring = FakeKeyring()
+        store = KeyringLoginStore(keyring)
+        for value in (MARKER, json.dumps({"password": MARKER}), json.dumps([MARKER])):
+            keyring.entries[("persona", SITE)] = value
+            with self.assertRaises(LoginStoreError) as raised:
+                store.get(SITE)
+            self.assertNotIn(MARKER, str(raised.exception))
+            self.assertIsNone(raised.exception.__cause__)
+
+
+class SetLoginScriptTest(unittest.TestCase):
+    def run_script(self, answers, password=MARKER, arguments=("--site", SITE), store=None):
+        """Run the script with `input` and `getpass` faked. Never touches a real store."""
+        store = store if store is not None else MemoryLoginStore()
+        answers = list(answers)
+        asked = []
+
+        def fake_input(prompt=""):
+            asked.append(prompt)
+            return answers.pop(0)
+
+        def fake_getpass(prompt=""):
+            asked.append(prompt)
+            return password
+
+        with (
+            mock.patch("builtins.input", fake_input),
+            mock.patch.object(set_login_script.getpass, "getpass", fake_getpass),
+        ):
+            code, printed = run_main(set_login_script, arguments, store=store)
+        self.assertNotIn(MARKER, printed)
+        return code, printed, store, asked
+
+    def test_13_a_login_is_saved_and_only_the_site_and_the_hosts_are_printed(self):
+        code, printed, store, asked = self.run_script([LOGIN.username, SIGNIN_URL, CHECK_URL])
+        self.assertEqual(code, 0)
+        self.assertEqual(store.get(SITE), LOGIN)
+        self.assertEqual(len(asked), 4)
+        self.assertEqual(
+            printed,
+            f"Saved the login for {SITE}. Sign-in host: {HOST}. Check host: {HOST}.\n",
+        )
+        self.assertNotIn(LOGIN.username, printed)
+
+    def test_13_an_http_address_is_refused(self):
+        for answers in (
+            [LOGIN.username, f"http://{HOST}/auth/login"],
+            [LOGIN.username, SIGNIN_URL, f"http://{HOST}/account"],
+            [LOGIN.username, "practicesoftwaretesting.com/auth/login"],
+        ):
+            code, printed, store, _ = self.run_script(answers)
+            self.assertEqual(code, 1, answers)
+            self.assertIn("https", printed)
+            self.assertIsNone(store.get(SITE))
+
+    def test_13_a_check_address_on_another_host_is_refused(self):
+        for address in ("https://other.example.com/account", f"https://www.{HOST}/account"):
+            code, printed, store, asked = self.run_script([LOGIN.username, SIGNIN_URL, address])
+            self.assertEqual(code, 1, address)
+            self.assertIn(f"must be on {HOST}", printed)
+            self.assertIsNone(store.get(SITE))
+            self.assertEqual(len(asked), 3)  # the password is not asked for
+
+    def test_13_an_unknown_site_is_refused(self):
+        code, _, store, asked = self.run_script([], arguments=("--site", "not-a-site"))
+        self.assertEqual(code, 2)
+        self.assertEqual(asked, [])
+
+    def test_13_a_field_over_300_characters_is_refused(self):
+        long_text = "a" * 301
+        cases = (
+            ([long_text], MARKER),
+            ([LOGIN.username, f"https://{HOST}/{long_text}"], MARKER),
+            ([LOGIN.username, SIGNIN_URL, f"https://{HOST}/{long_text}"], MARKER),
+            ([LOGIN.username, SIGNIN_URL, CHECK_URL], MARKER + long_text),
+        )
+        for answers, password in cases:
+            code, printed, store, _ = self.run_script(answers, password=password)
+            self.assertEqual(code, 1, answers)
+            self.assertIn("over 300 characters", printed)
+            self.assertIsNone(store.get(SITE))
+        # 300 characters is allowed.
+        code, _, store, _ = self.run_script([LOGIN.username, SIGNIN_URL, CHECK_URL], "p" * 300)
+        self.assertEqual(code, 0)
+
+    def test_13_an_empty_field_is_refused(self):
+        cases = (
+            ([""], MARKER),
+            ([LOGIN.username, "  "], MARKER),
+            ([LOGIN.username, SIGNIN_URL, ""], MARKER),
+            ([LOGIN.username, SIGNIN_URL, CHECK_URL], ""),
+        )
+        for answers, password in cases:
+            code, printed, store, _ = self.run_script(answers, password=password)
+            self.assertEqual(code, 1, answers)
+            self.assertIn("is empty", printed)
+            self.assertIsNone(store.get(SITE))
+
+    def test_13_a_store_error_is_named_by_its_class_only(self):
+        class Broken(MemoryLoginStore):
+            def set(self, site, login):
+                raise RuntimeError(f"could not write {login.password}")
+
+        code, printed, _, _ = self.run_script(
+            [LOGIN.username, SIGNIN_URL, CHECK_URL], store=Broken()
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("RuntimeError", printed)
+
+    def test_delete_removes_the_login_and_asks_for_nothing(self):
+        store = MemoryLoginStore()
+        store.set(SITE, LOGIN)
+        code, printed, store, asked = self.run_script(
+            [], arguments=("--site", SITE, "--delete"), store=store
+        )
+        self.assertEqual((code, asked), (0, []))
+        self.assertIsNone(store.get(SITE))
+        self.assertIn(f"Deleted the login for {SITE}.", printed)
+        code, printed, _, _ = self.run_script(
+            [], arguments=("--site", SITE, "--delete"), store=store
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("No login is stored", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()
