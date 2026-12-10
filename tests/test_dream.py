@@ -1,0 +1,875 @@
+"""Step D: the dream loop. No browser, no model, no network: a fake backend that follows
+the rules in the backend README, and a fake mapping function."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+import uuid
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import httpx
+
+from persona.config import Config
+from persona.dream import (
+    CHOICE_SCHEMA,
+    SLOT_SYSTEM_MESSAGE,
+    ask_main_slot,
+    build_candidates,
+    run_dream,
+    slot_messages,
+)
+from persona.dream_store import DreamStore, DreamStoreError, dream_url
+from persona.gateway import rule_caller
+from persona.mapping import MappingResult, run_mapping
+from persona.models import Model, load_models
+from persona.runner import WorkerRun
+from persona.spend import SpendCapReached, SpendGuard
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def load_script(name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+dream_script = load_script("dream")
+site_script = load_script("understand_site")
+
+USER = "11111111-2222-4333-8444-555555555555"
+TOKEN = "FAKE-INGEST-TOKEN-123"
+MARKER = "MARKER-LEAK"
+SITE_A, SITE_B = "lambdatest-playground", "practicesoftwaretesting"
+SITE_A_URL = "https://ecommerce-playground.lambdatest.io/"
+RULE = Model("rule:first_job", "rule", 0.0, 0.0)
+COUNTS = {
+    "steps": 3, "refused_steps": 1, "page_loads": 2, "model_calls": 4, "model_timeouts": 0,
+    "tokens_in": 100, "tokens_out": 50, "cost_usd": 0.001,
+}  # fmt: skip
+CONFIG = Config(
+    tinfoil_api_key="dummy-tinfoil",
+    kernel_api_key="dummy-kernel",
+    ingest_url="https://backend.invalid/functions/v1/ingest",
+    ingest_token=TOKEN,
+)
+
+
+def mapped(state: str = "done", reason_code: str | None = None) -> MappingResult:
+    """What a made-up mapping job returns, with a marker in every part that is stored."""
+    address = f"https://shop.invalid/{MARKER}"
+    step = {
+        "step": 1, "tool": "navigate", "args_redacted": {"url": address}, "url": address,
+        "allowed": True, "reason_code": None, "latency_ms": 1, "tokens_in": 1, "tokens_out": 1,
+        "model": "model-a",
+    }  # fmt: skip
+    return MappingResult(
+        state=state,
+        reason_code=reason_code,
+        counts=dict(COUNTS),
+        trace_steps=[step],
+        danger=[{"kind": "http_403", "detail": {"title": MARKER}}] if state == "blocked" else [],
+        site_record={"summary": MARKER} if state == "done" else None,
+    )
+
+
+class FakeBackend:
+    """The dream endpoint, with the rules the backend README lists."""
+
+    ROLES = ("site_mapper", "account_reader", "extractor")
+
+    def __init__(self):
+        self.dreams: dict[str, dict] = {}
+        self.calls: list[dict] = []  # every body that arrived
+        self.stored: dict[str, dict] = {}  # job id -> the parts finish_job stored
+        self.fail_finish_job = 0  # how many of the next finish_job calls fail
+        self.fail_status = 0  # when set, they fail with this status and not a lost connection
+        self.refuse_op = ""  # when set, this op is answered 400
+
+    def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
+        self.calls.append(body)
+        if token != TOKEN:
+            return 401, json.dumps({"error": "invalid token"})
+        if body.get("op") == self.refuse_op:
+            return 400, json.dumps({"error": f"made-up refusal with {TOKEN}"})
+        if body.get("op") == "finish_job" and self.fail_finish_job:
+            self.fail_finish_job -= 1
+            if self.fail_status:
+                return self.fail_status, json.dumps({"error": "made-up server error"})
+            raise httpx.ConnectError("made-up connection failure")
+        status, reply = self._op(body)
+        return status, json.dumps(reply)
+
+    def ops(self, name: str) -> list[dict]:
+        return [body for body in self.calls if body.get("op") == name]
+
+    def _readback(self, dream: dict, **extra) -> tuple[int, dict]:
+        keys = ("dream_id", "status", "sites", "max_jobs", "jobs")
+        return 200, json.loads(json.dumps({**{key: dream[key] for key in keys}, **extra}))
+
+    def _job(self, job_id: object) -> tuple[dict | None, dict | None]:
+        for dream in self.dreams.values():
+            for job in dream["jobs"]:
+                if job["job_id"] == job_id:
+                    return dream, job
+        return None, None
+
+    def _finish_job(self, body: dict) -> tuple[int, dict]:
+        dream, job = self._job(body.get("job_id"))
+        if job is None:
+            return 400, {"error": "unknown job"}
+        if job["state"] != "running":  # a repeated finish changes nothing and stores nothing
+            return self._readback(dream, job_id=job["job_id"], repeat=True)
+        state, code = body.get("state"), body.get("reason_code")
+        if state not in ("done", "failed", "blocked"):
+            return 400, {"error": "state must be done, failed or blocked"}
+        if state != "done" and not code:
+            return 400, {"error": "failed and blocked need a reason_code"}
+        for part in ("trace_steps", "danger"):
+            if part in body and not body[part]:
+                return 400, {"error": f"{part} must not be empty"}
+        parts = {k: body[k] for k in ("trace_steps", "danger", "site_record") if k in body}
+        self.stored[job["job_id"]] = parts
+        job.update(state=state, reason_code=code, counts=dict(body.get("counts") or {}))
+        return self._readback(dream, job_id=job["job_id"], stored=dict.fromkeys(parts, "stored"))
+
+    def _open(self, body: dict) -> tuple[int, dict]:
+        dream, abandoned = self.dreams.get(body.get("dream_id")), 0
+        if dream is None:
+            sites, max_jobs = body.get("sites"), body.get("max_jobs")
+            if not isinstance(sites, list) or not 1 <= len(sites) <= 20:
+                return 400, {"error": "a dream has 1 to 20 sites"}
+            if len(set(sites)) != len(sites):
+                return 400, {"error": "each site is given once"}
+            if not isinstance(max_jobs, int) or not 1 <= max_jobs <= 50:
+                return 400, {"error": "max_jobs must be 1 to 50"}
+            dream = self.dreams[body["dream_id"]] = {
+                "dream_id": body["dream_id"], "user_id": body.get("user_id"), "status": "open",
+                "sites": list(sites), "max_jobs": max_jobs, "jobs": [],
+            }  # fmt: skip
+        else:
+            for job in dream["jobs"]:
+                if job["state"] == "running":
+                    job.update(state="abandoned", reason_code="process_ended")
+                    abandoned += 1
+        return self._readback(dream, abandoned_now=abandoned)
+
+    def _start_job(self, dream: dict, body: dict) -> tuple[int, dict]:
+        role, site, jobs = body.get("role"), body.get("site"), dream["jobs"]
+        earlier = [job for job in jobs if job["site"] == site and job["role"] == role]
+        if dream["status"] != "open":
+            return 400, {"error": "the dream is not open"}
+        if role not in self.ROLES or site not in dream["sites"]:
+            return 400, {"error": "unknown role or site"}
+        if any(job["state"] == "running" for job in jobs):
+            return 400, {"error": "a job is already running"}
+        if len(jobs) >= dream["max_jobs"]:
+            return 400, {"error": "the job ceiling is reached"}
+        if len(earlier) >= 2 or any(job["state"] in ("done", "blocked") for job in earlier):
+            return 400, {"error": "no more attempts for this site"}
+        job = {
+            "job_id": str(uuid.uuid4()), "seq": len(jobs) + 1, "role": role, "site": site,
+            "attempt": len(earlier) + 1, "state": "running", "reason_code": None,
+            "chosen_by": body.get("chosen_by"), "fallback": body.get("fallback"), "counts": {},
+        }  # fmt: skip
+        jobs.append(job)
+        return self._readback(dream, job_id=job["job_id"])
+
+    def _op(self, body: dict) -> tuple[int, dict]:
+        op = body.get("op")
+        if op == "finish_job":
+            return self._finish_job(body)
+        if op == "open":
+            return self._open(body)
+        dream = self.dreams.get(body.get("dream_id"))
+        if dream is None:
+            return 404, {"error": "unknown dream"}
+        if op == "state":
+            return self._readback(dream)
+        if op == "start_job":
+            return self._start_job(dream, body)
+        if op == "finish":
+            if body.get("status") not in ("finished", "stopped"):
+                return 400, {"error": "status must be finished or stopped"}
+            if dream["status"] == "open":
+                dream["status"] = body["status"]
+            return self._readback(dream)
+        return 400, {"error": "unknown op"}
+
+
+def readback(jobs=(), status="open", sites=(SITE_A, SITE_B), max_jobs=4) -> dict:
+    """A made-up read-back. jobs are (site, state) pairs."""
+    rows, seen = [], {}
+    for number, (site, state) in enumerate(jobs, start=1):
+        seen[site] = seen.get(site, 0) + 1
+        rows.append({
+            "job_id": f"job-{number}", "seq": number, "role": "site_mapper", "site": site,
+            "attempt": seen[site], "state": state, "reason_code": None,
+            "chosen_by": "rule:first_job", "fallback": False, "counts": dict(COUNTS),
+        })  # fmt: skip
+    return {
+        "dream_id": "d", "status": status, "sites": list(sites), "max_jobs": max_jobs, "jobs": rows,
+    }  # fmt: skip
+
+
+class CandidatesTest(unittest.TestCase):
+    def sites(self, **kwargs) -> list[tuple[str, int]]:
+        candidates = build_candidates(readback(**kwargs))
+        self.assertEqual(
+            [c["id"] for c in candidates], [f"c{n}" for n in range(1, len(candidates) + 1)]
+        )
+        self.assertTrue(all(c["role"] == "site_mapper" for c in candidates))
+        self.assertTrue(all(set(c) == {"id", "role", "site", "attempt"} for c in candidates))
+        return [(c["site"], c["attempt"]) for c in candidates]
+
+    def test_a_new_dream_gives_every_site_in_order(self):
+        self.assertEqual(self.sites(), [(SITE_A, 1), (SITE_B, 1)])
+        self.assertEqual(self.sites(sites=(SITE_B, SITE_A)), [(SITE_B, 1), (SITE_A, 1)])
+
+    def test_a_done_site_and_a_blocked_site_are_left_out(self):
+        self.assertEqual(self.sites(jobs=[(SITE_A, "done")]), [(SITE_B, 1)])
+        self.assertEqual(self.sites(jobs=[(SITE_B, "blocked")]), [(SITE_A, 1)])
+        self.assertEqual(self.sites(jobs=[(SITE_A, "failed"), (SITE_A, "done")]), [(SITE_B, 1)])
+
+    def test_a_failed_and_an_abandoned_site_come_back_as_attempt_2(self):
+        self.assertEqual(self.sites(jobs=[(SITE_A, "failed")]), [(SITE_A, 2), (SITE_B, 1)])
+        self.assertEqual(self.sites(jobs=[(SITE_B, "abandoned")]), [(SITE_A, 1), (SITE_B, 2)])
+
+    def test_a_site_with_two_jobs_is_left_out(self):
+        self.assertEqual(self.sites(jobs=[(SITE_A, "failed"), (SITE_A, "failed")]), [(SITE_B, 1)])
+        self.assertEqual(
+            self.sites(jobs=[(SITE_A, "abandoned"), (SITE_A, "failed")]), [(SITE_B, 1)]
+        )
+
+    def test_a_running_job_a_closed_dream_and_a_reached_ceiling_give_none(self):
+        self.assertEqual(self.sites(jobs=[(SITE_A, "running")]), [])
+        self.assertEqual(self.sites(status="finished"), [])
+        self.assertEqual(self.sites(status="stopped"), [])
+        self.assertEqual(self.sites(jobs=[(SITE_A, "failed")], max_jobs=1), [])
+        self.assertEqual(
+            self.sites(jobs=[(SITE_A, "failed")], max_jobs=2), [(SITE_A, 2), (SITE_B, 1)]
+        )
+
+
+class DreamCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.guard = SpendGuard(cap_usd=1.0, path=self.folder / "spend.json")
+        self.backend = FakeBackend()
+        self.sleeps: list[float] = []
+        self.store = DreamStore(
+            dream_url(CONFIG.ingest_url), TOKEN, post=self.backend.post, sleep=self.sleeps.append
+        )
+        self.mapped_sites: list[str] = []
+        self.results: dict[str, list] = {}  # site -> what its next jobs return, or raise
+        self.printed: list[str] = []
+        self.dream_id = str(uuid.uuid4())
+        self.addCleanup(self.assert_nothing_leaked)
+
+    def assert_nothing_leaked(self):
+        """Nothing printed in a test holds the fake token or a planted marker."""
+        text = "\n".join(self.printed)
+        self.assertNotIn(TOKEN, text)
+        self.assertNotIn(MARKER, text)
+
+    def mapping(self, site: str) -> MappingResult:
+        self.mapped_sites.append(site)
+        queued = self.results.get(site)
+        result = queued.pop(0) if queued else mapped()
+        if isinstance(result, BaseException):
+            raise result
+        return result
+
+    def dream(self, new: bool = True, caller=rule_caller, model=RULE, guard=None, **kwargs) -> int:
+        if new:
+            kwargs.setdefault("sites", [SITE_A, SITE_B])
+            kwargs.setdefault("max_jobs", 4)
+        return run_dream(
+            self.store, self.mapping, guard or self.guard, model, caller, self.dream_id, USER,
+            out=self.printed.append, **kwargs,
+        )  # fmt: skip
+
+    def jobs(self) -> list[tuple]:
+        return [
+            (job["seq"], job["site"], job["attempt"], job["state"], job["reason_code"])
+            for job in self.backend.dreams[self.dream_id]["jobs"]
+        ]
+
+    def status(self) -> str:
+        return self.backend.dreams[self.dream_id]["status"]
+
+
+class MainSlotTest(DreamCase):
+    def caller_that_says(self, text: str):
+        self.asked: list[tuple] = []
+
+        def caller(model_id, messages, schema, schema_name):
+            self.asked.append((model_id, messages, schema, schema_name))
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+            )
+
+        return caller
+
+    def ask(self, caller, model=RULE):
+        candidates = build_candidates(readback())
+        return ask_main_slot(self.guard, model, caller, candidates, readback())
+
+    def test_a_valid_choice_is_taken(self):
+        candidate, fallback = self.ask(self.caller_that_says('{"choice": "c2"}'))
+        self.assertEqual((candidate["site"], fallback), (SITE_B, False))
+        model_id, _, schema, schema_name = self.asked[0]
+        self.assertEqual(
+            (model_id, schema, schema_name), ("rule:first_job", CHOICE_SCHEMA, "choice")
+        )
+        self.assertEqual(self.ask(self.caller_that_says('{"choice": "stop"}')), (None, False))
+
+    def test_a_reply_that_is_not_valid_falls_back_to_the_first_candidate(self):
+        for reply in (
+            "I would run the first one.",
+            '{"choice": "c9"}',
+            '{"choice": "c2", "why": "made up"}',
+            '{"pick": "c2"}',
+            '{"choice": 2}',
+            '["c2"]',
+            "",
+        ):
+            candidate, fallback = self.ask(self.caller_that_says(reply))
+            self.assertEqual(
+                (candidate["id"], candidate["site"], fallback), ("c1", SITE_A, True), reply
+            )
+
+    def test_a_caller_that_raises_falls_back(self):
+        def caller(*arguments):
+            raise RuntimeError("made-up failure")
+
+        candidate, fallback = self.ask(caller)
+        self.assertEqual((candidate["id"], fallback), ("c1", True))
+
+    def test_the_call_is_made_inside_the_spend_guard(self):
+        priced = Model("model-a", "tinfoil", 1.0, 2.0)
+        self.ask(self.caller_that_says('{"choice": "c1"}'), model=priced)
+        self.assertAlmostEqual(self.guard.total_today(), (10 * 1.0 + 5 * 2.0) / 1_000_000)
+        capped = SpendGuard(cap_usd=0.0, path=self.folder / "capped.json")
+        with self.assertRaises(SpendCapReached):  # a refusal by the guard is not a fallback
+            ask_main_slot(capped, RULE, rule_caller, build_candidates(readback()), readback())
+
+    def test_a_fallback_starts_the_job_with_fallback_true(self):
+        self.assertEqual(self.dream(caller=self.caller_that_says("not json"), max_jobs=1), 0)
+        started = self.backend.ops("start_job")
+        self.assertEqual(
+            [(b["site"], b["chosen_by"], b["fallback"]) for b in started],
+            [(SITE_A, "rule:first_job", True)],
+        )
+        self.assertIn("fallback yes", "\n".join(self.printed))
+
+    def test_stop_ends_the_dream_as_stopped(self):
+        self.assertEqual(self.dream(caller=self.caller_that_says('{"choice": "stop"}')), 0)
+        self.assertEqual(self.status(), "stopped")
+        self.assertEqual(self.mapped_sites, [])
+        self.assertEqual(self.backend.ops("start_job"), [])
+        self.assertIn("Dream status: stopped", self.printed)
+
+    def test_what_the_main_slot_is_sent_holds_only_the_named_keys(self):
+        self.results[SITE_A] = [mapped("blocked", "http_403")]
+        self.assertEqual(self.dream(caller=self.caller_that_says('{"choice": "c1"}')), 0)
+        self.assertEqual(len(self.asked), 2)  # asked before each of the two jobs
+        job_keys = {"seq", "role", "site", "attempt", "state", "reason_code", "counts"}
+        for _, messages, _, _ in self.asked:
+            self.assertEqual([m["role"] for m in messages], ["system", "user"])
+            self.assertEqual(messages[0]["content"], SLOT_SYSTEM_MESSAGE)
+            self.assertTrue(all(set(m) == {"role", "content"} for m in messages))
+            content = json.loads(messages[1]["content"])
+            self.assertEqual(set(content), {"candidates", "jobs", "max_jobs"})
+            for candidate in content["candidates"]:
+                self.assertEqual(set(candidate), {"id", "role", "site", "attempt"})
+            for job in content["jobs"]:
+                self.assertEqual(set(job), job_keys)
+                self.assertEqual(job["counts"], COUNTS)
+            sent = json.dumps(messages)
+            for hidden in (MARKER, "shop.invalid", "https://", "job_id", "summary", TOKEN, USER):
+                self.assertNotIn(hidden, sent)
+            for job in self.backend.dreams[self.dream_id]["jobs"]:
+                self.assertNotIn(job["job_id"], sent)
+        # The markers did reach the store, so the check above is not empty.
+        stored = json.dumps(self.backend.stored)
+        self.assertIn(MARKER, stored)
+        self.assertIn("danger", stored)
+        second = json.loads(self.asked[1][1][1]["content"])
+        self.assertEqual(
+            [(j["site"], j["state"], j["reason_code"]) for j in second["jobs"]],
+            [(SITE_A, "blocked", "http_403")],
+        )
+
+    def test_the_system_message_is_the_briefs_text(self):
+        self.assertEqual(
+            SLOT_SYSTEM_MESSAGE,
+            "You plan a dreaming phase. You are given the jobs that can run next and the jobs "
+            "that have run. Pick one job to run next, or stop.\n\n"
+            'Reply with JSON only: {"choice": "<the id of one candidate>"} or {"choice": "stop"}.',
+        )
+        job = {"seq": 1, "job_id": "made-up-job-id", "counts": {"steps": 1, "note": MARKER}}
+        sent = json.dumps(slot_messages([], {"jobs": [job], "max_jobs": 3}))
+        self.assertNotIn(MARKER, sent)
+        self.assertNotIn("job_id", sent)
+
+
+class LoopTest(DreamCase):
+    def test_two_sites_give_two_jobs_in_order_and_the_dream_ends_finished(self):
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual(self.jobs(), [(1, SITE_A, 1, "done", None), (2, SITE_B, 1, "done", None)])
+        self.assertEqual(self.status(), "finished")
+        # Each job was finished with what the mapping returned.
+        for body in self.backend.ops("finish_job"):
+            self.assertEqual(
+                (body["state"], body["reason_code"], body["counts"]), ("done", None, COUNTS)
+            )
+            self.assertEqual(body["trace_steps"], mapped().trace_steps)
+            self.assertEqual(body["site_record"], {"summary": MARKER})
+            self.assertNotIn("danger", body)  # a part with nothing in it is left out
+        self.assertEqual(
+            [body["op"] for body in self.backend.calls],
+            ["open", "start_job", "finish_job", "start_job", "finish_job", "finish"],
+        )
+        opened = self.backend.ops("open")[0]
+        self.assertEqual(
+            (opened["user_id"], opened["sites"], opened["max_jobs"]), (USER, [SITE_A, SITE_B], 4)
+        )
+        self.assertEqual(
+            [line for line in self.printed if line.startswith("Job ")],
+            [
+                f"Job {seq}: site_mapper {site}, attempt 1, chosen by rule:first_job, "
+                "fallback no, done, steps 3, refused 1, page loads 2, model calls 4, "
+                "timed out 0, tokens 100 in 50 out, cost $0.001000"
+                for seq, site in ((1, SITE_A), (2, SITE_B))
+            ],
+        )
+        self.assertIn("Dream status: finished", self.printed)
+
+    def test_a_failed_site_gets_its_second_attempt_and_no_third(self):
+        self.results[SITE_A] = [mapped("failed", "no_site_record")] * 3
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_A, SITE_B])
+        self.assertEqual(
+            self.jobs(),
+            [
+                (1, SITE_A, 1, "failed", "no_site_record"),
+                (2, SITE_A, 2, "failed", "no_site_record"),
+                (3, SITE_B, 1, "done", None),
+            ],
+        )
+        self.assertNotIn("site_record", self.backend.ops("finish_job")[0])
+        self.assertIn("failed (no_site_record)", "\n".join(self.printed))
+
+    def test_a_blocked_site_is_not_tried_again_and_its_danger_is_stored(self):
+        self.results[SITE_A] = [mapped("blocked", "http_403")]
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual(self.jobs()[0], (1, SITE_A, 1, "blocked", "http_403"))
+        self.assertEqual(self.backend.ops("finish_job")[0]["danger"][0]["kind"], "http_403")
+
+    def test_the_job_ceiling_ends_the_dream(self):
+        self.results[SITE_A] = [mapped("failed", "no_site_record")] * 2
+        self.assertEqual(self.dream(max_jobs=1), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual(self.status(), "finished")
+
+    def test_resume_after_a_clean_stop(self):
+        self.assertEqual(self.dream(stop_after=1), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual(self.status(), "open")
+        self.assertEqual(self.backend.ops("finish"), [])
+        self.assertIn("Dream status: open", self.printed)
+
+        self.assertEqual(self.dream(new=False), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])  # only the second site ran
+        self.assertEqual(self.jobs(), [(1, SITE_A, 1, "done", None), (2, SITE_B, 1, "done", None)])
+        self.assertEqual(self.status(), "finished")
+        resumed = self.backend.ops("open")[1]
+        self.assertEqual(set(resumed), {"op", "dream_id", "user_id"})  # no sites, no ceiling
+        self.assertFalse(any("abandoned" in line for line in self.printed))
+
+        # A third run starts nothing.
+        calls = len(self.backend.calls)
+        self.assertEqual(self.dream(new=False), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual([b["op"] for b in self.backend.calls[calls:]], ["open"])
+        self.assertIn("The dream is not open: it is finished.", self.printed)
+
+    def test_resume_after_a_kill(self):
+        self.results[SITE_B] = [KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
+            self.dream()
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual(len(self.backend.ops("finish_job")), 1)  # no finish for the killed job
+        self.assertEqual(self.jobs()[1], (2, SITE_B, 1, "running", None))
+        self.assertEqual(self.status(), "open")
+
+        self.assertEqual(self.dream(new=False), 0)
+        self.assertIn("Jobs marked abandoned: 1", self.printed)
+        # The second site ran again as attempt 2. The first site did not run again.
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B, SITE_B])
+        self.assertEqual(
+            self.jobs(),
+            [
+                (1, SITE_A, 1, "done", None),
+                (2, SITE_B, 1, "abandoned", "process_ended"),
+                (3, SITE_B, 2, "done", None),
+            ],
+        )
+        self.assertEqual(self.status(), "finished")
+
+    def test_a_mapping_job_that_raises_is_not_finished(self):
+        self.results[SITE_A] = [RuntimeError("made-up worker failure")]
+        with self.assertRaises(RuntimeError):
+            self.dream()
+        self.assertEqual(self.backend.ops("finish_job"), [])
+        self.assertEqual(self.jobs(), [(1, SITE_A, 1, "running", None)])
+
+    def test_finish_job_is_tried_again_when_the_connection_fails_once(self):
+        self.backend.fail_finish_job = 1
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])  # the mapping is not run twice
+        self.assertEqual(len(self.backend.ops("finish_job")), 3)  # one of them failed
+        self.assertEqual(self.sleeps, [2.0])
+        self.assertEqual(len(self.backend.stored), 2)  # each job ended once
+        self.assertEqual(self.status(), "finished")
+
+    def test_finish_job_is_tried_again_on_a_500_and_a_repeat_changes_nothing(self):
+        self.backend.fail_finish_job, self.backend.fail_status = 2, 503
+        self.assertEqual(self.dream(max_jobs=1), 0)
+        self.assertEqual(self.sleeps, [2.0, 2.0])
+        job_id = self.backend.dreams[self.dream_id]["jobs"][0]["job_id"]
+        again = self.store.finish_job(job_id, "failed", "no_site_record", {})
+        self.assertIs(again["repeat"], True)
+        self.assertEqual(self.jobs(), [(1, SITE_A, 1, "done", None)])
+
+    def test_three_failures_of_finish_job_end_the_run_with_exit_code_1(self):
+        self.backend.fail_finish_job = 3
+        self.assertEqual(self.dream(), 1)
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual(len(self.backend.ops("finish_job")), 3)
+        self.assertEqual(self.sleeps, [2.0, 2.0])
+        self.assertEqual(self.jobs(), [(1, SITE_A, 1, "running", None)])
+        self.assertIn(
+            "The dream endpoint replied 0: the connection failed (ConnectError)", self.printed
+        )
+
+    def test_no_other_op_is_tried_again_and_a_refusal_ends_the_run(self):
+        self.backend.refuse_op = "start_job"
+        self.assertEqual(self.dream(), 1)
+        self.assertEqual(len(self.backend.ops("start_job")), 1)
+        self.assertEqual(self.mapped_sites, [])
+        self.assertEqual(self.sleeps, [])
+        self.assertIn(
+            "The dream endpoint replied 400: made-up refusal with <token redacted>", self.printed
+        )
+
+    def test_an_unknown_dream_is_reported_with_its_status(self):
+        with self.assertRaises(DreamStoreError) as raised:
+            self.store.state(str(uuid.uuid4()))
+        self.assertEqual((raised.exception.status, raised.exception.text), (404, "unknown dream"))
+        self.assertEqual(self.dream(new=False), 1)  # a resume of a dream that does not exist
+        self.assertTrue(self.printed[0].startswith("The dream endpoint replied 400: "))
+
+    def test_a_reached_spend_cap_starts_no_job_and_leaves_the_dream_open(self):
+        capped = SpendGuard(cap_usd=0.0, path=self.folder / "capped.json")
+        self.assertEqual(self.dream(guard=capped), 1)
+        self.assertEqual(self.backend.ops("start_job"), [])
+        self.assertEqual(self.mapped_sites, [])
+        self.assertEqual(self.status(), "open")
+        self.assertEqual(self.backend.ops("finish"), [])
+        self.assertTrue(any("Daily spend cap reached" in line for line in self.printed))
+
+    def test_the_dream_address_is_the_ingest_address_with_its_last_segment_replaced(self):
+        expected = "https://x.example.co/functions/v1/dream"
+        self.assertEqual(dream_url("https://x.example.co/functions/v1/ingest"), expected)
+        self.assertEqual(dream_url("https://x.example.co/functions/v1/ingest/"), expected)
+
+
+class Capture(io.StringIO):
+    def reconfigure(self, **kwargs):  # the scripts call this on the real streams
+        pass
+
+
+def run_main(script, *arguments: str) -> tuple[int, str]:
+    printed = Capture()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+        try:
+            code = script.main(list(arguments))
+        except SystemExit as stop:  # argparse refused the arguments
+            code = stop.code
+    return code, printed.getvalue()
+
+
+class DreamScriptTest(DreamCase):
+    def setUp(self):
+        super().setUp()
+        for patch in (
+            mock.patch.object(dream_script, "load_config", lambda: CONFIG),
+            mock.patch.object(dream_script, "SpendGuard", lambda cap_usd: self.guard),
+            mock.patch.object(dream_script, "DreamStore", self.make_store),
+            mock.patch.object(
+                dream_script, "run_mapping", lambda config, guard, models, site: self.mapping(site)
+            ),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make_store(self, url: str, token: str) -> DreamStore:
+        self.assertEqual(url, "https://backend.invalid/functions/v1/dream")
+        return DreamStore(url, token, post=self.backend.post, sleep=self.sleeps.append)
+
+    def main(self, *arguments: str) -> tuple[int, str]:
+        code, printed = run_main(dream_script, "--user", USER, *arguments)
+        self.printed.append(printed)
+        return code, printed
+
+    def test_stop_after_then_resume_runs_each_site_once(self):
+        code, printed = self.main("--sites", f"{SITE_A},{SITE_B}", "--stop-after", "1")
+        self.assertEqual(code, 0)
+        first_line = printed.splitlines()[0]
+        self.assertTrue(first_line.startswith("Dream id: "))
+        dream_id = first_line.removeprefix("Dream id: ")
+        self.assertEqual(self.backend.ops("open")[0]["max_jobs"], 4)  # twice the number of sites
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual(self.backend.dreams[dream_id]["status"], "open")
+        self.assertIn(
+            f"Job 1: site_mapper {SITE_A}, attempt 1, chosen by rule:first_job, fallback no, done",
+            printed,
+        )
+        self.assertIn("Dream status: open", printed)
+
+        code, printed = self.main("--dream", dream_id)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual(self.backend.dreams[dream_id]["status"], "finished")
+        self.assertIn(f"Job 2: site_mapper {SITE_B}", printed)
+        self.assertIn("Dream status: finished", printed)
+
+        code, printed = self.main("--dream", dream_id)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual(len(self.backend.ops("start_job")), 2)
+
+    def test_the_arguments_are_checked_before_anything_starts(self):
+        for arguments in (
+            (),  # a new dream needs --sites
+            ("--sites", "no-such-site"),
+            ("--sites", SITE_A, "--max-jobs", "0"),
+            ("--sites", SITE_A, "--dream", str(uuid.uuid4())),
+            ("--dream", "not-a-uuid"),
+        ):
+            code, _ = self.main(*arguments)
+            self.assertEqual(code, 2, arguments)
+        self.assertEqual(self.backend.calls, [])
+
+
+def worker_run(result: dict | None) -> WorkerRun:
+    return WorkerRun(result, "the end of the worker's output", 4, 1, 100, 50, 0.001)
+
+
+def worker_result(status: str = "ok", **changes) -> dict:
+    """What a made-up worker run wrote."""
+    result = {
+        "status": status,
+        "reason": "",
+        "site_record": {
+            "summary": "A made-up shop.",
+            "signin_url": f"{SITE_A_URL}login",
+            "account_map": {"register": f"{SITE_A_URL}register"},
+            "forbidden_patterns": ["checkout"],
+            "agent_policy_quote": None,
+        },
+        "trace_steps": [
+            {
+                "step": 1, "tool": "navigate", "args_redacted": {"url": SITE_A_URL}, "url": "",
+                "allowed": True, "reason_code": None, "latency_ms": 5, "tokens_in": 60,
+                "tokens_out": 30, "extra": "dropped",
+            },
+            {
+                "step": 2, "tool": "click", "args_redacted": {"role": "button", "name": "Buy"},
+                "url": SITE_A_URL, "allowed": False, "reason_code": "button_not_listed",
+                "latency_ms": 1, "tokens_in": 40, "tokens_out": 20,
+            },
+        ],
+        "danger": [],
+        "counts": {"steps": 2, "page_loads": 1, "clicks_allowed": 0, "clicks_refused": 1},
+    }  # fmt: skip
+    result.update(changes)
+    return result
+
+
+class MappingTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.guard = SpendGuard(cap_usd=1.0, path=Path(folder.name) / "spend.json")
+        self.models = load_models(environ={})
+        self.model = self.models.model_for("site_mapper").id
+        self.day = date(2001, 2, 3)
+
+    def map(self, result: dict | None) -> MappingResult:
+        def fake_run(config, guard, models, role, site, start_url):
+            self.assertEqual((role, site, start_url), ("site_mapper", SITE_A, SITE_A_URL))
+            return worker_run(result)
+
+        return run_mapping(CONFIG, self.guard, self.models, SITE_A, today=self.day, run=fake_run)
+
+    def test_a_good_run_is_done_with_a_stamped_record_and_a_model_on_every_step(self):
+        job = self.map(worker_result())
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual(job.site_record["agent_policy_checked_at"], "2001-02-03")
+        self.assertEqual(job.site_record["collector_order"], ["session"])
+        self.assertEqual([row["model"] for row in job.trace_steps], [self.model, self.model])
+        self.assertEqual(
+            [row["reason_code"] for row in job.trace_steps], [None, "button_not_listed"]
+        )
+        self.assertNotIn("extra", job.trace_steps[0])
+        self.assertEqual(
+            job.counts,
+            {
+                "steps": 2, "refused_steps": 1, "page_loads": 1, "model_calls": 4,
+                "model_timeouts": 1, "tokens_in": 100, "tokens_out": 50, "cost_usd": 0.001,
+            },
+        )  # fmt: skip
+        self.assertEqual(job.danger, [])
+
+    def test_each_row_of_the_state_table(self):
+        job = self.map(worker_result(site_record={"summary": "x"}))
+        self.assertEqual(
+            (job.state, job.reason_code, job.site_record), ("failed", "record_not_valid", None)
+        )
+        self.assertTrue(job.problems)
+        on_http = worker_result()
+        on_http["site_record"]["signin_url"] = "http://ecommerce-playground.lambdatest.io/login"
+        self.assertEqual(self.map(on_http).reason_code, "record_not_valid")
+
+        danger = [{"kind": "http_403", "detail": {"status": 403}, "extra": 1}]
+        job = self.map(worker_result("blocked", reason="http_403", site_record=None, danger=danger))
+        self.assertEqual(
+            (job.state, job.reason_code, job.site_record), ("blocked", "http_403", None)
+        )
+        self.assertEqual(job.danger, [{"kind": "http_403", "detail": {"status": 403}}])
+
+        job = self.map(None)
+        self.assertEqual((job.state, job.reason_code), ("failed", "worker_no_result"))
+        self.assertEqual((job.trace_steps, job.danger, job.site_record), ([], [], None))
+        self.assertEqual(job.log_tail, "the end of the worker's output")
+        self.assertEqual(job.counts["model_calls"], 4)
+
+        job = self.map(worker_result("failed", reason="3 refused steps in a row", site_record=None))
+        self.assertEqual(
+            (job.state, job.reason_code, job.site_record), ("failed", "no_site_record", None)
+        )
+        self.assertEqual(len(job.trace_steps), 2)
+
+
+class SiteScriptTest(unittest.TestCase):
+    def run_site(self, result: dict | None) -> tuple[int, str, list[dict]]:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        guard = SpendGuard(cap_usd=1.0, path=Path(folder.name) / "spend.json")
+        bodies: list[dict] = []
+
+        def fake_send(url, token, body):
+            self.assertEqual((url, token), (CONFIG.ingest_url, TOKEN))
+            bodies.append(body)
+            return 200, '{"site_record":"proposed"}'
+
+        def fake_mapping(config, guard, models, site):
+            # The real function, with the worker run replaced by a made-up one.
+            return run_mapping(
+                config, guard, models, site, run=lambda *arguments: worker_run(result)
+            )
+
+        with (
+            mock.patch.object(site_script, "load_config", lambda: CONFIG),
+            mock.patch.object(site_script, "SpendGuard", lambda cap_usd: guard),
+            mock.patch.object(site_script, "run_mapping", fake_mapping),
+            mock.patch("persona.ingest.send", fake_send),
+        ):
+            code, printed = run_main(site_script, "--site", SITE_A)
+        self.assertNotIn(TOKEN, printed)
+        return code, printed, bodies
+
+    def test_it_sends_the_same_body_as_before(self):
+        code, printed, bodies = self.run_site(worker_result())
+        self.assertEqual(code, 0)
+        (body,) = bodies
+        # No danger rows, so no danger part.
+        self.assertEqual(set(body), {"site", "run_id", "trace_steps", "site_record"})
+        self.assertEqual(body["site"], SITE_A)
+        self.assertEqual(str(uuid.UUID(body["run_id"])), body["run_id"])
+        model = load_models(environ={}).model_for("site_mapper").id
+        self.assertEqual(
+            body["trace_steps"][1],
+            {
+                "step": 2, "tool": "click", "args_redacted": {"role": "button", "name": "Buy"},
+                "url": SITE_A_URL, "allowed": False, "reason_code": "button_not_listed",
+                "latency_ms": 1, "tokens_in": 40, "tokens_out": 20, "model": model,
+            },
+        )  # fmt: skip
+        self.assertEqual(body["trace_steps"][0]["model"], model)
+        self.assertEqual(
+            body["site_record"],
+            {
+                **worker_result()["site_record"],
+                "agent_policy_checked_at": date.today().isoformat(),
+                "collector_order": ["session"],
+            },
+        )
+        lines = printed.splitlines()
+        for line in (
+            f"Role: site_mapper, model: {model}",
+            f"Site: {SITE_A} ({SITE_A_URL})",
+            f"Run id: {body['run_id']}",
+            "Starting the browser, the model gateway and the worker...",
+            "Status: ok",
+            "Steps: 2, page loads: 1, clicks allowed: 0, clicks refused: 1",
+            "Refused steps: 1 (button_not_listed 1)",
+            "Model calls: 4, timed out: 1, tokens: 100 in, 50 out",
+            "Cost of this run: $0.001000",
+            'Ingest replied 200: {"site_record":"proposed"}',
+            "Stored site record:",
+        ):
+            self.assertIn(line, lines)
+
+    def test_a_blocked_run_sends_the_danger_rows_and_no_record(self):
+        danger = [{"kind": "http_403", "detail": {"status": 403}}]
+        code, printed, bodies = self.run_site(
+            worker_result("blocked", reason="http_403", site_record=None, danger=danger)
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(set(bodies[0]), {"site", "run_id", "trace_steps", "danger"})
+        self.assertEqual(bodies[0]["danger"], danger)
+        self.assertIn("Status: blocked (http_403)", printed)
+        self.assertIn('Blocked: http_403 {"status": 403}', printed)
+
+    def test_a_record_that_fails_validation_is_not_sent(self):
+        code, printed, bodies = self.run_site(worker_result(site_record={"summary": "x"}))
+        self.assertEqual(code, 1)
+        self.assertEqual(set(bodies[0]), {"site", "run_id", "trace_steps"})
+        self.assertIn("The site record failed validation and was not sent:", printed)
+
+    def test_no_result_stores_nothing(self):
+        code, printed, bodies = self.run_site(None)
+        self.assertEqual((code, bodies), (1, []))
+        self.assertIn("The worker wrote no result. End of its output:", printed)
+        self.assertIn("Status: failed (the worker wrote no result)", printed)
+        self.assertIn("Nothing to store.", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()

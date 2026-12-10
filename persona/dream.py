@@ -1,0 +1,224 @@
+"""The dream loop: code builds the jobs that may run next, the main slot picks one, the job
+runs, and its results and end state are stored and read back.
+
+The main slot is whatever fills the main role in models.toml: a model, or a rule. It is
+sent site keys, counts, states and codes only.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+from persona.dream_store import DreamStore, DreamStoreError
+from persona.gateway import ModelCaller
+from persona.mapping import MappingResult
+from persona.models import Model
+from persona.spend import SpendCapReached, SpendFileError, SpendGuard
+
+JOB_ROLE = "site_mapper"  # the only role in this step
+MAX_ATTEMPTS = 2
+STOP = "stop"
+
+SLOT_SYSTEM_MESSAGE = """You plan a dreaming phase. You are given the jobs that can run next and the jobs that have run. Pick one job to run next, or stop.
+
+Reply with JSON only: {"choice": "<the id of one candidate>"} or {"choice": "stop"}."""
+
+CHOICE_SCHEMA = {
+    "type": "object",
+    "properties": {"choice": {"type": "string"}},
+    "required": ["choice"],
+    "additionalProperties": False,
+}
+
+COUNT_NAMES = (
+    "steps", "refused_steps", "page_loads", "model_calls", "model_timeouts", "tokens_in",
+    "tokens_out", "cost_usd",
+)  # fmt: skip
+_JOB_KEYS = ("seq", "role", "site", "attempt", "state", "reason_code", "counts")
+
+
+def build_candidates(readback: dict) -> list[dict]:
+    """The jobs that may run next, in the order of the dream's sites."""
+    jobs = readback.get("jobs") or []
+    if (
+        readback.get("status") != "open"
+        or any(job.get("state") == "running" for job in jobs)
+        or len(jobs) >= readback.get("max_jobs", 0)
+    ):
+        return []
+    candidates: list[dict] = []
+    for site in readback.get("sites") or []:
+        earlier = [job for job in jobs if job.get("site") == site and job.get("role") == JOB_ROLE]
+        if any(job.get("state") in ("done", "blocked") for job in earlier):
+            continue
+        if len(earlier) >= MAX_ATTEMPTS:
+            continue
+        candidates.append(
+            {
+                "id": f"c{len(candidates) + 1}",
+                "role": JOB_ROLE,
+                "site": site,
+                "attempt": len(earlier) + 1,
+            }
+        )
+    return candidates
+
+
+def _counts(counts: object) -> dict:
+    """Numbers only, under the known names."""
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        name: counts[name]
+        for name in COUNT_NAMES
+        if isinstance(counts.get(name), (int, float)) and not isinstance(counts[name], bool)
+    }
+
+
+def slot_messages(candidates: list[dict], readback: dict) -> list[dict]:
+    """What the main slot is sent, and nothing else: no address, no page text, no site
+    record and no job id."""
+    jobs = [
+        {**{key: job.get(key) for key in _JOB_KEYS}, "counts": _counts(job.get("counts"))}
+        for job in readback.get("jobs") or []
+    ]
+    content = {"candidates": candidates, "jobs": jobs, "max_jobs": readback.get("max_jobs")}
+    return [
+        {"role": "system", "content": SLOT_SYSTEM_MESSAGE},
+        {"role": "user", "content": json.dumps(content)},
+    ]
+
+
+def ask_main_slot(
+    guard: SpendGuard, model: Model, caller: ModelCaller, candidates: list[dict], readback: dict
+) -> tuple[dict | None, bool]:
+    """Return (the candidate to run, or None to stop; whether it was a fallback).
+
+    The call is made inside the spend guard. A reply that is not valid, or a call that
+    fails, is a fallback to the first candidate. The spend guard refusing the call is not:
+    SpendCapReached and SpendFileError are raised.
+    """
+    messages = slot_messages(candidates, readback)
+    try:
+        response = guard.call(model, lambda: caller(model.id, messages, CHOICE_SCHEMA, "choice"))
+        reply = json.loads(response.choices[0].message.content)
+        if not isinstance(reply, dict) or set(reply) != {"choice"}:
+            raise ValueError("the reply is not an object with the one key choice")
+        choice = reply["choice"]
+        if choice == STOP:
+            return None, False
+        for candidate in candidates:
+            if choice == candidate["id"]:
+                return candidate, False
+        raise ValueError("the choice is not a candidate's id")
+    except (SpendCapReached, SpendFileError):
+        raise
+    except Exception:
+        return candidates[0], True
+
+
+def job_line(job: dict) -> str:
+    """One line for a job from the read-back: no address, no record text."""
+    state = str(job.get("state"))
+    if job.get("reason_code"):
+        state += f" ({job['reason_code']})"
+    counts = _counts(job.get("counts"))
+    line = (
+        f"Job {job.get('seq')}: {job.get('role')} {job.get('site')}, attempt {job.get('attempt')}, "
+        f"chosen by {job.get('chosen_by')}, fallback {'yes' if job.get('fallback') else 'no'}, {state}"
+    )
+    if counts:
+        line += (
+            f", steps {counts.get('steps', 0)}, refused {counts.get('refused_steps', 0)}, "
+            f"page loads {counts.get('page_loads', 0)}, model calls {counts.get('model_calls', 0)}, "
+            f"timed out {counts.get('model_timeouts', 0)}, "
+            f"tokens {counts.get('tokens_in', 0)} in {counts.get('tokens_out', 0)} out, "
+            f"cost ${counts.get('cost_usd', 0):.6f}"
+        )
+    return line
+
+
+def _abandoned(readback: dict) -> int:
+    marked = readback.get("abandoned_now")
+    if isinstance(marked, (list, tuple)):
+        return len(marked)
+    return marked if isinstance(marked, int) and not isinstance(marked, bool) else 0
+
+
+def run_dream(
+    store: DreamStore,
+    run_job: Callable[[str], MappingResult],
+    guard: SpendGuard,
+    main_model: Model,
+    main_caller: ModelCaller,
+    dream_id: str,
+    user_id: str,
+    sites: list[str] | None = None,
+    max_jobs: int | None = None,
+    stop_after: int | None = None,
+    out: Callable[[str], Any] = print,
+) -> int:
+    """Run a dreaming phase, or pick one up again. Returns the exit code.
+
+    If the process is interrupted or run_job raises, the job is not finished: it stays
+    running and the next open marks it abandoned.
+    """
+
+    def end(readback: dict, code: int) -> int:
+        out(f"Dream status: {readback.get('status')}")
+        for job in readback.get("jobs") or []:
+            out("  " + job_line(job))
+        return code
+
+    try:
+        readback = store.open(dream_id, user_id, sites, max_jobs)
+        abandoned = _abandoned(readback)
+        if abandoned:
+            out(f"Jobs marked abandoned: {abandoned}")
+        if readback.get("status") != "open":
+            out(f"The dream is not open: it is {readback.get('status')}.")
+            return end(readback, 0)
+
+        jobs_run = 0
+        while True:
+            candidates = build_candidates(readback)
+            if not candidates:
+                return end(store.finish(dream_id, "finished"), 0)
+            if stop_after is not None and jobs_run >= stop_after:
+                out(f"Stopped after {jobs_run} job(s). The dream is left open.")
+                return end(readback, 0)
+            try:
+                guard.check()
+                candidate, fallback = ask_main_slot(
+                    guard, main_model, main_caller, candidates, readback
+                )
+            except (SpendCapReached, SpendFileError) as error:
+                out(f"{error} The dream is left open.")
+                return end(readback, 1)
+            if candidate is None:
+                return end(store.finish(dream_id, "stopped"), 0)
+
+            started = store.start_job(
+                dream_id, candidate["role"], candidate["site"], main_model.id, fallback
+            )
+            job_id = started.get("job_id")
+            if not isinstance(job_id, str) or not job_id:
+                raise DreamStoreError(200, "the reply to start_job holds no job_id")
+            result = run_job(candidate["site"])
+            readback = store.finish_job(
+                job_id,
+                result.state,
+                result.reason_code,
+                result.counts,
+                result.trace_steps,
+                result.danger,
+                result.site_record,
+            )
+            jobs_run += 1
+            finished = [job for job in readback["jobs"] if job.get("job_id") == job_id]
+            out(job_line(finished[0]) if finished else f"Job finished: {result.state}")
+    except DreamStoreError as error:
+        out(f"The dream endpoint replied {error.status}: {error.text}")
+        out("Stopped. Nothing was worked around.")
+        return 1

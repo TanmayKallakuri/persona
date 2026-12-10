@@ -3,11 +3,13 @@
 No role is tied to a model in code. To try another model for one command, set
 PERSONA_MODEL_<ROLE>, for example PERSONA_MODEL_SITE_MAPPER=kimi-k3-1-pro. The override
 goes through the same checks as the file.
+
+The provider facts live here, in PROVIDERS, not in the file. A role may name a rule from
+persona/rules.py in place of a model: rule:<name>.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import math
 import os
 import tomllib
@@ -15,7 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from persona.config import REPO_ROOT, Config
+from persona.config import REPO_ROOT
+from persona.rules import RULES
 
 MODELS_PATH = REPO_ROOT / "models.toml"
 ROLES = ("main", "site_mapper", "account_reader", "extractor")
@@ -30,7 +33,17 @@ class ModelsError(Exception):
 class Provider:
     name: str
     private: bool  # true when the provider is an attested enclave
-    api_key_setting: str  # the Config field that holds its key
+    api_key_setting: str | None  # the Config field that holds its key, or None when it has none
+
+
+RULE_PROVIDER = "rule"
+RULE_PREFIX = "rule:"
+
+PROVIDERS: dict[str, Provider] = {
+    "tinfoil": Provider("tinfoil", private=True, api_key_setting="tinfoil_api_key"),
+    # A rule is code in this process: nothing leaves the laptop, and it has no key.
+    RULE_PROVIDER: Provider(RULE_PROVIDER, private=True, api_key_setting=None),
+}
 
 
 @dataclass(frozen=True)
@@ -82,18 +95,12 @@ def _price(entry: Mapping, model_id: str, name: str) -> float:
 def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Models:
     """Check the parsed file plus any PERSONA_MODEL_<ROLE> override. Raises ModelsError."""
     environ = os.environ if environ is None else environ
-    config_fields = {f.name for f in dataclasses.fields(Config)}
-
-    providers: dict[str, Provider] = {}
-    for name, entry in _table(data, "providers").items():
-        if not isinstance(entry, Mapping) or not isinstance(entry.get("private"), bool):
-            raise ModelsError(f"Provider {name!r} must set private to true or false.")
-        setting = entry.get("api_key_setting")
-        if setting not in config_fields:
-            raise ModelsError(
-                f"Provider {name!r}: api_key_setting must name a Config field, got {setting!r}."
-            )
-        providers[name] = Provider(name, entry["private"], setting)
+    if "providers" in data:
+        raise ModelsError(
+            "models.toml has a providers section. Provider facts live in code, "
+            "in PROVIDERS in persona/models.py. Remove the section."
+        )
+    providers = dict(PROVIDERS)
 
     models: dict[str, Model] = {}
     for model_id, entry in _table(data, "models").items():
@@ -102,6 +109,11 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
         provider = entry.get("provider")
         if provider not in providers:
             raise ModelsError(f"Model {model_id!r} names the unknown provider {provider!r}.")
+        if provider == RULE_PROVIDER:
+            raise ModelsError(
+                f"Model {model_id!r} cannot be on the provider {RULE_PROVIDER!r}. "
+                f"A role names a rule as {RULE_PREFIX}<name>."
+            )
         models[model_id] = Model(
             model_id,
             provider,
@@ -123,6 +135,14 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
             source, model_id = override_name, override
         if not model_id:
             raise ModelsError(f"models.toml names no model for the role {role!r}.")
+        if isinstance(model_id, str) and model_id.startswith(RULE_PREFIX):
+            # A rule needs no [models] entry: it is a model on the provider rule, at price 0.
+            if model_id.removeprefix(RULE_PREFIX) not in RULES:
+                raise ModelsError(
+                    f"The role {role!r} names the rule {model_id!r} ({source}), "
+                    "which is not registered in RULES in persona/rules.py."
+                )
+            models[model_id] = Model(model_id, RULE_PROVIDER, 0.0, 0.0)
         if model_id not in models:
             raise ModelsError(
                 f"The role {role!r} names the model {model_id!r} ({source}), "

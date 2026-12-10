@@ -53,7 +53,7 @@ The sites are `lambdatest-playground`, `practicesoftwaretesting` and `automation
 
 It prints the role and model, the step counts, the refused steps per reason code, the tokens, the cost and the stored site record. A block ends the run, stores a danger row and is not retried. A block is HTTP 403 or 429, a challenge page, or a CAPTCHA that stands in the way: its frame is visible and the page shows under 200 characters of other text. A CAPTCHA widget on a normal page is not a block.
 
-`python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model of the `main` role to describe it.
+`python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model of the `site_mapper` role to describe it.
 
 ## Amazon export
 
@@ -71,13 +71,28 @@ It reads 18 columns by exact header name and nothing else, so the IP address, th
 
 ## Models
 
-`models.toml` lists the providers, the models with their prices, and which model each role uses. The roles are `main`, `site_mapper`, `account_reader` and `extractor`. To move a role to another model, change its line under `[roles]`. No code changes.
+`models.toml` lists the models with their prices and which model each role uses. The roles are `main`, `site_mapper`, `account_reader` and `extractor`. To move a role to another model, change its line under `[roles]`. No code changes.
 
-The file is checked at start-up, before any browser starts. Every role must name a listed model, every model needs a listed provider and both prices, and the roles in `private_only_roles` must use a private provider.
+The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `tinfoil`, and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
+
+The file is checked at start-up, before any browser starts. Every role must name a listed model or a registered rule, every model needs a provider from the list in code and both prices, and the roles in `private_only_roles` must use a private provider. A `providers` section in the file is an error.
 
 To try another model for one command, set `PERSONA_MODEL_<ROLE>`, for example `PERSONA_MODEL_SITE_MAPPER=kimi-k3-1-pro`. It goes through the same checks.
 
 Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored.
+
+## Dreaming phase
+
+`scripts/dream.py` runs a dreaming phase: code builds the list of jobs that may run next, the main slot picks one, the job runs, and its results and end state are stored. The main slot is whatever fills the `main` role. It is sent site keys, counts, states and codes only.
+
+```
+python scripts/dream.py --user <uuid> --sites lambdatest-playground,practicesoftwaretesting
+python scripts/dream.py --user <uuid> --dream <dream id>
+```
+
+The first starts a new dream and prints its id. The second picks a dream up again: a job left running by a process that ended is marked abandoned, and its site gets its second attempt. `--max-jobs N` sets the job ceiling (default: twice the number of sites) and `--stop-after N` ends the process after N jobs and leaves the dream open.
+
+In this step every job is a `site_mapper` job. A site gets at most two attempts, and none after a job on it ended `done` or `blocked`.
 
 ## Tests
 

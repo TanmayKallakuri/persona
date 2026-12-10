@@ -17,7 +17,7 @@ from persona.models import ModelsError, load_models
 from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 URL = "https://example.com"
-ROLE = "main"
+ROLE = "site_mapper"
 
 
 def read_title(kernel: Kernel) -> str:

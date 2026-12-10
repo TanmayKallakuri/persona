@@ -21,7 +21,6 @@ from persona.spend import SpendGuard
 
 MODELS = {
     "private_only_roles": [],
-    "providers": {"tinfoil": {"private": True, "api_key_setting": "tinfoil_api_key"}},
     "models": {
         "model-a": {"provider": "tinfoil", "input_usd_per_million": 1.0, "output_usd_per_million": 2.0},
     },
