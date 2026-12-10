@@ -54,6 +54,7 @@ INVOICES = f"https://{HOST}/account/invoices"
 READ = [INVOICES, f"{INVOICES}/*", f"https://{HOST}/account/profile"]
 INVOICE = f"{INVOICES}/01JINV0001"
 CDP_URL = "ws://127.0.0.1:9/devtools/browser/made-up"
+PAGE_TEXT = "Invoice Date 2026-11-03\n1\tMADE-UP-ITEM\t$ 1.00\n"
 
 
 class ReaderGuardTest(unittest.TestCase):
@@ -76,8 +77,24 @@ class ReaderGuardTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         self.state = RunState(site_host=HOST, read_addresses=list(READ))
-        self.tools = GuardedTools(self.state, SimpleNamespace(tokens_in=0, tokens_out=0))
+        self.posted: list[tuple[str, str]] = []  # every page given to the main process
+        self.page_status = 200  # what the main process answers to a page
+
+        async def post_page(url, text):
+            self.posted.append((url, text))
+            return self.page_status
+
+        self.llm = SimpleNamespace(tokens_in=0, tokens_out=0, post_page=post_page)
+        self.tools = GuardedTools(self.state, self.llm)
+        self.probe_gives({"status": 200, "ready": "complete", "title": "A page"})
+        self.page_text_is(PAGE_TEXT)
         self.addCleanup(lambda: assert_rows_coded(self, self.state.trace))
+
+    def page_text_is(self, text: str) -> None:
+        async def fake_text(browser_session):
+            return text
+
+        self.tools._page_text = fake_text
 
     def act(self, session, name, /, **params):
         return asyncio.run(self.tools.act(FakeAction(name, **params), session))
@@ -196,7 +213,8 @@ class ReaderGuardTest(unittest.TestCase):
             self.assertEqual(self.state.blocked, "captcha")
             self.assertEqual(
                 self.state.danger,
-                [{"kind": "captcha", "detail": {"url": INVOICES, "status": 200, "title": "Invoices"}}],
+                # Signed in, the danger row records no page title.
+                [{"kind": "captcha", "detail": {"url": INVOICES, "status": 200}}],
             )
             row = self.state.trace[-1]
             self.assertEqual((row["tool"], row["allowed"], row["reason_code"]), (name, False, "page_blocked"))
@@ -220,7 +238,6 @@ class ReaderGuardTest(unittest.TestCase):
         ran = self.probe_gives({"status": 200, "captcha_visible": True, "text_chars": 10})
         self.act(session, "wait", seconds=3)
         self.act(session, "scroll", down=True, pages=1)
-        self.refused(session, "action_not_available", "extract", query="the invoices")
         # They confirm nothing: no count, no block check, and the page is still to confirm.
         self.assertEqual((self.state.pages_opened, self.state.landed_on, ran), (0, INVOICES, []))
         self.assertEqual(self.state.blocked, "")
@@ -288,11 +305,185 @@ class ReaderGuardTest(unittest.TestCase):
         self.refused(session, "button_not_listed", "click", index=7)
         self.assertEqual(self.executed, [])
 
-    def test_extract_is_refused_as_not_available(self):
-        session = FakeSession(url=INVOICES)
-        row = self.refused(session, "action_not_available", "extract", query="the invoices", extract_links=True)
-        self.assertEqual(row["args_redacted"], {})  # not even the query is recorded
-        self.assertEqual(self.executed, [])
+    def open_order_page(self, session=None):
+        """Land on an order page and wait on it, as the rule does. Returns the session."""
+        session = session or FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICE)
+        self.act(session, "wait", seconds=3)
+        return session
+
+    def test_extract_on_a_confirmed_order_page_posts_the_text_once(self):
+        session = self.open_order_page()
+        self.assertEqual((self.state.pages_opened, self.state.confirmed_page), (0, ""))
+        result = self.act(session, "extract", query="read")
+        # The extract itself confirmed the page, then read it.
+        self.assertEqual((self.state.pages_opened, self.state.confirmed_page), (1, INVOICE))
+        self.assertEqual(self.posted, [(INVOICE, PAGE_TEXT)])
+        self.assertEqual(result.extracted_content, "Page read.")
+        self.assertEqual(result.long_term_memory, "Page read.")
+        row = self.state.trace[-1]
+        self.assertEqual((row["tool"], row["allowed"], row["reason_code"]), ("extract", True, None))
+        self.assertEqual(row["args_redacted"], {"query": "read"})
+        self.assertEqual((row["url"], self.state.page_loads), (INVOICE, 1))
+        # Browser Use's own extract is never called, and the text is nowhere in the worker.
+        self.assertNotIn("extract", self.executed)
+        for kept in (json.dumps(self.state.trace), json.dumps(self.state.danger), repr(result), repr(self.state)):
+            self.assertNotIn("MADE-UP-ITEM", kept)
+        # The page is still confirmed: a page already confirmed by done can be read too.
+        self.act(session, "done", data={"pages_opened": 1}, success=True)
+        self.assertEqual(self.state.pages_opened, 1)
+
+    def test_extract_cuts_the_text_to_30000_characters(self):
+        self.assertEqual(worker_tools.MAX_PAGE_CHARS, 30_000)
+        self.assertIn(".slice(0, 30000)", worker_tools._TEXT_JS)
+        self.assertIn("document.body.innerText", worker_tools._TEXT_JS)
+        tools = GuardedTools(self.state, self.llm)  # with the real reading call
+        asked: list[dict] = []
+
+        async def evaluate(params, session_id):
+            asked.append(params)
+            return {"result": {"value": "x" * 40_000}}
+
+        cdp = SimpleNamespace(
+            session_id="made-up",
+            cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=SimpleNamespace(evaluate=evaluate))),
+        )
+
+        async def cdp_session():
+            return cdp
+
+        session = SimpleNamespace(get_or_create_cdp_session=cdp_session)
+        self.assertEqual(asyncio.run(tools._page_text(session)), "x" * 30_000)
+        self.assertEqual(asked, [{"expression": worker_tools._TEXT_JS, "returnByValue": True}])
+        # A page whose text cannot be read gives nothing.
+        self.assertEqual(asyncio.run(tools._page_text(FakeSession())), "")
+
+    def test_extract_on_the_list_page_is_refused(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        self.act(session, "wait", seconds=3)
+        row = self.refused(session, "address_not_approved", "extract", query="read")
+        self.assertEqual(row["args_redacted"], {"query": "read"})
+        # The list page was confirmed by that extract: it is counted, and still not read.
+        self.assertEqual((self.state.pages_opened, self.state.confirmed_page), (1, INVOICES))
+        self.refused(session, "address_not_approved", "extract", query="read")
+        self.assertEqual((self.posted, self.executed), ([], ["navigate", "wait"]))
+
+    def test_extract_on_an_order_page_that_was_left_is_refused(self):
+        # The page moved itself after it was confirmed, unseen by the guard.
+        session = self.open_order_page()
+        self.act(session, "extract", query="read")
+        session.url = f"{INVOICES}/01JINV0002"
+        self.refused(session, "address_not_approved", "extract", query="read")
+        # The browser opened another order page: that one is not confirmed yet by a read
+        # of the first, and the first is no longer the page.
+        session = self.open_order_page()
+        self.act(session, "extract", query="read")
+        self.act(session, "navigate", url=f"{INVOICES}/01JINV0003")
+        self.assertEqual(self.state.confirmed_page, "")
+        session.url = INVOICE  # back on the first page without a landing the guard saw
+        self.state.landed_on = ""
+        self.refused(session, "address_not_approved", "extract", query="read")
+        self.assertEqual(len(self.posted), 2)
+
+    def test_extract_is_refused_when_the_confirmation_fails(self):
+        # The page moved before the extract began: nothing is confirmed.
+        session = self.open_order_page()
+        session.url = f"https://{HOST}/auth/login"
+        self.refused(session, "address_not_approved", "extract", query="read")
+        # A landing refused in between: the browser is back on the order page, unconfirmed.
+        self.setUp()
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICE)
+
+        async def moving_act(tools, action, browser_session, **kwargs):
+            browser_session.load(f"https://{HOST}/auth/login")
+            return ActionResult(extracted_content="waited")
+
+        with mock.patch.object(Tools, "act", moving_act):
+            self.act(session, "wait", seconds=3)
+        self.assertEqual(session.url, INVOICE)
+        self.refused(session, "address_not_approved", "extract", query="read")
+        # A block at confirmation: the extract is not run and the run ends blocked.
+        self.setUp()
+        session = self.open_order_page()
+        self.probe_gives({"status": 200, "captcha_visible": True, "text_chars": 10, "title": "x"})
+        result = self.act(session, "extract", query="read")
+        self.assertTrue(result.is_done)
+        self.assertEqual((self.state.blocked, self.state.trace[-1]["reason_code"]), ("captcha", "page_blocked"))
+        self.assertEqual((self.posted, self.state.pages_opened), ([], 0))
+
+    def test_a_block_check_that_cannot_run_leaves_the_page_uncounted_and_unread(self):
+        session = self.open_order_page()
+        ran = self.probe_gives({})  # the check could not run
+        self.refused(session, "address_not_approved", "extract", query="read")
+        self.assertEqual(ran, [True])
+        self.assertEqual((self.state.pages_opened, self.state.confirmed_page, self.state.blocked), (0, "", ""))
+        self.assertEqual(self.posted, [])
+        # The same with done: the action runs, and the page is not counted.
+        self.setUp()
+        session = self.open_order_page()
+        self.probe_gives({})
+        self.act(session, "done", data={"pages_opened": 1}, success=True)
+        self.assertEqual((self.state.pages_opened, self.executed[-1]), (0, "done"))
+
+    def test_a_page_the_main_process_refuses_is_page_not_taken(self):
+        for status in (409, 404, 401, 500, 0):
+            self.setUp()
+            self.page_status = status
+            session = self.open_order_page()
+            result = self.act(session, "extract", query="read")
+            self.assertIn("REFUSED", result.extracted_content, status)
+            row = self.state.trace[-1]
+            self.assertEqual((row["allowed"], row["reason_code"]), (False, "page_not_taken"), status)
+            self.assertEqual(len(self.posted), 1)
+            self.assertNotIn("extract", self.executed)
+            self.assertNotIn("MADE-UP-ITEM", result.extracted_content)
+            self.assertEqual(self.state.pages_opened, 1)  # the page itself was confirmed
+
+    def test_an_empty_text_is_page_not_taken_and_nothing_is_posted(self):
+        session = self.open_order_page()
+        self.page_text_is("")
+        result = self.act(session, "extract", query="read")
+        row = self.state.trace[-1]
+        self.assertEqual((row["allowed"], row["reason_code"]), (False, "page_not_taken"))
+        self.assertIn("REFUSED", result.extracted_content)
+        self.assertEqual((self.posted, self.executed), ([], ["navigate", "wait"]))
+
+    def test_the_arguments_of_extract_are_checked_as_today(self):
+        session = self.open_order_page()
+        row = self.refused(session, "args_not_valid", "extract", query="read", output_schema={"type": "object"})
+        self.assertEqual(row["args_redacted"], {"argument": "output_schema"})
+        self.refused(session, "args_not_valid", "extract")
+        self.assertEqual(self.posted, [])
+
+    def test_a_click_row_records_no_link_text(self):
+        session = FakeSession(url=INVOICES, elements={
+            7: link("/account/invoices/01JINV0001", name="MADE-UP-ITEM details"),
+            8: link("/account", name="MADE-UP-ITEM account"),
+            9: button("MADE-UP-ITEM pay"),
+        })  # fmt: skip
+        self.refused(session, "address_not_approved", "click", index=8)
+        self.assertEqual(self.state.trace[-1]["args_redacted"], {"role": "link"})
+        self.refused(session, "button_not_listed", "click", index=9)
+        self.assertEqual(self.state.trace[-1]["args_redacted"], {"role": "button"})
+        self.state.refused_in_a_row = 0
+        self.act(session, "click", index=7)
+        self.assertEqual(self.state.trace[-1]["args_redacted"], {"role": "link", "url": INVOICE})
+        self.assertNotIn("MADE-UP-ITEM", json.dumps(self.state.trace))
+
+    def test_a_danger_row_at_a_landing_records_no_title(self):
+        self.probe_gives({"status": 403, "ready": "complete", "title": "MADE-UP-ITEM forbidden"})
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        self.assertEqual(self.state.danger, [{"kind": "http_403", "detail": {"url": INVOICES, "status": 403}}])
+        self.assertEqual(self.state.blocked, "http_403")
+        # The mapper's danger row keeps its title, as today.
+        state = RunState(site_host=HOST)
+        tools = GuardedTools(state, self.llm)
+        tools._probe = self.tools._probe
+        asyncio.run(tools.act(FakeAction("navigate", url=f"https://{HOST}/"), FakeSession(url="about:blank")))
+        self.assertEqual(state.danger[0]["detail"]["title"], "MADE-UP-ITEM forbidden")
 
     def test_a_landing_off_the_list_is_refused_and_the_browser_is_sent_back(self):
         for landing in (f"https://{HOST}/auth/login", f"{INVOICES}?expired=1", "https://elsewhere.example.net/", "about:blank"):
@@ -410,6 +601,37 @@ class ReaderAgentTest(unittest.TestCase):
         self.assertEqual(actions[1], {"navigate": {"url": READ[2]}})
         self.assertEqual(actions[3], {"navigate": {"url": INVOICE}})
         self.assertEqual(actions[-1], {"done": {"data": {"pages_opened": 1}, "success": True}})
+        # The extract turn fits the schema too.
+        order_state = state.replace(f"Tab AB12: {INVOICES} ", f"Tab AB12: {INVOICE} ")
+        rule = ReaderWalk(list(READ))
+        rule([{"role": "user", "content": order_state}])
+        parsed = reader.AgentOutput.model_validate_json(rule([{"role": "user", "content": order_state}]))
+        self.assertEqual(parsed.action[0].model_dump(exclude_unset=True), {"extract": {"query": "read"}})
+
+    def test_the_page_goes_to_the_gateway_through_the_chat_models_client(self):
+        from persona.extract import PageCollector
+        from persona.gateway import Gateway
+        from persona.models import load_models
+        from persona.spend import SpendGuard
+
+        def no_model(*arguments):
+            raise AssertionError("a model was called")
+
+        collector = PageCollector(list(READ))
+        guard = SpendGuard(cap_usd=1.0, path=self.folder / "spend.json")
+        models = load_models(environ={})
+        with Gateway(guard, models, "account_reader", {"rule": no_model}, pages=collector) as gateway:
+            llm = GatewayChat(gateway.address, gateway.token)
+            self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 200)
+            self.assertEqual(asyncio.run(llm.post_page(INVOICES, PAGE_TEXT)), 409)  # the list page
+            self.assertEqual(asyncio.run(llm.post_page(INVOICE, "")), 409)
+            wrong = GatewayChat(gateway.address, "wrong-token")
+            self.assertEqual(asyncio.run(wrong.post_page(INVOICE, PAGE_TEXT)), 401)
+        with Gateway(guard, models, "account_reader", {"rule": no_model}) as gateway:
+            llm = GatewayChat(gateway.address, gateway.token)
+            self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 404)  # no collector
+        self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 0)  # the gateway is gone
+        self.assertEqual(collector.pages(), [(INVOICE, PAGE_TEXT)])
 
     def test_reader_mode_is_on_when_the_addresses_are_set(self):
         self.assertIsNone(read_addresses_from({}))

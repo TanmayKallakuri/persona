@@ -6,6 +6,9 @@ guard, and returns the reply with its token counts. It refuses once the cap is r
 
 A gateway is started for a role. It resolves the role to its model and provider from
 models.toml, so the worker never names a model.
+
+When it is started with a page collector, it also takes the text of the pages the worker
+read, at POST /page. Without one that path is 404.
 """
 
 from __future__ import annotations
@@ -111,8 +114,10 @@ class Gateway:
         role: str,
         callers: dict[str, ModelCaller],  # provider name -> caller
         redact: tuple[str, ...] = (),
+        pages: Any = None,  # a page collector: anything with take(url, text) -> bool
     ):
         self.guard = guard
+        self.pages = pages
         self.role = role
         self.model = models.model_for(role)
         if self.model.provider not in callers:
@@ -200,6 +205,17 @@ class Gateway:
                 sent = self.headers.get(TOKEN_HEADER) or ""
                 if not hmac.compare_digest(sent.encode(), gateway.token.encode()):
                     self._reply(401, {"error": "invalid gateway token"})
+                    return
+                if self.path == "/page" and gateway.pages is not None:
+                    try:
+                        page = json.loads(raw)
+                        url, text = page["url"], page["text"]
+                    except (ValueError, KeyError, TypeError):
+                        url, text = None, None
+                    if gateway.pages.take(url, text):
+                        self._reply(200, {"taken": True})
+                    else:
+                        self._reply(409, {"error": "the page was not taken"})
                     return
                 if self.path != "/chat":
                     self._reply(404, {"error": "not found"})

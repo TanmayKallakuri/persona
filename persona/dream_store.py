@@ -129,6 +129,7 @@ class DreamStore:
         trace_steps: list | None = None,
         danger: list | None = None,
         site_record: dict | None = None,
+        events: list | None = None,
     ) -> dict:
         """Store what the job produced and its end state. A part with nothing in it is
         left out. Tried again when the connection fails or the status is 500 or above:
@@ -146,6 +147,8 @@ class DreamStore:
             body["danger"] = danger
         if site_record:
             body["site_record"] = site_record
+        if events:
+            body["events"] = events
         return self._call(body, tries=FINISH_JOB_TRIES)
 
     def finish(self, dream_id: str, status: str) -> dict:

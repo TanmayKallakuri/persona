@@ -98,6 +98,7 @@ class FakeBackend:
         self.fail_finish_job = 0  # how many of the next finish_job calls fail
         self.fail_status = 0  # when set, they fail with this status and not a lost connection
         self.refuse_op = ""  # when set, this op is answered 400
+        self.purchases: set[str] = set()  # the item_ref of every purchase stored
         self.reader_sites: list[str] | None = None  # None: the read-back has no reader_sites
         self.read_addresses: object = list(READ_ADDRESSES)  # what start_job gives a reader job
 
@@ -145,10 +146,21 @@ class FakeBackend:
         for part in ("trace_steps", "danger"):
             if part in body and not body[part]:
                 return 400, {"error": f"{part} must not be empty"}
-        parts = {k: body[k] for k in ("trace_steps", "danger", "site_record") if k in body}
+        if "events" in body and not body["events"]:
+            return 400, {"error": "events must not be empty"}
+        parts = {k: body[k] for k in ("trace_steps", "danger", "site_record", "events") if k in body}
         self.stored[job["job_id"]] = parts
         job.update(state=state, reason_code=code, counts=dict(body.get("counts") or {}))
-        return self._readback(dream, job_id=job["job_id"], stored=dict.fromkeys(parts, "stored"))
+        stored: dict = dict.fromkeys((k for k in parts if k != "events"), "stored")
+        if "events" in parts:
+            # A purchase is stored once for its user, site and item_ref.
+            new = [e for e in parts["events"] if e["item_ref"] not in self.purchases]
+            self.purchases.update(e["item_ref"] for e in new)
+            stored.update(
+                received=len(parts["events"]), inserted=len(new),
+                duplicates=len(parts["events"]) - len(new),
+            )  # fmt: skip
+        return self._readback(dream, job_id=job["job_id"], stored=stored)
 
     def _open(self, body: dict) -> tuple[int, dict]:
         dream, abandoned = self.dreams.get(body.get("dream_id")), 0
@@ -286,6 +298,7 @@ class DreamCase(unittest.TestCase):
         )
         self.mapped_sites: list[str] = []
         self.read_sites: list[tuple[str, list[str]]] = []  # (site, addresses) of each reading job
+        self.read_events: list[dict] = []  # the events each reading job returns
         self.results: dict[str, list] = {}  # site -> what its next jobs return, or raise
         self.printed: list[str] = []
         self.dream_id = str(uuid.uuid4())
@@ -312,7 +325,8 @@ class DreamCase(unittest.TestCase):
             "url": READ_ADDRESSES[0], "allowed": True, "reason_code": None, "latency_ms": 1,
             "tokens_in": 0, "tokens_out": 0,
         }  # fmt: skip
-        return ReadingResult("done", None, dict(COUNTS), [step])
+        counts = {**COUNTS, "pages_read": 2, "items_kept": len(self.read_events), "items_dropped": 1}
+        return ReadingResult("done", None, counts, [step], events=list(self.read_events))
 
     def dream(self, new: bool = True, caller=rule_caller, model=RULE, guard=None, **kwargs) -> int:
         if new:
@@ -718,6 +732,82 @@ class ReaderJobTest(DreamCase):
             [(job["role"], job["site"], job["state"]) for job in second["jobs"]],
             [("account_reader", SITE_B, "done")],
         )
+
+
+def purchase(number: int) -> dict:
+    """A made-up purchase event, with a marker where a name and an address would be."""
+    address = f"{READ_ADDRESSES[0]}/{MARKER}"
+    return {
+        "collector": "session", "type": "purchased", "occurred_at": "2026-11-03T00:00:00Z",
+        "item_ref": f"order:{number:016x}", "raw_ref": address,
+        "payload": {"name": f"{MARKER} item {number}", "quantity": 1, "price": "$ 1.00"},
+    }  # fmt: skip
+
+
+class ReaderEventsTest(DreamCase):
+    """Step F2: a reading job's events go to finish_job, and three numbers are printed."""
+
+    def setUp(self):
+        super().setUp()
+        self.backend.reader_sites = [SITE_B]
+        self.read_events = [purchase(1), purchase(2), purchase(3)]
+
+    def test_the_loop_sends_events_to_finish_job_and_prints_the_three_numbers(self):
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        finish = self.backend.ops("finish_job")[0]
+        self.assertEqual(finish["events"], self.read_events)
+        self.assertNotIn("site_record", finish)
+        self.assertEqual(
+            {name: finish["counts"][name] for name in ("pages_read", "items_kept", "items_dropped")},
+            {"pages_read": 2, "items_kept": 3, "items_dropped": 1},
+        )
+        printed = "\n".join(self.printed)
+        self.assertIn(", pages read 2, items kept 3, items dropped 1", printed)
+        self.assertIn("Events: received 3, inserted 3, duplicates 0", self.printed)
+        self.assertLess(
+            self.printed.index("Events: received 3, inserted 3, duplicates 0"),
+            self.printed.index("Dream status: finished"),
+        )
+        # No item name, no date and no address is printed.
+        for hidden in ("item 1", "2026-11-03", "https://", "/account", "order:"):
+            self.assertNotIn(hidden, printed)
+
+    def test_a_second_dream_stores_the_same_purchases_as_duplicates(self):
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.dream_id = str(uuid.uuid4())
+        self.read_events = [purchase(1), purchase(2), purchase(3), purchase(4)]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertIn("Events: received 4, inserted 1, duplicates 3", self.printed)
+
+    def test_no_events_are_left_out_and_the_line_gives_zeros(self):
+        self.read_events = []
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertNotIn("events", self.backend.ops("finish_job")[0])
+        self.assertIn("Events: received 0, inserted 0, duplicates 0", self.printed)
+
+    def test_a_mapping_job_prints_no_events_line_and_its_line_is_as_before(self):
+        self.backend.reader_sites = []
+        self.assertEqual(self.dream(sites=[SITE_A], max_jobs=1), 0)
+        printed = "\n".join(self.printed)
+        self.assertNotIn("Events:", printed)
+        self.assertNotIn("pages read", printed)
+        self.assertTrue(self.printed[0].endswith("cost $0.001000"))
+
+    def test_the_main_slot_is_sent_the_new_counts_as_numbers_and_nothing_from_an_event(self):
+        asked: list[list] = []
+
+        def caller(model_id, messages, schema, schema_name):
+            asked.append(messages)
+            return rule_caller(model_id, messages, schema, schema_name)
+
+        self.assertEqual(self.dream(sites=[SITE_B, SITE_A], caller=caller), 0)
+        second = json.loads(asked[1][1]["content"])
+        counts = second["jobs"][0]["counts"]
+        self.assertEqual((counts["pages_read"], counts["items_kept"], counts["items_dropped"]), (2, 3, 1))
+        self.assertTrue(all(isinstance(value, (int, float)) for value in counts.values()))
+        sent = json.dumps(asked)
+        for hidden in (MARKER, "https://", "item_ref", "payload", "stored", "inserted", "order:"):
+            self.assertNotIn(hidden, sent)
 
 
 class Capture(io.StringIO):

@@ -1,8 +1,9 @@
-"""One reading job: sign a browser in by code, then send the account_reader agent over the
-site's approved addresses. The dream loop calls it.
+"""One reading job: sign a browser in by code, send the account_reader agent over the
+site's approved addresses, then give the text of each order page it read to the extractor.
+The dream loop calls it.
 
-Nothing is read out of the pages in this step. The job returns the same parts as a mapping
-job, with no site record.
+The job returns the same parts as a mapping job, with events and no site record. The page
+texts are held in memory for the job and are gone when it ends.
 
 The password is typed by sign_in before the worker or the gateway exists. It is in no
 result, row, error or printed line.
@@ -11,11 +12,14 @@ result, row, error or printed line.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from typing import Callable
 
 from persona.browser import BrowserConnectError, kernel_browser, open_page
 from persona.config import Config
-from persona.gateway import job_rule_caller
+from persona.extract import ROLE as EXTRACTOR_ROLE
+from persona.extract import PageCollector, extract_page
+from persona.gateway import ModelCaller, caller_for, job_rule_caller
 from persona.guards import host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
@@ -36,6 +40,7 @@ class ReadingResult:
     trace_steps: list[dict] = field(default_factory=list)
     danger: list[dict] = field(default_factory=list)
     site_record: None = None  # a reading job stores no site record
+    events: list[dict] = field(default_factory=list)
 
 
 def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = None) -> dict:
@@ -48,6 +53,9 @@ def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = N
         "tokens_in": worker.tokens_in if worker else 0,
         "tokens_out": worker.tokens_out if worker else 0,
         "cost_usd": worker.cost_usd if worker else 0.0,
+        "pages_read": 0,
+        "items_kept": 0,
+        "items_dropped": 0,
     }
 
 
@@ -68,9 +76,11 @@ def run_reading(
     browser: Callable = kernel_browser,
     page: Callable = open_page,
     signin: Callable = sign_in,
+    make_caller: Callable[..., ModelCaller] = caller_for,
+    today: date | None = None,
 ) -> ReadingResult:
-    """Sign in and walk the approved addresses. Returns the job's end state and the parts
-    to store. store is the login store."""
+    """Sign in, walk the approved addresses and extract the order pages that were read.
+    Returns the job's end state and the parts to store. store is the login store."""
     model = models.model_for(ROLE)
     rule = None
     if model.id.startswith(RULE_PREFIX):
@@ -87,6 +97,7 @@ def run_reading(
     if login is None:
         return failed_reading("no_login_stored")
 
+    collector = PageCollector(read_addresses)
     # One browser for the whole job. It is deleted whatever happens.
     with browser(config.kernel_api_key) as cdp_url:
         try:
@@ -113,6 +124,7 @@ def run_reading(
             cdp_url=cdp_url,
             role_caller=job_rule_caller(rule(read_addresses)),
             read_addresses=read_addresses,
+            pages=collector,
         )
 
     result = worker.result
@@ -143,6 +155,61 @@ def run_reading(
     else:
         state, code = "failed", "reader_not_finished"
 
+    # The worker has ended and the browser is deleted. One extractor call for each page
+    # that was held, in the order the pages were taken, whatever state the walk ended in.
+    held = collector.pages()
+    events: list[dict] = []
+    calls = []
+    if held:
+        extractor = models.model_for(EXTRACTOR_ROLE)
+        try:
+            caller = make_caller(models.provider_for(EXTRACTOR_ROLE), config)
+        except Exception:
+            # No caller could be made: each page's call fails, and the walk's parts stand.
+            def caller(model_id, messages, schema, schema_name):
+                raise RuntimeError("the extractor's caller could not be made")
+        today = today or datetime.now(timezone.utc).date()
+        for address, text in held:
+            call = extract_page(guard, extractor, caller, address, text, today)
+            calls.append(call)
+            worked = call.code is None
+            if worked:
+                events.extend(call.extraction.events)
+            # The row holds numbers and the page address: no page text and no item's name.
+            trace.append(
+                {
+                    "step": len(trace) + 1,
+                    "tool": "extract_items",
+                    "args_redacted": {
+                        "items_kept": call.extraction.items_kept,
+                        "items_dropped": call.extraction.items_dropped,
+                    }
+                    if worked
+                    else {},
+                    "url": address,
+                    "allowed": worked,
+                    "reason_code": call.code,
+                    "latency_ms": call.latency_ms,
+                    "tokens_in": call.tokens_in,
+                    "tokens_out": call.tokens_out,
+                    "model": extractor.id,
+                }
+            )
+            if call.cap_reached:
+                break  # the spend cap: no further page is tried
+    if state == "done" and any(call.code for call in calls):
+        state, code = "failed", "extract_failed"
+
     worker_counts = result.get("counts") or {}
     counts = _counts(trace, worker_counts.get("page_loads", 0), worker)
-    return ReadingResult(state, code, counts, trace, danger)
+    counts["model_calls"] += sum(1 for call in calls if call.answered)
+    counts["model_timeouts"] += sum(1 for call in calls if call.timed_out)
+    counts["tokens_in"] += sum(call.tokens_in for call in calls)
+    counts["tokens_out"] += sum(call.tokens_out for call in calls)
+    counts["cost_usd"] += sum(call.cost_usd for call in calls)
+    counts["pages_read"] = len(held)
+    counts["items_kept"] = sum(call.extraction.items_kept for call in calls if call.code is None)
+    counts["items_dropped"] = sum(
+        call.extraction.items_dropped for call in calls if call.code is None
+    )
+    return ReadingResult(state, code, counts, trace, danger, events=events)

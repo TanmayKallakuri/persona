@@ -98,6 +98,7 @@ def run_worker(
     cdp_url: str | None = None,
     role_caller: ModelCaller | None = None,
     read_addresses: list[str] | None = None,
+    pages=None,
 ) -> WorkerRun:
     """Start the browser and the gateway, run the worker, and clean up whatever happens.
 
@@ -105,7 +106,8 @@ def run_worker(
 
     cdp_url is a browser that is already open: the run starts none and deletes none.
     role_caller answers for the role in place of the provider's own caller. read_addresses
-    puts the worker in reader mode.
+    puts the worker in reader mode. pages is the job's page collector: the gateway gives
+    it the text of the pages the worker read.
     """
     if not worker_python().is_file():
         raise RuntimeError("The worker environment .venv-bu is missing. See the README.")
@@ -116,7 +118,7 @@ def run_worker(
     secrets = (config.tinfoil_api_key, config.kernel_api_key, config.ingest_token)
     with (
         tempfile.TemporaryDirectory(prefix="persona-run-") as folder,
-        Gateway(guard, models, role, callers, redact=secrets) as gateway,
+        Gateway(guard, models, role, callers, redact=secrets, pages=pages) as gateway,
         browser as cdp_url,
     ):
         workdir = Path(folder)

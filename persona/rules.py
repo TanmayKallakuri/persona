@@ -14,7 +14,7 @@ import re
 from typing import Callable
 from urllib.parse import urljoin
 
-from persona.guards import approved_address
+from persona.guards import approved_address, order_page
 
 
 def first_job(messages: list) -> str:
@@ -26,6 +26,8 @@ def first_job(messages: list) -> str:
 
 WAIT_SECONDS = 3  # Browser Use sleeps one second less than asked, so a wait of 1 does nothing
 MAX_PATTERN_PAGES = 6
+EXTRACT_QUERY = "read"
+_AFTER_OPEN, _AFTER_WAIT, _AFTER_EXTRACT = "after_open", "after_wait", "after_extract"
 
 _STATE_OPEN, _STATE_CLOSE = "<browser_state>", "</browser_state>"
 _CURRENT_TAB = re.compile(r"^Current tab: (\S+)$", re.MULTILINE)
@@ -68,7 +70,8 @@ def _current_address(state: str) -> str:
 
 
 class ReaderWalk:
-    """The reader slot's first rule: open each approved page once, wait on it, and finish.
+    """The reader slot's first rule: open each approved page once, wait on it, read it
+    when it is an order page, and finish.
 
     It reads the current address and the href values from <browser_state>, and nothing
     else. It never reads the task or the history, and it keeps no page text.
@@ -83,7 +86,7 @@ class ReaderWalk:
         self._seen = set(exact)
         self._pattern_pages = 0
         self._opened: set[str] = set()
-        self._after_wait = False
+        self._turn = _AFTER_OPEN
 
     def _reply(self, action: dict) -> str:
         return json.dumps(
@@ -112,13 +115,17 @@ class ReaderWalk:
             self._pattern_pages += 1
 
     def __call__(self, messages: list) -> str:
-        if not self._after_wait:
+        if self._turn == _AFTER_OPEN:
             # The turn after a page was opened: let the page load its data.
-            self._after_wait = True
+            self._turn = _AFTER_WAIT
             return self._reply({"wait": {"seconds": WAIT_SECONDS}})
-        self._after_wait = False
         state = _browser_state(_last_user_text(messages))
         current = _current_address(state)
+        if self._turn == _AFTER_WAIT and order_page(current, self._addresses):
+            # An order page is read before the next page is opened.
+            self._turn = _AFTER_EXTRACT
+            return self._reply({"extract": {"query": EXTRACT_QUERY}})
+        self._turn = _AFTER_OPEN
         if approved_address(current, self._addresses):
             self._opened.add(current)
             self._queue_links(state, current)
