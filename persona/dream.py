@@ -3,6 +3,9 @@ runs, and its results and end state are stored and read back.
 
 The main slot is whatever fills the main role in models.toml: a model, or a rule. It is
 sent site keys, counts, states and codes only.
+
+A site that is approved for a signed-in read gets an account_reader job, any other site a
+site_mapper job.
 """
 
 from __future__ import annotations
@@ -14,10 +17,13 @@ from persona.dream_store import DreamStore, DreamStoreError
 from persona.gateway import ModelCaller
 from persona.mapping import MappingResult
 from persona.models import Model
+from persona.reading import ReadingResult, failed_reading
 from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
-JOB_ROLE = "site_mapper"  # the only role in this step
+MAPPER_ROLE = "site_mapper"
+READER_ROLE = "account_reader"
 MAX_ATTEMPTS = 2
+MAX_READ_ADDRESSES = 20
 STOP = "stop"
 
 SLOT_SYSTEM_MESSAGE = """You plan a dreaming phase. You are given the jobs that can run next and the jobs that have run. Pick one job to run next, or stop.
@@ -47,9 +53,13 @@ def build_candidates(readback: dict) -> list[dict]:
         or len(jobs) >= readback.get("max_jobs", 0)
     ):
         return []
+    reader_sites = readback.get("reader_sites")  # a missing key is an empty list
+    if not isinstance(reader_sites, list):
+        reader_sites = []
     candidates: list[dict] = []
     for site in readback.get("sites") or []:
-        earlier = [job for job in jobs if job.get("site") == site and job.get("role") == JOB_ROLE]
+        role = READER_ROLE if site in reader_sites else MAPPER_ROLE
+        earlier = [job for job in jobs if job.get("site") == site and job.get("role") == role]
         if any(job.get("state") in ("done", "blocked") for job in earlier):
             continue
         if len(earlier) >= MAX_ATTEMPTS:
@@ -57,7 +67,7 @@ def build_candidates(readback: dict) -> list[dict]:
         candidates.append(
             {
                 "id": f"c{len(candidates) + 1}",
-                "role": JOB_ROLE,
+                "role": role,
                 "site": site,
                 "attempt": len(earlier) + 1,
             }
@@ -118,6 +128,34 @@ def ask_main_slot(
         return candidates[0], True
 
 
+JobResult = MappingResult | ReadingResult
+
+
+def job_runner(
+    map_site: Callable[[str], MappingResult],
+    read_site: Callable[[str, list[str]], ReadingResult],
+) -> Callable[[dict, dict], JobResult]:
+    """The job runner the loop calls with the candidate and the reply to start_job.
+
+    A reader job takes its addresses from that reply. If they are not a list of 1 to 20
+    texts, the job ends failed with address_not_approved and nothing is opened.
+    """
+
+    def run_job(candidate: dict, started: dict) -> JobResult:
+        if candidate["role"] != READER_ROLE:
+            return map_site(candidate["site"])
+        addresses = started.get("read_addresses")
+        if (
+            not isinstance(addresses, list)
+            or not 1 <= len(addresses) <= MAX_READ_ADDRESSES
+            or not all(isinstance(address, str) for address in addresses)
+        ):
+            return failed_reading("address_not_approved")
+        return read_site(candidate["site"], addresses)
+
+    return run_job
+
+
 def job_line(job: dict) -> str:
     """One line for a job from the read-back: no address, no record text."""
     state = str(job.get("state"))
@@ -148,7 +186,7 @@ def _abandoned(readback: dict) -> int:
 
 def run_dream(
     store: DreamStore,
-    run_job: Callable[[str], MappingResult],
+    run_job: Callable[[dict, dict], JobResult],
     guard: SpendGuard,
     main_model: Model,
     main_caller: ModelCaller,
@@ -205,7 +243,7 @@ def run_dream(
             job_id = started.get("job_id")
             if not isinstance(job_id, str) or not job_id:
                 raise DreamStoreError(200, "the reply to start_job holds no job_id")
-            result = run_job(candidate["site"])
+            result = run_job(candidate, started)
             readback = store.finish_job(
                 job_id,
                 result.state,

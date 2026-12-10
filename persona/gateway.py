@@ -62,17 +62,30 @@ def tinfoil_caller(api_key: str) -> ModelCaller:
     return call
 
 
+def _rule_completion(text: str) -> Any:
+    """A rule's text shaped like a chat completion, with no tokens used."""
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+        usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
+    )
+
+
 def rule_caller(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
     """Run the rule named after "rule:" and return its text shaped like a chat completion.
 
     No tokens are used, so a rule goes through the spend guard and the gateway as a model
     does and costs nothing.
     """
-    text = RULES[model_id.removeprefix(RULE_PREFIX)](messages)
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
-        usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
-    )
+    return _rule_completion(RULES[model_id.removeprefix(RULE_PREFIX)](messages))
+
+
+def job_rule_caller(rule: Callable[[list], str]) -> ModelCaller:
+    """A caller for one job, backed by a rule object made for that job."""
+
+    def call(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
+        return _rule_completion(rule(messages))
+
+    return call
 
 
 # One caller function per provider: provider name -> (api key or None -> ModelCaller).

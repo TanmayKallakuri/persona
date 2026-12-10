@@ -1,0 +1,373 @@
+"""Step F1: the worker's reader mode. Runs in the worker environment (.venv-bu):
+python -m unittest discover -s tests_bu
+
+The guard is driven with the fake browser session from test_guarded_tools. No browser, no
+model and no network.
+"""
+
+import os
+
+os.environ["ANONYMIZED_TELEMETRY"] = "false"
+os.environ["BROWSER_USE_CLOUD_SYNC"] = "false"
+os.environ["BROWSER_USE_VERSION_CHECK"] = "false"
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["PERSONA_LLM_TIMEOUT_SECONDS"] = "90"
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+import unittest  # noqa: E402
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from unittest import mock  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from browser_use import Tools  # noqa: E402
+from browser_use.agent.views import ActionResult  # noqa: E402
+from browser_use.dom.views import DEFAULT_INCLUDE_ATTRIBUTES  # noqa: E402
+from test_guarded_tools import (  # noqa: E402
+    HOST,
+    FakeAction,
+    FakeNode,
+    FakeSession,
+    assert_rows_coded,
+    button,
+    link,
+)
+
+from persona.rules import ReaderWalk  # noqa: E402
+from worker import run as worker_run  # noqa: E402
+from worker import tools as worker_tools  # noqa: E402
+from worker.chat_model import GatewayChat  # noqa: E402
+from worker.run import (  # noqa: E402
+    SYSTEM_PROMPT,
+    PagesOpened,
+    build_agent,
+    read_addresses_from,
+    reader_task_text,
+)
+from worker.tools import KEEP_ACTIONS, GuardedTools, RunState  # noqa: E402
+
+INVOICES = f"https://{HOST}/account/invoices"
+READ = [INVOICES, f"{INVOICES}/*", f"https://{HOST}/account/profile"]
+INVOICE = f"{INVOICES}/01JINV0001"
+CDP_URL = "ws://127.0.0.1:9/devtools/browser/made-up"
+
+
+class ReaderGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.executed = []
+        self.executed_params = []
+
+        async def fake_act(tools, action, browser_session, **kwargs):
+            (name, params), = action.model_dump().items()
+            self.executed.append(name)
+            self.executed_params.append(params)
+            if name == "navigate":
+                browser_session.load(params["url"])
+            return ActionResult(extracted_content="done")
+
+        for patch in (
+            mock.patch.object(Tools, "act", fake_act),
+            mock.patch.object(worker_tools, "MIN_SECONDS_BETWEEN_LOADS", 0),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.state = RunState(site_host=HOST, read_addresses=list(READ))
+        self.tools = GuardedTools(self.state, SimpleNamespace(tokens_in=0, tokens_out=0))
+        self.addCleanup(lambda: assert_rows_coded(self, self.state.trace))
+
+    def act(self, session, name, /, **params):
+        return asyncio.run(self.tools.act(FakeAction(name, **params), session))
+
+    def refused(self, session, code, name, /, **params):
+        """The step was refused with this code: nothing was executed, and the row says so."""
+        executed, url = len(self.executed), session.url
+        self.state.refused_in_a_row = 0  # each one is tried on its own
+        result = self.act(session, name, **params)
+        self.assertEqual(len(self.executed), executed, (name, params))
+        self.assertEqual(session.url, url)
+        self.assertIn("REFUSED, not executed", result.extracted_content)
+        row = self.state.trace[-1]
+        self.assertEqual((row["allowed"], row["reason_code"], row["tool"]), (False, code, name))
+        return row
+
+    def test_an_approved_navigate_is_allowed_and_counted(self):
+        session = FakeSession(url="about:blank")
+        for number, address in enumerate((INVOICES, INVOICE, READ[2]), start=1):
+            result = self.act(session, "navigate", url=address)
+            self.assertNotIn("REFUSED", result.extracted_content)
+            self.assertEqual(session.url, address)
+            row = self.state.trace[-1]
+            self.assertEqual((row["allowed"], row["reason_code"]), (True, None))
+            self.assertEqual(row["args_redacted"], {"url": address})
+            self.assertEqual((self.state.pages_opened, self.state.page_loads), (number, number))
+        self.assertEqual(self.executed, ["navigate"] * 3)
+
+    def test_a_navigate_off_the_list_is_refused(self):
+        session = FakeSession(url=INVOICES)
+        for address in (
+            f"https://{HOST}/account",
+            f"https://{HOST}/",
+            f"{INVOICES}/",
+            f"{INVOICES}?page=2",
+            f"{INVOICES}#top",
+            f"{INVOICE}/print",
+            f"{INVOICES}/..",
+            f"{INVOICES}/a%2Fb",
+            f"https://{HOST}/account/profile/edit",
+        ):
+            row = self.refused(session, "address_not_approved", "navigate", url=address)
+            self.assertEqual(row["args_redacted"], {"url": address})
+        # Today's checks come first and keep their codes.
+        self.refused(session, "url_off_site", "navigate", url="https://other.example.net/account/invoices")
+        self.refused(session, "url_not_https", "navigate", url=f"http://{HOST}/account/invoices")
+        self.refused(session, "new_tab", "navigate", url=INVOICES, new_tab=True)
+        self.assertEqual((self.state.pages_opened, self.state.page_loads), (0, 0))
+
+    def test_a_click_on_a_link_on_the_list_opens_its_address_as_a_navigation(self):
+        session = FakeSession(url=INVOICES, elements={7: link("/account/invoices/01JINV0001", name="Details")})
+        result = self.act(session, "click", index=7)
+        self.assertEqual(self.executed, ["navigate"])  # one navigation, and no click
+        self.assertEqual(self.executed_params, [{"url": INVOICE, "new_tab": False}])
+        self.assertEqual(session.url, INVOICE)
+        self.assertNotIn("REFUSED", result.extracted_content)
+        row = self.state.trace[-1]
+        self.assertEqual((row["tool"], row["allowed"]), ("click", True))
+        self.assertEqual(row["args_redacted"]["url"], INVOICE)
+        self.assertEqual((self.state.pages_opened, self.state.clicks_allowed), (1, 1))
+
+    def test_a_click_on_a_link_off_the_list_is_refused(self):
+        for href in ("/account", "/", "/account/invoices/01JINV0001/print", "/account/invoices?page=2"):
+            session = FakeSession(url=INVOICES, elements={7: link(href)})
+            row = self.refused(session, "address_not_approved", "click", index=7)
+            self.assertNotIn("url", row["args_redacted"])
+        # Today's checks come first and keep their codes.
+        for code, node in (
+            ("url_off_site", link("https://other.example.net/account/invoices")),
+            ("link_new_tab", link("/account/profile", target="_blank")),
+            ("url_forbidden_pattern", link("/auth/logout")),
+            ("link_same_page", link("#top")),
+        ):
+            self.refused(FakeSession(url=INVOICES, elements={7: node}), code, "click", index=7)
+        self.assertEqual((self.state.pages_opened, self.state.clicks_allowed), (0, 0))
+        self.assertEqual(self.state.clicks_refused, 8)
+
+    def test_a_click_on_a_button_is_refused_whatever_its_name(self):
+        from persona.guards import NAVIGATION_BUTTON_NAMES
+
+        for name in (*NAVIGATION_BUTTON_NAMES, "Download PDF"):
+            session = FakeSession(url=INVOICES, elements={7: button(name)})
+            self.refused(session, "button_not_listed", "click", index=7)
+        form = FakeNode("form", parent=FakeNode("body"))
+        session = FakeSession(url=INVOICES, elements={7: button("Next", parent=form)})
+        self.refused(session, "button_in_form", "click", index=7)
+        session = FakeSession(url=INVOICES, elements={7: FakeNode("div", name="Next", role="button")})
+        self.refused(session, "button_not_listed", "click", index=7)
+        self.assertEqual(self.executed, [])
+
+    def test_extract_is_refused_as_not_available(self):
+        session = FakeSession(url=INVOICES)
+        row = self.refused(session, "action_not_available", "extract", query="the invoices", extract_links=True)
+        self.assertEqual(row["args_redacted"], {})  # not even the query is recorded
+        self.assertEqual(self.executed, [])
+
+    def test_a_landing_off_the_list_is_refused_and_the_browser_is_sent_back(self):
+        for landing in (f"https://{HOST}/auth/login", f"{INVOICES}?expired=1", "https://elsewhere.example.net/", "about:blank"):
+            self.state.refused_in_a_row = 0
+            session = FakeSession(url=INVOICES, redirect_to=landing)
+            result = self.act(session, "navigate", url=INVOICE)
+            self.assertEqual((session.went_back, session.url), (1, INVOICES), landing)
+            self.assertIn("REFUSED", result.extracted_content)
+            self.assertIn("not on the approved list", result.extracted_content)
+            row = self.state.trace[-1]
+            self.assertEqual((row["allowed"], row["reason_code"]), (False, "address_not_approved"))
+            self.assertEqual(self.state.last_url, INVOICES)
+        self.assertEqual(self.state.pages_opened, 0)
+        self.assertEqual(self.state.page_loads, 4)  # the loads happened, and none is counted as opened
+        # A link that lands off the list goes back too.
+        self.state.refused_in_a_row = 0
+        session = FakeSession(
+            url=INVOICES, redirect_to=f"https://{HOST}/auth/login",
+            elements={7: link("/account/invoices/01JINV0001")},
+        )  # fmt: skip
+        self.act(session, "click", index=7)
+        self.assertEqual((session.went_back, session.url), (1, INVOICES))
+        self.assertEqual(self.state.trace[-1]["reason_code"], "address_not_approved")
+        self.assertEqual((self.state.pages_opened, self.state.clicks_refused), (0, 1))
+
+    def test_scroll_wait_and_done_are_as_today(self):
+        session = FakeSession(url=INVOICES)
+        for name, params, recorded in (
+            ("scroll", {"down": True, "pages": 1}, {"down": True, "pages": 1}),
+            ("wait", {"seconds": 3}, {"seconds": 3}),
+            ("done", {"data": {"pages_opened": 4}, "success": True}, {"success": True}),
+        ):
+            self.act(session, name, **params)
+            row = self.state.trace[-1]
+            self.assertEqual((row["tool"], row["allowed"], row["reason_code"]), (name, True, None))
+            self.assertEqual(row["args_redacted"], recorded)
+        self.assertEqual(self.executed, ["scroll", "wait", "done"])
+        self.assertEqual((self.state.pages_opened, self.state.page_loads), (0, 0))
+
+    def test_the_mapper_mode_counts_no_opened_page_and_refuses_nothing_new(self):
+        state = RunState(site_host=HOST)
+        tools = GuardedTools(state, SimpleNamespace(tokens_in=0, tokens_out=0))
+        session = FakeSession(elements={7: button("Next")})
+        for action in (
+            FakeAction("navigate", url=f"https://{HOST}/anything?at=all"),
+            FakeAction("extract", query="the links"),
+            FakeAction("click", index=7),
+        ):
+            asyncio.run(tools.act(action, session))
+        self.assertTrue(all(row["allowed"] for row in state.trace))
+        self.assertEqual(state.pages_opened, 0)
+        self.assertIsNone(state.read_addresses)
+
+
+class ReaderAgentTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for patch in (
+            mock.patch.object(tempfile, "tempdir", str(self.folder)),
+            mock.patch.dict(os.environ, {"BROWSER_USE_CONFIG_DIR": str(self.folder / "config")}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.llm = GatewayChat("http://127.0.0.1:9", "made-up-token")
+
+    def agent(self, read_addresses=None):
+        state = RunState(site_host=HOST, read_addresses=read_addresses)
+        start = read_addresses[0] if read_addresses else f"https://{HOST}/"
+        return build_agent(self.llm, state, CDP_URL, "made-up-shop", start, read_addresses)
+
+    def test_href_is_in_the_include_attributes_in_reader_mode_only(self):
+        self.assertNotIn("href", DEFAULT_INCLUDE_ATTRIBUTES)
+        mapper, reader = self.agent(), self.agent(list(READ))
+        # The mapper passes no list, so Browser Use falls back to its defaults: no href.
+        self.assertIsNone(mapper.settings.include_attributes)
+        self.assertEqual(reader.settings.include_attributes, [*DEFAULT_INCLUDE_ATTRIBUTES, "href"])
+        self.assertNotIn("href", DEFAULT_INCLUDE_ATTRIBUTES)  # the shared default was not changed
+
+    def test_the_action_set_is_the_keep_list_in_both_modes(self):
+        for agent in (self.agent(), self.agent(list(READ))):
+            self.assertEqual(sorted(agent.tools.registry.registry.actions), sorted(KEEP_ACTIONS))
+            self.assertEqual(agent._message_manager.system_prompt.content, SYSTEM_PROMPT)
+
+    def test_the_reader_has_its_own_task_text_and_output_model(self):
+        mapper, reader = self.agent(), self.agent(list(READ))
+        self.assertIs(reader.output_model_schema, PagesOpened)
+        self.assertEqual(list(PagesOpened.model_fields), ["pages_opened"])
+        self.assertIsNot(mapper.output_model_schema, PagesOpened)
+        text = reader_task_text("made-up-shop", list(READ))
+        self.assertTrue(reader.task.startswith(text))
+        for address in READ:
+            self.assertIn(f"- {address}\n", text)
+        self.assertLess(len(text), 800)
+        self.assertNotIn("Approved addresses", mapper.task)
+        self.assertIn("Map the shopping site", mapper.task)
+
+    def test_the_rules_replies_fit_the_readers_reply_schema(self):
+        reader = self.agent(list(READ))
+        rule = ReaderWalk(list(READ))
+        state = (
+            "<browser_state>\nCurrent tab: AB12\nAvailable tabs:\n"
+            f"Tab AB12: {INVOICES} - a title\n[10]<a href=/account/invoices/01JINV0001 />\n</browser_state>"
+        )
+        messages = [{"role": "user", "content": state}]
+        actions = []
+        for _ in range(8):
+            reply = rule(messages)
+            parsed = reader.AgentOutput.model_validate_json(reply)
+            actions.append(parsed.action[0].model_dump(exclude_unset=True))
+            if "done" in actions[-1]:
+                break
+        self.assertEqual(actions[0], {"wait": {"seconds": 3}})
+        self.assertEqual(actions[1], {"navigate": {"url": READ[2]}})
+        self.assertEqual(actions[3], {"navigate": {"url": INVOICE}})
+        self.assertEqual(actions[-1], {"done": {"data": {"pages_opened": 1}, "success": True}})
+
+    def test_reader_mode_is_on_when_the_addresses_are_set(self):
+        self.assertIsNone(read_addresses_from({}))
+        self.assertEqual(read_addresses_from({"PERSONA_READ_ADDRESSES": json.dumps(READ)}), READ)
+        for value in ("", "not json", "[]", "{}", '"https://x"', "[1]", '["https://x", null]'):
+            with self.assertRaises(ValueError, msg=value):
+                read_addresses_from({"PERSONA_READ_ADDRESSES": value})
+
+    def test_a_list_that_cannot_be_used_opens_nothing_and_gives_the_five_parts(self):
+        environ = {
+            "PERSONA_CDP_URL": CDP_URL, "PERSONA_SITE": "made-up-shop",
+            "PERSONA_START_URL": f"https://{HOST}/", "PERSONA_READ_ADDRESSES": "[]",
+            "PERSONA_GATEWAY_URL": "http://127.0.0.1:9", "PERSONA_GATEWAY_TOKEN": "made-up-token",
+        }  # fmt: skip
+
+        def no_agent(*arguments, **keywords):
+            raise AssertionError("an agent was built")
+
+        with mock.patch.dict(os.environ, environ), mock.patch.object(worker_run, "build_agent", no_agent):
+            result = asyncio.run(worker_run.run(5))
+        self.assertEqual(set(result), {"status", "trace_steps", "danger", "counts", "pages_opened"})
+        self.assertEqual((result["status"], result["pages_opened"], result["trace_steps"]), ("failed", 0, []))
+
+    def test_a_reader_run_writes_the_five_parts_and_the_guards_count(self):
+        environ = {
+            "PERSONA_CDP_URL": CDP_URL, "PERSONA_SITE": "made-up-shop",
+            "PERSONA_START_URL": "https://ignored.example/", "PERSONA_READ_ADDRESSES": json.dumps(READ),
+            "PERSONA_GATEWAY_URL": "http://127.0.0.1:9", "PERSONA_GATEWAY_TOKEN": "made-up-token",
+        }  # fmt: skip
+        built: dict = {}
+
+        class FakeHistory:
+            def __init__(self, done: bool):
+                self._done = done
+
+            def is_done(self):
+                return self._done
+
+            def is_successful(self):
+                return True if self._done else None
+
+            def final_result(self):
+                return '{"pages_opened": 99}'  # what done was given is not what is reported
+
+            def errors(self):
+                return ["an error text that stays in the worker"]
+
+            def model_actions(self):
+                return [{"navigate": {}}]
+
+        def fake_build(llm, state, cdp_url, site, start_url, read_addresses):
+            built.update(start_url=start_url, read_addresses=read_addresses, host=state.site_host)
+
+            async def stop():
+                pass
+
+            async def run(max_steps):
+                state.pages_opened = 2
+                state.page_loads = 3
+                if built["end"] == "blocked":
+                    state.blocked = "http_403"
+                    state.danger.append({"kind": "http_403", "detail": {"status": 403}})
+                return FakeHistory(done=built["end"] == "done")
+
+            return SimpleNamespace(run=run, browser_session=SimpleNamespace(stop=stop))
+
+        for end, status in (("done", "ok"), ("not done", "failed"), ("blocked", "blocked")):
+            built["end"] = end
+            with mock.patch.dict(os.environ, environ), mock.patch.object(worker_run, "build_agent", fake_build):
+                result = asyncio.run(worker_run.run(5))
+            self.assertEqual(set(result), {"status", "trace_steps", "danger", "counts", "pages_opened"}, end)
+            self.assertEqual((result["status"], result["pages_opened"]), (status, 2), end)
+            self.assertEqual(result["counts"]["page_loads"], 3)
+            # The start address is the first address in the list, and the host is its host.
+            self.assertEqual((built["start_url"], built["host"]), (READ[0], HOST))
+            self.assertEqual(built["read_addresses"], READ)
+            self.assertNotIn("an error text", json.dumps(result))
+
+
+if __name__ == "__main__":
+    unittest.main()

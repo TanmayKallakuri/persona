@@ -9,37 +9,16 @@ prints the outcome. It never prints the login. The browser is deleted whatever h
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import uuid
-from contextlib import contextmanager
-from typing import Iterator
-
-from playwright.sync_api import sync_playwright
 
 from persona import ingest
-from persona.browser import kernel_browser
+from persona.browser import kernel_browser, open_page
 from persona.config import ConfigError, load_config
 from persona.guards import host_of
 from persona.login_store import KeyringLoginStore, LoginStoreError
 from persona.mapping import SITES
 from persona.signin import SIGNED_IN, sign_in
-
-
-@contextmanager
-def open_page(cdp_url: str) -> Iterator:
-    """Connect Playwright to the Kernel browser the way scripts/hello.py does."""
-    with sync_playwright() as playwright:
-        try:
-            browser = playwright.chromium.connect_over_cdp(cdp_url)
-        except Exception:
-            # The connection URL carries a credential, so the original error is not shown.
-            raise RuntimeError("Could not connect to the Kernel browser.") from None
-        try:
-            context = browser.contexts[0] if browser.contexts else browser.new_context()
-            yield context.pages[0] if context.pages else context.new_page()
-        finally:
-            browser.close()
 
 
 def main(argv: list[str] | None = None, store=None) -> int:
@@ -68,9 +47,6 @@ def main(argv: list[str] | None = None, store=None) -> int:
     except ConfigError as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
-
-    # Playwright's driver logs each call, with what is typed, when DEBUG is set.
-    os.environ.pop("DEBUG", None)
 
     run_id = str(uuid.uuid4())
     print(f"Site: {site}")

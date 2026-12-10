@@ -1,7 +1,8 @@
 """The action guards and the block check. Pure functions: nothing here imports Browser Use,
 Kernel or Tinfoil.
 
-check_navigate decides whether a URL may be opened. check_click decides whether an
+check_navigate decides whether a URL may be opened. approved_address decides whether an
+address is on a signed-in job's list. check_click decides whether an
 element may be clicked. check_arguments decides whether an action's arguments may be used.
 The worker calls them before the action runs. check_landing decides whether the page that
 loaded is still on the site, and block_kind whether it is a block.
@@ -57,6 +58,9 @@ REASON_CODES = (
     "signin_not_confirmed",  # sign-in: the check address did not stay open
     "signin_error",  # sign-in: the page raised an error
     "no_login_stored",  # no login is saved for the site
+    "address_not_approved",  # signed in: the address is not on the approved list
+    "no_page_opened",  # the reader finished without opening an approved page
+    "reader_not_finished",  # the reader stopped before it finished
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.
@@ -116,6 +120,67 @@ def check_navigate(url: str, site_host: str) -> Decision:
                 False, f"the URL matches the forbidden pattern '{pattern}'", "url_forbidden_pattern"
             )
     return Decision(True)
+
+
+_APPROVED_SEGMENT = re.compile(r"[A-Za-z0-9._~-]{1,100}")
+_PATTERN_END = "/*"
+
+
+def _plain_https(url: object):
+    """The parts of an https address with no port other than 443, no login, no query and
+    no fragment. None for anything else, and for a value that is not text."""
+    if not isinstance(url, str) or _UNSAFE_URL_CHARACTERS.search(url) or "?" in url or "#" in url:
+        return None
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if not url.startswith("https://") or port not in (None, 443) or not parts.hostname:
+        return None
+    if parts.username is not None or parts.password is not None or parts.netloc.endswith(":"):
+        return None
+    return parts
+
+
+def _entry_parts(entry: object):
+    """(the parts of a list entry, whether it is a pattern), or (None, False)."""
+    if not isinstance(entry, str):
+        return None, False
+    is_pattern = entry.endswith(_PATTERN_END)
+    return _plain_https(entry.removesuffix(_PATTERN_END) if is_pattern else entry), is_pattern
+
+
+def approved_address(url: object, read_addresses: object) -> bool:
+    """Whether an address is on a job's list of approved addresses.
+
+    Each entry of the list is an exact https address, or ends in /* for exactly one more
+    path segment. The host is the host of the list's first entry. Nothing is trimmed: a
+    trailing slash is another address. A wrong type is False, never raised.
+    """
+    if not isinstance(read_addresses, (list, tuple)) or not read_addresses:
+        return False
+    parts = _plain_https(url)
+    first, _ = _entry_parts(read_addresses[0])
+    if parts is None or first is None or parts.hostname.lower() != first.hostname.lower():
+        return False
+    for entry in read_addresses:
+        entry_parts, is_pattern = _entry_parts(entry)
+        if entry_parts is None or entry_parts.hostname.lower() != first.hostname.lower():
+            continue
+        if not is_pattern:
+            if parts.path == entry_parts.path:
+                return True
+            continue
+        prefix = entry_parts.path + "/"
+        segment = parts.path[len(prefix):]
+        if (
+            parts.path.startswith(prefix)
+            and _APPROVED_SEGMENT.fullmatch(segment)
+            and segment not in (".", "..")
+        ):
+            return True
+    return False
 
 
 def is_link(element: dict) -> bool:

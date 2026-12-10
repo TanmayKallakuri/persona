@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Mapping
 
 from persona.config import REPO_ROOT
-from persona.rules import RULES
+from persona.rules import JOB_RULES, RULES
 
 MODELS_PATH = REPO_ROOT / "models.toml"
 ROLES = ("main", "site_mapper", "account_reader", "extractor")
@@ -137,10 +137,10 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
             raise ModelsError(f"models.toml names no model for the role {role!r}.")
         if isinstance(model_id, str) and model_id.startswith(RULE_PREFIX):
             # A rule needs no [models] entry: it is a model on the provider rule, at price 0.
-            if model_id.removeprefix(RULE_PREFIX) not in RULES:
+            if model_id.removeprefix(RULE_PREFIX) not in {*RULES, *JOB_RULES}:
                 raise ModelsError(
                     f"The role {role!r} names the rule {model_id!r} ({source}), "
-                    "which is not registered in RULES in persona/rules.py."
+                    "which is not registered in RULES or JOB_RULES in persona/rules.py."
                 )
             models[model_id] = Model(model_id, RULE_PROVIDER, 0.0, 0.0)
         if model_id not in models:
