@@ -14,7 +14,7 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 
 | Table | Holds | Who can read |
 | --- | --- | --- |
-| `site_registry` | One record per site: summary, sign-in URL, account map, terms on agents, approval | Any signed-in user |
+| `site_registry` | One record per site: summary, sign-in URL, account map, terms on agents, approval, and the addresses the signed-in reader may open | Any signed-in user |
 | `events` | What a user did on a site | That user only |
 | `traits` | Inferences about a user, with the events behind them | That user only |
 | `danger_ledger` | Blocks and challenges the agent hit | That user only |
@@ -121,12 +121,12 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `op` | Fields | What it does |
 | --- | --- | --- |
 | `open` | `dream_id`, `user_id`, and for a new dream `sites` and `max_jobs` | Creates the dream, or picks an existing one up again. On an existing dream a job left running is marked `abandoned` with the code `process_ended` |
-| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id` |
+| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id`. For an `account_reader` job it also returns that site's `read_addresses` |
 | `finish_job` | `job_id`, `state`, `reason_code`, `counts`, and optionally `trace_steps`, `danger`, `site_record`, `events` | Stores what the job produced and its end state, in one transaction |
 | `finish` | `dream_id`, `status` (`finished` or `stopped`) | Closes the dream |
 | `state` | `dream_id` | Returns the read-back and changes nothing |
 
-Every reply is the read-back: `{"dream_id", "status", "sites", "max_jobs", "jobs": [...]}`, where each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id`, and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
+Every reply is the read-back: `{"dream_id", "status", "sites", "reader_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that are approved for a signed-in read. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` for an `account_reader` job, which is the one place an address is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
 
 The rules are in the database, not in the caller:
 
@@ -139,8 +139,30 @@ The rules are in the database, not in the caller:
 - `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`.
 - A job never changes the record of an approved site. The proposal is left out, `stored` says `kept_approved`, and the trace is still stored.
 - `chosen_by` is a rule name such as `rule:first_job` or a model id: lower-case letters, digits and `_ . : -`, at most 80 characters.
+- An `account_reader` job starts only on a site that is approved for a signed-in read.
 
 A status other than 200 carries `{"error": "..."}`. 400 is a refused call, 404 an unknown dream.
+
+## Approving a site for a signed-in read
+
+The signed-in reader may open only the addresses in `site_registry.read_addresses`. A person sets that list. No endpoint and no job can write it.
+
+```sql
+select public.site_approve_read(
+  'practicesoftwaretesting',
+  'phoenix',
+  '["https://practicesoftwaretesting.com/account/invoices",
+    "https://practicesoftwaretesting.com/account/invoices/*"]'::jsonb
+);
+```
+
+It is run with the service role, from the SQL editor or by the planning chat on a founder's word. It stores the list, the approver and the time, and from then on a job cannot change the site's record.
+
+- Every address is https on the host of the site's sign-in address, a path only: no port, query, fragment, encoded character or dot segment.
+- An address is exact, or ends in `/*`, which stands for exactly one more path segment.
+- The list holds 1 to 20 addresses, each once. The first is exact: the reader starts there.
+
+To withdraw an approval, a person sets `read_addresses` back to `[]` in the SQL editor. The site then leaves `reader_sites`.
 
 ## What has been checked
 
@@ -211,6 +233,19 @@ For `dreams` and `jobs`, on 10 December 2026 (UTC), in a transaction that was ro
 - Nothing was left behind: no dream, no job, and the 167 events and 216 trace steps were unchanged.
 
 Not yet checked over HTTP: the `dream` function. The step D runs are the first to call it.
+
+For `read_addresses`, on 10 December 2026 (UTC), in a transaction that was rolled back:
+
+- Eighteen bad lists were refused and changed nothing: plain http, another host, a host that only starts with the site's, the site's name placed before an `@`, a port, a query, a fragment, an encoded character, a dot segment, a trailing slash, a host with no path, a `*` in the middle, a pattern in first place, a repeat, an empty list, 21 addresses, and values that are not a list of text.
+- An unknown site, a site with no sign-in address and a blank approver were refused.
+- A good list was stored with its approver and time, and the site then appeared in the dream's `reader_sites`.
+- An `account_reader` job was refused on a site that is not approved. On the approved site it started, and its reply carried the list.
+- The read-back, the jobs in it, a mapper job's start reply and the finish reply held no address.
+- A second read of the site in the same dream was refused, because the site was already done for that role.
+
+After the migration was applied: no site is approved, the step D dream's `reader_sites` is empty, and only the service role can run `site_approve_read`, `dream_state` and `job_start`.
+
+Not yet checked over HTTP: `reader_sites`, and `read_addresses` in a start reply. The step F1 run is the first to use them.
 
 ## Deployment notes
 
