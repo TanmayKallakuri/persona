@@ -68,6 +68,7 @@ REASON_CODES = (
     "extract_reply_not_valid",  # the extractor's reply could not be used
     "extract_call_failed",  # the extractor call failed, or the spend cap refused it
     "extract_failed",  # the walk finished, and an extractor call did not
+    "order_page_not_read",  # the walk finished, and an order page it opened was not read
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.

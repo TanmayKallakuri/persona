@@ -1,3 +1,5 @@
 tests/fixtures/reader_state_invoices.txt -text
 tests/fixtures/invoice_page.txt -text
 tests/fixtures/invoice_page_hostile.txt -text
+tests/fixtures/invoice_page.html -text
+tests/fixtures/invoice_page_hostile.html -text

@@ -10,7 +10,7 @@ opened when it is confirmed: the next navigate, click, extract or done begins wi
 browser still on it, and the block check ran and found no block.
 
 In reader mode extract does not run Browser Use's own extract. On a confirmed order page
-the guard reads the page's text and posts it to the main process. The text is written
+the guard reads the page's text with READ_PAGE_JS and posts it to the main process. The text is written
 nowhere in the worker, and the agent is told "Page read." and nothing from the page.
 """
 
@@ -44,6 +44,7 @@ from persona.guards import (
     link_address,
     text_for_trace,
 )
+from persona.page_read import MAX_FIELDS, MAX_PAGE_CHARS, MAX_ROWS, READ_PAGE_JS
 from worker.chat_model import strip_code_fence
 
 KEEP_ACTIONS = ("navigate", "scroll", "click", "extract", "wait", "done")
@@ -60,12 +61,6 @@ MAX_STEPS = 25
 MAX_PAGE_LOADS = 15
 MIN_SECONDS_BETWEEN_LOADS = 2.0
 MAX_REFUSED_IN_A_ROW = 3
-MAX_PAGE_CHARS = 30_000  # reader mode: how much of a page's text is given to the main process
-
-# Read-only: the visible text of the page, as a person would copy it.
-_TEXT_JS = (
-    "((document.body && document.body.innerText) || '').slice(0, " + str(MAX_PAGE_CHARS) + ")"
-)
 
 # Read-only look at the page that just loaded: its HTTP status and block markers.
 _PROBE_JS = r"""(() => {
@@ -115,6 +110,7 @@ class RunState:
     pages_opened: int = 0  # reader mode: approved pages that were confirmed
     landed_on: str = ""  # reader mode: the approved address that loaded and is not yet confirmed
     confirmed_page: str = ""  # reader mode: the confirmed address the browser has not left since
+    order_pages: set = field(default_factory=set)  # reader mode: the order pages confirmed
 
 
 def write_trace_row(
@@ -230,29 +226,41 @@ class GuardedTools(Tools):
             del detail["title"]  # signed in, a page's title is page text
         self._state.danger.append({"kind": kind, "detail": detail})
 
-    async def _page_text(self, browser_session: Any) -> str:
-        """The page's visible text, cut to MAX_PAGE_CHARS. "" when it cannot be read."""
+    async def _read_page(self, browser_session: Any) -> object:
+        """What READ_PAGE_JS returned for the page, or None when it could not run."""
         try:
             cdp_session = await browser_session.get_or_create_cdp_session()
             result = await cdp_session.cdp_client.send.Runtime.evaluate(
-                params={"expression": _TEXT_JS, "returnByValue": True},
+                params={"expression": READ_PAGE_JS, "returnByValue": True},
                 session_id=cdp_session.session_id,
             )
-            value = result.get("result", {}).get("value")
-            return value[:MAX_PAGE_CHARS] if isinstance(value, str) else ""
+            return result.get("result", {}).get("value")
         except Exception:
-            return ""
+            return None
 
-    async def _give_page(self, browser_session: Any, page_url: str) -> bool:
+    async def _give_page(self, browser_session: Any, page_url: str) -> dict | None:
         """Read the page's text and post it to the main process. The text is kept nowhere
-        here. False when the text is empty or the main process did not take it."""
-        text = await self._page_text(browser_session)
+        here. Returns three numbers for the trace row, or None when the text is empty or
+        the main process did not take it."""
+        value = await self._read_page(browser_session)
+        # The value must be an object whose text is a string. Anything else is an empty text.
+        text = value.get("text") if isinstance(value, dict) else None
+        text = text[:MAX_PAGE_CHARS] if isinstance(text, str) else ""
         if not text:
-            return False
+            return None
+
+        def whole(name: str, most: int) -> int:
+            number = value.get(name)
+            if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number <= most:
+                return 0
+            return number
+
         try:
-            return await self._llm.post_page(page_url, text) == 200
+            if await self._llm.post_page(page_url, text) != 200:
+                return None
         except Exception:
-            return False
+            return None
+        return {"chars": len(text), "fields": whole("fields", MAX_FIELDS), "rows": whole("rows", MAX_ROWS)}
 
     async def _settle(self, browser_session: Any) -> None:
         """Wait for the page to be ready after a button click."""
@@ -360,6 +368,8 @@ class GuardedTools(Tools):
                 elif probe:
                     state.pages_opened += 1
                     state.confirmed_page = page_url
+                    if order_page(page_url, state.read_addresses):
+                        state.order_pages.add(page_url)
                 # A block check that could not run confirms nothing: the page is not
                 # counted and cannot be read.
         try:
@@ -402,7 +412,10 @@ class GuardedTools(Tools):
                     await asyncio.sleep(wait)
             if state.read_addresses is not None and name == "extract":
                 # Browser Use's own extract is not run.
-                if await self._give_page(browser_session, page_url):
+                given = await self._give_page(browser_session, page_url)
+                if given is not None:
+                    # Three numbers and nothing from the page.
+                    args = {**args, **given}
                     result = ActionResult(extracted_content="Page read.", long_term_memory="Page read.")
                 else:
                     allowed, code = False, "page_not_taken"

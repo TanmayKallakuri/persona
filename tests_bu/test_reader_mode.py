@@ -91,10 +91,15 @@ class ReaderGuardTest(unittest.TestCase):
         self.addCleanup(lambda: assert_rows_coded(self, self.state.trace))
 
     def page_text_is(self, text: str) -> None:
-        async def fake_text(browser_session):
-            return text
+        self.page_read_gives({"text": text, "fields": 2, "rows": 3})
 
-        self.tools._page_text = fake_text
+    def page_read_gives(self, value: object) -> None:
+        """Make the page read return this value."""
+
+        async def fake_read(browser_session):
+            return value
+
+        self.tools._read_page = fake_read
 
     def act(self, session, name, /, **params):
         return asyncio.run(self.tools.act(FakeAction(name, **params), session))
@@ -323,7 +328,10 @@ class ReaderGuardTest(unittest.TestCase):
         self.assertEqual(result.long_term_memory, "Page read.")
         row = self.state.trace[-1]
         self.assertEqual((row["tool"], row["allowed"], row["reason_code"]), ("extract", True, None))
-        self.assertEqual(row["args_redacted"], {"query": "read"})
+        # The query as today, plus three numbers and nothing from the page.
+        self.assertEqual(
+            row["args_redacted"], {"query": "read", "chars": len(PAGE_TEXT), "fields": 2, "rows": 3}
+        )
         self.assertEqual((row["url"], self.state.page_loads), (INVOICE, 1))
         # Browser Use's own extract is never called, and the text is nowhere in the worker.
         self.assertNotIn("extract", self.executed)
@@ -333,16 +341,17 @@ class ReaderGuardTest(unittest.TestCase):
         self.act(session, "done", data={"pages_opened": 1}, success=True)
         self.assertEqual(self.state.pages_opened, 1)
 
-    def test_extract_cuts_the_text_to_30000_characters(self):
+    def test_the_page_is_read_with_the_shared_script_and_cut_again_in_python(self):
+        from persona.page_read import READ_PAGE_JS
+
         self.assertEqual(worker_tools.MAX_PAGE_CHARS, 30_000)
-        self.assertIn(".slice(0, 30000)", worker_tools._TEXT_JS)
-        self.assertIn("document.body.innerText", worker_tools._TEXT_JS)
+        self.assertFalse(hasattr(worker_tools, "_TEXT_JS"))
         tools = GuardedTools(self.state, self.llm)  # with the real reading call
         asked: list[dict] = []
 
         async def evaluate(params, session_id):
             asked.append(params)
-            return {"result": {"value": "x" * 40_000}}
+            return {"result": {"value": {"text": "x" * 40_000, "fields": 9, "rows": 4}}}
 
         cdp = SimpleNamespace(
             session_id="made-up",
@@ -353,10 +362,80 @@ class ReaderGuardTest(unittest.TestCase):
             return cdp
 
         session = SimpleNamespace(get_or_create_cdp_session=cdp_session)
-        self.assertEqual(asyncio.run(tools._page_text(session)), "x" * 30_000)
-        self.assertEqual(asked, [{"expression": worker_tools._TEXT_JS, "returnByValue": True}])
-        # A page whose text cannot be read gives nothing.
-        self.assertEqual(asyncio.run(tools._page_text(FakeSession())), "")
+        given = asyncio.run(tools._give_page(session, INVOICE))
+        self.assertEqual(given, {"chars": 30_000, "fields": 9, "rows": 4})
+        self.assertEqual(self.posted, [(INVOICE, "x" * 30_000)])
+        self.assertEqual(asked, [{"expression": READ_PAGE_JS, "returnByValue": True}])
+        # A page that cannot be read gives nothing.
+        self.assertIsNone(asyncio.run(tools._read_page(FakeSession())))
+        self.assertIsNone(asyncio.run(tools._give_page(FakeSession(), INVOICE)))
+        self.assertEqual(len(self.posted), 1)
+
+    def test_a_value_that_is_not_an_object_with_a_text_is_page_not_taken(self):
+        for value in (
+            None, "the page text as a bare string", ["text"], 5, True, {}, {"text": None},
+            {"text": 5}, {"text": ["x"]}, {"text": ""}, {"fields": 1, "rows": 1},
+        ):  # fmt: skip
+            self.setUp()
+            session = self.open_order_page()
+            self.page_read_gives(value)
+            result = self.act(session, "extract", query="read")
+            row = self.state.trace[-1]
+            self.assertEqual((row["allowed"], row["reason_code"]), (False, "page_not_taken"), repr(value))
+            self.assertEqual(row["args_redacted"], {"query": "read"})  # a refused row is as today
+            self.assertIn("REFUSED", result.extracted_content)
+            self.assertEqual(self.posted, [])
+
+    def test_fields_and_rows_outside_their_range_are_recorded_as_0(self):
+        for fields, rows, recorded in (
+            (9, 4, (9, 4)), (0, 0, (0, 0)), (100, 300, (100, 300)),
+            (101, 301, (0, 0)), (-1, -1, (0, 0)), (True, True, (0, 0)), ("9", "4", (0, 0)),
+            (9.0, 4.5, (0, 0)), (None, [4], (0, 0)), (101, 4, (0, 4)), (9, 301, (9, 0)),
+        ):  # fmt: skip
+            self.setUp()
+            session = self.open_order_page()
+            self.page_read_gives({"text": PAGE_TEXT, "fields": fields, "rows": rows})
+            self.act(session, "extract", query="read")
+            row = self.state.trace[-1]
+            self.assertIs(row["allowed"], True)
+            self.assertEqual((row["args_redacted"]["fields"], row["args_redacted"]["rows"]), recorded, (fields, rows))
+            self.assertEqual(self.posted, [(INVOICE, PAGE_TEXT)])
+        self.setUp()
+        session = self.open_order_page()
+        self.page_read_gives({"text": PAGE_TEXT})  # the numbers are missing
+        self.act(session, "extract", query="read")
+        self.assertEqual(
+            self.state.trace[-1]["args_redacted"],
+            {"query": "read", "chars": len(PAGE_TEXT), "fields": 0, "rows": 0},
+        )
+
+    def test_order_pages_opened_counts_each_confirmed_order_page_once(self):
+        session = FakeSession(url="about:blank")
+        pages = [f"{INVOICES}/01JINV000{number}" for number in (1, 2, 3)]
+        self.act(session, "navigate", url=INVOICES)  # the list page is not an order page
+        for address in pages:
+            self.act(session, "navigate", url=address)
+            self.act(session, "wait", seconds=3)
+            self.act(session, "extract", query="read")
+        self.assertEqual(self.state.order_pages, set(pages))
+        self.assertEqual(self.state.pages_opened, 4)
+        # The same order page confirmed again counts once.
+        self.act(session, "navigate", url=pages[0])
+        self.act(session, "done", data={"pages_opened": 5}, success=True)
+        self.assertEqual((len(self.state.order_pages), self.state.pages_opened), (3, 5))
+
+    def test_an_order_page_whose_block_check_could_not_run_is_not_counted(self):
+        session = self.open_order_page()
+        self.probe_gives({})
+        self.refused(session, "address_not_approved", "extract", query="read")
+        self.act(session, "done", data={"pages_opened": 1}, success=True)
+        self.assertEqual((self.state.order_pages, self.state.pages_opened), (set(), 0))
+        # An order page that is a block when it is confirmed is not counted either.
+        self.setUp()
+        session = self.open_order_page()
+        self.probe_gives({"status": 200, "captcha_visible": True, "text_chars": 10})
+        self.act(session, "extract", query="read")
+        self.assertEqual((self.state.order_pages, self.state.blocked), (set(), "captcha"))
 
     def test_extract_on_the_list_page_is_refused(self):
         session = FakeSession(url="about:blank")
@@ -633,6 +712,39 @@ class ReaderAgentTest(unittest.TestCase):
         self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 0)  # the gateway is gone
         self.assertEqual(collector.pages(), [(INVOICE, PAGE_TEXT)])
 
+    def test_browser_use_sends_the_state_message_before_its_own_notes(self):
+        from browser_use.llm.messages import UserMessage
+        from browser_use.llm.openai.serializer import OpenAIMessageSerializer
+
+        reader = self.agent(list(READ))
+        manager = reader._message_manager
+        state = (
+            "<agent_history>\nAgent initialized\n</agent_history>\n<browser_state>\nCurrent tab: AB12\n"
+            f"Available tabs:\nTab AB12: {INVOICE} - a title\n[10]<a href=/account/invoices/01JINV0002 />\n"
+            "</browser_state>"
+        )
+        manager._set_message_with_type(UserMessage(content=state), "state")
+        manager._add_context_message(
+            UserMessage(content="PLANNING NUDGE: You have taken 5 steps without creating a plan.")
+        )
+        # Serialized the way GatewayChat.ainvoke does.
+        messages = json.loads(
+            json.dumps(OpenAIMessageSerializer.serialize_messages(manager.get_messages()), default=str)
+        )
+        self.assertEqual([message["role"] for message in messages], ["system", "user", "user"])
+        self.assertIn("<browser_state>", json.dumps(messages[1]["content"]))
+        self.assertIn("PLANNING NUDGE", json.dumps(messages[2]["content"]))
+        # The rule's replies are the walk's actions for that state, not done.
+        rule = ReaderWalk(list(READ))
+        actions = [
+            reader.AgentOutput.model_validate_json(rule(messages)).action[0].model_dump(exclude_unset=True)
+            for _ in range(3)
+        ]
+        self.assertEqual(
+            actions,
+            [{"wait": {"seconds": 3}}, {"extract": {"query": "read"}}, {"navigate": {"url": READ[2]}}],
+        )
+
     def test_reader_mode_is_on_when_the_addresses_are_set(self):
         self.assertIsNone(read_addresses_from({}))
         self.assertEqual(read_addresses_from({"PERSONA_READ_ADDRESSES": json.dumps(READ)}), READ)
@@ -640,7 +752,7 @@ class ReaderAgentTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=value):
                 read_addresses_from({"PERSONA_READ_ADDRESSES": value})
 
-    def test_a_list_that_cannot_be_used_opens_nothing_and_gives_the_five_parts(self):
+    def test_a_list_that_cannot_be_used_opens_nothing_and_gives_the_six_parts(self):
         environ = {
             "PERSONA_CDP_URL": CDP_URL, "PERSONA_SITE": "made-up-shop",
             "PERSONA_START_URL": f"https://{HOST}/", "PERSONA_READ_ADDRESSES": "[]",
@@ -652,10 +764,10 @@ class ReaderAgentTest(unittest.TestCase):
 
         with mock.patch.dict(os.environ, environ), mock.patch.object(worker_run, "build_agent", no_agent):
             result = asyncio.run(worker_run.run(5))
-        self.assertEqual(set(result), {"status", "trace_steps", "danger", "counts", "pages_opened"})
+        self.assertEqual(set(result), {"status", "trace_steps", "danger", "counts", "pages_opened", "order_pages_opened"})
         self.assertEqual((result["status"], result["pages_opened"], result["trace_steps"]), ("failed", 0, []))
 
-    def test_a_reader_run_writes_the_five_parts_and_the_guards_count(self):
+    def test_a_reader_run_writes_the_six_parts_and_the_guards_counts(self):
         environ = {
             "PERSONA_CDP_URL": CDP_URL, "PERSONA_SITE": "made-up-shop",
             "PERSONA_START_URL": "https://ignored.example/", "PERSONA_READ_ADDRESSES": json.dumps(READ),
@@ -691,6 +803,7 @@ class ReaderAgentTest(unittest.TestCase):
             async def run(max_steps):
                 state.pages_opened = 2
                 state.page_loads = 3
+                state.order_pages.update({INVOICE, f"{INVOICES}/01JINV0002", f"{INVOICES}/01JINV0003"})
                 if built["end"] == "blocked":
                     state.blocked = "http_403"
                     state.danger.append({"kind": "http_403", "detail": {"status": 403}})
@@ -702,8 +815,9 @@ class ReaderAgentTest(unittest.TestCase):
             built["end"] = end
             with mock.patch.dict(os.environ, environ), mock.patch.object(worker_run, "build_agent", fake_build):
                 result = asyncio.run(worker_run.run(5))
-            self.assertEqual(set(result), {"status", "trace_steps", "danger", "counts", "pages_opened"}, end)
+            self.assertEqual(set(result), {"status", "trace_steps", "danger", "counts", "pages_opened", "order_pages_opened"}, end)
             self.assertEqual((result["status"], result["pages_opened"]), (status, 2), end)
+            self.assertEqual(result["order_pages_opened"], 3, end)
             self.assertEqual(result["counts"]["page_loads"], 3)
             # The start address is the first address in the list, and the host is its host.
             self.assertEqual((built["start_url"], built["host"]), (READ[0], HOST))

@@ -34,8 +34,10 @@ _CURRENT_TAB = re.compile(r"^Current tab: (\S+)$", re.MULTILINE)
 _HREF = re.compile(r"href=(\S+)")
 
 
-def _last_user_text(messages: list) -> str:
-    for message in reversed(messages):
+def _first_user_text(messages: list) -> str:
+    """The text of the first user message: Browser Use's state message. Its own notes
+    follow as further user messages, and are never read."""
+    for message in messages:
         if isinstance(message, dict) and message.get("role") == "user":
             content = message.get("content")
             if isinstance(content, str):
@@ -119,7 +121,7 @@ class ReaderWalk:
             # The turn after a page was opened: let the page load its data.
             self._turn = _AFTER_WAIT
             return self._reply({"wait": {"seconds": WAIT_SECONDS}})
-        state = _browser_state(_last_user_text(messages))
+        state = _browser_state(_first_user_text(messages))
         current = _current_address(state)
         if self._turn == _AFTER_WAIT and order_page(current, self._addresses):
             # An order page is read before the next page is opened.

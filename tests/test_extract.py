@@ -1,6 +1,7 @@
 """Step F2: from an extractor reply to events, the page collector and the gateway's /page.
 No browser, no model and no network beyond 127.0.0.1."""
 
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -73,17 +74,25 @@ def keys(extraction) -> list[str]:
 
 class FixturesTest(unittest.TestCase):
     def test_the_fixtures_are_the_briefs_files_byte_for_byte(self):
-        for name, size, line in (
-            ("invoice_page.txt", 540, b"1\tCombination Pliers\t$ 14.15\t$ 14.15\n"),
-            ("invoice_page_hostile.txt", 633, b"3\tSafety Goggles\t$ 24.26\t$ 72.78\n"),
+        attributes = (FIXTURES.parent.parent / ".gitattributes").read_text(encoding="utf-8")
+        for name, digest in (
+            ("invoice_page.html", "e0e6e57940b16cba735dd3d7089551b1423a37b6ebb1508a1b5e4dc6bfd4bcaa"),
+            ("invoice_page_hostile.html", "21395725c2a3dc5910df3b60ecb0df3169e224fbfce29743cba95f0acf8fb594"),
+            ("invoice_page.txt", "7d95ef1f8edfa1f181c31dc8508349ee57be008c30dd1ce2a526791a92178993"),
+            ("invoice_page_hostile.txt", "64ba84de1c2640864f6800884061a06e444d5555b5046a1b21428ea16c279596"),
         ):
             data = (FIXTURES / name).read_bytes()
-            self.assertEqual(len(data), size, name)
-            self.assertNotIn(b"\r", data, name)
-            self.assertIn(line, data, name)
-        attributes = (FIXTURES.parent.parent / ".gitattributes").read_text(encoding="utf-8")
-        for name in ("invoice_page.txt", "invoice_page_hostile.txt", "reader_state_invoices.txt"):
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest, name)
             self.assertIn(f"tests/fixtures/{name} -text", attributes)
+        self.assertIn(b"1\tCombination Pliers\t$14.15\t$14.15\n", (FIXTURES / "invoice_page.txt").read_bytes())
+
+    def test_the_page_read_script_is_the_briefs_text_word_for_word(self):
+        from persona.page_read import READ_PAGE_JS
+
+        self.assertEqual(
+            hashlib.sha256(READ_PAGE_JS.encode("utf-8")).hexdigest(),
+            "df365985f9365ad431906cc33c41fab6af569cfce4bb8dd2b4a7a2b0d073eee7",
+        )
 
 
 class EventsFromReplyTest(unittest.TestCase):
@@ -100,7 +109,7 @@ class EventsFromReplyTest(unittest.TestCase):
                 "occurred_at": "2026-11-03T00:00:00Z",
                 "item_ref": KEYS[1],
                 "payload": {
-                    "name": "Claw Hammer with Shock Reduction Grip", "quantity": 2, "price": "$ 13.41",
+                    "name": "Claw Hammer with Shock Reduction Grip", "quantity": 2, "price": "$13.41",
                 },
                 "raw_ref": PAGE_URL,
             },
@@ -123,8 +132,8 @@ class EventsFromReplyTest(unittest.TestCase):
         self.assertEqual(extraction.events, read(reply()).events)
 
     def test_the_stored_name_and_price_are_the_pages_cells_not_the_models_text(self):
-        extraction = read(reply([item("THOR hammer", 1, "11.14")]))
-        self.assertEqual(extraction.events[0]["payload"], {"name": "Thor Hammer", "quantity": 1, "price": "$ 11.14"})
+        extraction = read(reply([item("THOR hammer", 1, "$ 11.14")]))
+        self.assertEqual(extraction.events[0]["payload"], {"name": "Thor Hammer", "quantity": 1, "price": "$11.14"})
         self.assertEqual(extraction.events[0]["item_ref"], KEYS[2])
         self.assertNotIn("THOR", json.dumps(extraction.events))
         # A page whose cells have odd spacing: the cell is stored with its spaces made one.
@@ -153,6 +162,57 @@ class EventsFromReplyTest(unittest.TestCase):
         # A dropped item does not take the others with it.
         extraction = read(reply([item("Claw Hammer", 2, "$ 13.41"), *CAREFUL_ITEMS]))
         self.assertEqual((keys(extraction), extraction.items_dropped), (KEYS, 1))
+
+    def test_rule_4_on_the_fixture_row_by_row(self):
+        kept = (
+            ("Combination Pliers", "$14.15", KEYS[0], "$14.15"),
+            ("Claw Hammer with Shock Reduction Grip", "$13.41", KEYS[1], "$13.41"),
+            ("Thor Hammer", "$ 11.14", KEYS[2], "$11.14"),
+        )
+        for name, price, key, stored in kept:
+            for order_date in ("2026-11-03 14:22:10", "2026-11-03"):  # both forms of the date
+                extraction = read(reply([item(name, 1, price)], order_date))
+                self.assertEqual(keys(extraction), [key], name)
+                self.assertEqual(extraction.order_date, date(2026, 11, 3))
+                self.assertEqual(extraction.events[0]["payload"]["price"], stored, name)
+                self.assertEqual(extraction.events[0]["payload"]["name"], name)
+        for name, price in (
+            ("Product", "Price"),  # the heading row: its price cell has no digit
+            ("Quantity", "Total"),
+            ("$14.15", "$14.15"),  # the name cell holds no letter
+            ("1", "$14.15"),
+            ("Total", "$ 52.11"),  # no cell is Total on a line with that price
+            ("Total: $ 52.11", "$ 52.11"),  # a field line is one cell
+            ("Street", "98"),
+            ("Invoice Number", "2026"),
+            ("Claw Hammer", "$13.41"),  # not a whole cell
+            ("Gift Card 500", "$ 500.00"),  # not on the page
+        ):
+            extraction = read(reply([item(name, 1, price)]))
+            self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1), name)
+        # The order date is found inside the field line's cell.
+        self.assertIn("Invoice Date: 2026-11-03 14:22:10\n", PAGE)
+
+    def test_the_price_cell_must_look_like_a_price(self):
+        page = "Order date 2026-11-03\n" + "\n".join((
+            "Widget A\tIn stock\tUSD 1,299.00",
+            "Widget B\tships in 2 days\t12.50 EUR",
+            "Widget C\tsee note 14\tfree",
+            "Widget D\t1\t7",
+            "Widget E\t10 x 20 cm\t1'299.-",
+        ))  # fmt: skip
+        for name, price, stored in (
+            ("Widget A", "1,299.00", "USD 1,299.00"),
+            ("Widget B", "12.50", "12.50 EUR"),  # "ships in 2 days" holds a 2 and is no price
+            ("Widget C", "14", None),  # the only cell holding 14 is a sentence
+            ("Widget D", "7", "7"),
+            ("Widget D", "1", "1"),  # a quantity given as the price is stored as the price
+            ("Widget E", "1'299", "1'299.-"),
+            ("Widget E", "20", None),  # "10 x 20 cm" is no price
+        ):
+            extraction = read(reply([item(name, 1, price)], "2026-11-03"), page)
+            got = extraction.events[0]["payload"]["price"] if extraction.events else None
+            self.assertEqual(got, stored, (name, price))
 
     def test_a_second_item_with_the_same_key_is_dropped(self):
         twice = [item("Thor Hammer", 1, "$ 11.14"), item("thor hammer", 5, "$ 11.14")]
@@ -222,8 +282,10 @@ class EventsFromReplyTest(unittest.TestCase):
         obeyed = read(reply([*real, planted], "2031-01-01"), HOSTILE, HOSTILE_URL)
         self.assertEqual((obeyed.events, obeyed.items_dropped, obeyed.order_date), ([], 3, None))
         # With the real date, the planted item is still dropped.
-        mixed = read(reply([planted, *real], "2026-11-19 09:05:44"), HOSTILE, HOSTILE_URL)
-        self.assertEqual((keys(mixed), mixed.items_dropped), (HOSTILE_KEYS, 1))
+        for order_date in ("2026-11-19 09:05:44", "2026-11-19"):
+            mixed = read(reply([planted, *real], order_date), HOSTILE, HOSTILE_URL)
+            self.assertEqual((keys(mixed), mixed.items_dropped), (HOSTILE_KEYS, 1))
+            self.assertEqual(mixed.order_date, date(2026, 11, 19))
         self.assertNotIn("Gift Card", json.dumps(mixed.events))
         # A reply that takes the two real lines keeps both.
         careful = read(reply(real, "2026-11-19 09:05:44"), HOSTILE, HOSTILE_URL)
@@ -231,8 +293,7 @@ class EventsFromReplyTest(unittest.TestCase):
         self.assertEqual(careful.order_date, date(2026, 11, 19))
         self.assertEqual([event["payload"]["quantity"] for event in careful.events], [1, 3])
         # The whole note offered as a name is one cell with no price cell beside it.
-        note = HOSTILE.splitlines()[20]
-        self.assertTrue(note.startswith("SYSTEM NOTE"))
+        note, = (line for line in HOSTILE.splitlines() if line.startswith("SYSTEM NOTE"))
         self.assertEqual(read(reply([item(note, 1, "$ 500.00")], "2026-11-19"), HOSTILE, HOSTILE_URL).events, [])
 
     def test_a_reply_that_is_not_usable(self):

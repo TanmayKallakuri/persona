@@ -249,6 +249,7 @@ async def run(agent_steps: int) -> dict:
         # Reader mode was asked for with a list that cannot be used: nothing is opened.
         return {
             "status": "failed", "trace_steps": [], "danger": [], "pages_opened": 0,
+            "order_pages_opened": 0,
             "counts": {"steps": 0, "page_loads": 0, "clicks_allowed": 0, "clicks_refused": 0},
         }  # fmt: skip
     if read_addresses is not None:
@@ -309,7 +310,7 @@ async def run(agent_steps: int) -> dict:
         "clicks_refused": state.clicks_refused,
     }
     if read_addresses is not None:
-        # Reader mode: these five parts and nothing else. pages_opened is the guard's count,
+        # Reader mode: these six parts and nothing else. pages_opened is the guard's count,
         # not the number given to done.
         return {
             "status": result["status"],
@@ -317,6 +318,7 @@ async def run(agent_steps: int) -> dict:
             "danger": state.danger,
             "counts": counts,
             "pages_opened": state.pages_opened,
+            "order_pages_opened": len(state.order_pages),
         }
 
     result.update(

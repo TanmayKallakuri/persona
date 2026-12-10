@@ -286,8 +286,8 @@ class LandingTest(unittest.TestCase):
 
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 37)
-        self.assertEqual(len(set(REASON_CODES)), 37)
+        self.assertEqual(len(REASON_CODES), 38)
+        self.assertEqual(len(set(REASON_CODES)), 38)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -339,6 +339,7 @@ class ReasonCodesTest(unittest.TestCase):
             "address_not_approved", "no_page_opened", "reader_not_finished", "page_blocked",
             "reader_model_not_allowed", "page_not_taken", "extract_timeout",
             "extract_reply_not_valid", "extract_call_failed", "extract_failed",
+            "order_page_not_read",
         }  # fmt: skip
         self.assertEqual(codes, set(REASON_CODES) - worker_codes - signin_codes - reader_codes)
 

@@ -115,6 +115,8 @@ class Extraction:
 
 
 _SPACE = re.compile(r"\s+")
+# What a price cell looks like once its whitespace is removed.
+_PRICE = re.compile(r"[^0-9]{0,4}[0-9](?:[0-9.,']*[0-9])?[^0-9]{0,4}")
 _MONTHS = {
     name: number
     for number, names in enumerate(
@@ -198,10 +200,12 @@ def _cells_for(item: object, lines: list[list[str]]) -> tuple[str, str] | None:
         return None
     for cells in lines:
         for position, cell in enumerate(cells):
-            if cell.casefold() != name:
+            # A name cell holds at least one letter.
+            if cell.casefold() != name or not any(character.isalpha() for character in cell):
                 continue
             for other, price_cell in enumerate(cells):
-                if other != position and price in _SPACE.sub("", price_cell).casefold():
+                squeezed = _SPACE.sub("", price_cell)
+                if other != position and price in squeezed.casefold() and _PRICE.fullmatch(squeezed):
                     return cell, price_cell
     return None
 

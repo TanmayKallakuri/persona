@@ -144,6 +144,9 @@ def run_reading(
     pages_opened = result.get("pages_opened")
     if isinstance(pages_opened, bool) or not isinstance(pages_opened, int):
         pages_opened = 0
+    order_pages_opened = result.get("order_pages_opened")
+    if isinstance(order_pages_opened, bool) or not isinstance(order_pages_opened, int):
+        order_pages_opened = 0
 
     if no_result:
         state, code = "failed", "worker_no_result"
@@ -199,6 +202,9 @@ def run_reading(
                 break  # the spend cap: no further page is tried
     if state == "done" and any(call.code for call in calls):
         state, code = "failed", "extract_failed"
+    elif state == "done" and order_pages_opened > len(held):
+        # The walk opened an order page whose text was never held.
+        state, code = "failed", "order_page_not_read"
 
     worker_counts = result.get("counts") or {}
     counts = _counts(trace, worker_counts.get("page_loads", 0), worker)
