@@ -51,6 +51,12 @@ REASON_CODES = (
     "limit_steps",  # the step limit is reached
     "limit_page_loads",  # the page load limit is reached
     "left_site",  # the page that loaded is not https on the site's host
+    "signin_wrong_host",  # sign-in: the page is not https on the sign-in address's host
+    "signin_form_unclear",  # sign-in: the page does not show exactly one sign-in form
+    "signin_rejected",  # sign-in: a password field is still on the page after Enter
+    "signin_not_confirmed",  # sign-in: the check address did not stay open
+    "signin_error",  # sign-in: the page raised an error
+    "no_login_stored",  # no login is saved for the site
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.

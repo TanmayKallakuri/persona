@@ -286,8 +286,8 @@ class LandingTest(unittest.TestCase):
 
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 21)
-        self.assertEqual(len(set(REASON_CODES)), 21)
+        self.assertEqual(len(REASON_CODES), 27)
+        self.assertEqual(len(set(REASON_CODES)), 27)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -325,12 +325,17 @@ class ReasonCodesTest(unittest.TestCase):
         codes = {decision.code for decision in decisions}
         self.assertTrue(all(not decision.allowed for decision in decisions))
         self.assertLessEqual(codes, set(REASON_CODES))
-        # Every code the pure guards own was produced above. The rest belong to the worker.
+        # Every code the pure guards own was produced above. The rest belong to the worker
+        # and to sign-in.
         worker_codes = {
             "element_not_found", "reply_not_valid", "check_failed", "limit_steps",
             "limit_page_loads",
         }  # fmt: skip
-        self.assertEqual(codes, set(REASON_CODES) - worker_codes)
+        signin_codes = {
+            "signin_wrong_host", "signin_form_unclear", "signin_rejected",
+            "signin_not_confirmed", "signin_error", "no_login_stored",
+        }  # fmt: skip
+        self.assertEqual(codes, set(REASON_CODES) - worker_codes - signin_codes)
 
 
 if __name__ == "__main__":

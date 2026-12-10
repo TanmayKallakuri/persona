@@ -14,3 +14,8 @@
    SSL_CERT_DIR, REQUESTS_CA_BUNDLE and CURL_CA_BUNDLE for that command's process only.
    Never turn off TLS verification and never add a certificate to a trust store. If a
    connection fails with a certificate or proxy error, stop and report it.
+10. Sign-in is done by code in the main process, before any worker or model call for that
+    browser. A password is typed only on the host of the sign-in address saved with the
+    login. It is never printed, logged, stored, put in an error or passed to a model.
+    Coding agents never run `scripts/set_login.py`, never pipe input into it, and never
+    read a password from the login store.
