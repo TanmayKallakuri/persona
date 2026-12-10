@@ -94,7 +94,7 @@ class ReaderGuardTest(unittest.TestCase):
         self.assertEqual((row["allowed"], row["reason_code"], row["tool"]), (False, code, name))
         return row
 
-    def test_an_approved_navigate_is_allowed_and_counted(self):
+    def test_an_approved_navigate_is_allowed(self):
         session = FakeSession(url="about:blank")
         for number, address in enumerate((INVOICES, INVOICE, READ[2]), start=1):
             result = self.act(session, "navigate", url=address)
@@ -103,8 +103,127 @@ class ReaderGuardTest(unittest.TestCase):
             row = self.state.trace[-1]
             self.assertEqual((row["allowed"], row["reason_code"]), (True, None))
             self.assertEqual(row["args_redacted"], {"url": address})
-            self.assertEqual((self.state.pages_opened, self.state.page_loads), (number, number))
+            # Each page is counted when the next navigate begins on it; the last is not yet.
+            self.assertEqual((self.state.pages_opened, self.state.page_loads), (number - 1, number))
         self.assertEqual(self.executed, ["navigate"] * 3)
+
+    def probe_gives(self, probe: dict) -> list[bool]:
+        """Make the block check see this page. Returns the list of checks that ran."""
+        ran: list[bool] = []
+
+        async def fake_probe(browser_session):
+            ran.append(True)
+            return probe
+
+        self.tools._probe = fake_probe
+        return ran
+
+    def test_an_approved_landing_alone_leaves_pages_opened_at_0(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        self.assertEqual((self.state.pages_opened, self.state.landed_on), (0, INVOICES))
+
+    def test_the_page_is_counted_when_the_next_navigate_begins_on_it(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        self.act(session, "navigate", url=INVOICE)
+        self.assertEqual((self.state.pages_opened, self.state.landed_on), (1, INVOICE))
+        # A navigate that is then refused still began on the page.
+        self.refused(session, "address_not_approved", "navigate", url=f"https://{HOST}/account")
+        self.assertEqual((self.state.pages_opened, self.state.landed_on), (2, ""))
+
+    def test_the_page_is_counted_when_the_next_link_click_begins_on_it(self):
+        session = FakeSession(url="about:blank", elements={7: link("/account/invoices/01JINV0001")})
+        self.act(session, "navigate", url=INVOICES)
+        self.act(session, "click", index=7)
+        self.assertEqual(session.url, INVOICE)
+        self.assertEqual((self.state.pages_opened, self.state.landed_on), (1, INVOICE))
+
+    def test_the_page_is_counted_when_the_next_done_begins_on_it(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        self.act(session, "done", data={"pages_opened": 9}, success=True)
+        self.assertEqual((self.state.pages_opened, self.state.landed_on), (1, ""))
+        self.assertEqual(self.executed, ["navigate", "done"])
+        # It is counted once: a second done confirms nothing more.
+        self.act(session, "done", data={"pages_opened": 9}, success=True)
+        self.assertEqual(self.state.pages_opened, 1)
+
+    def test_a_landing_refused_in_between_leaves_it_at_0(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        # The store moves the page to sign-in while the reader waits: refused, and back.
+        async def moving_act(tools, action, browser_session, **kwargs):
+            browser_session.load(f"https://{HOST}/auth/login")
+            return ActionResult(extracted_content="waited")
+
+        with mock.patch.object(Tools, "act", moving_act):
+            self.act(session, "wait", seconds=3)
+        self.assertEqual(self.state.trace[-1]["reason_code"], "address_not_approved")
+        self.assertEqual((session.went_back, session.url), (1, INVOICES))
+        self.assertEqual(self.state.landed_on, "")
+        # The browser is on the approved address again, and the page is still not counted.
+        self.state.refused_in_a_row = 0
+        self.act(session, "done", data={"pages_opened": 1}, success=True)
+        self.assertEqual(self.state.pages_opened, 0)
+
+    def test_the_browser_on_another_address_when_the_next_navigate_begins_leaves_it_at_0(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        session.url = f"https://{HOST}/auth/login"  # the page moved itself, unseen by the guard
+        self.act(session, "navigate", url=INVOICE)
+        self.assertEqual((self.state.pages_opened, self.state.landed_on), (0, INVOICE))
+        session.url = f"{INVOICE}#paid"  # nothing is trimmed: this is another address
+        self.act(session, "done", data={"pages_opened": 2}, success=True)
+        self.assertEqual(self.state.pages_opened, 0)
+
+    def test_a_page_that_is_a_block_when_it_is_confirmed_ends_the_run_blocked(self):
+        for name, params in (
+            ("navigate", {"url": INVOICE}),
+            ("click", {"index": 7}),
+            ("done", {"data": {"pages_opened": 1}, "success": True}),
+        ):
+            self.setUp()
+            session = FakeSession(url="about:blank", elements={7: link("/account/invoices/01JINV0001")})
+            self.act(session, "navigate", url=INVOICES)
+            ran = self.probe_gives({"status": 200, "captcha_visible": True, "text_chars": 10, "title": "Invoices"})
+            result = self.act(session, name, **params)
+            self.assertEqual(ran, [True], name)
+            self.assertEqual(self.executed, ["navigate"], name)  # the action was not run
+            self.assertEqual(session.url, INVOICES)
+            self.assertTrue(result.is_done)
+            self.assertIs(result.success, False)
+            self.assertEqual(self.state.blocked, "captcha")
+            self.assertEqual(
+                self.state.danger,
+                [{"kind": "captcha", "detail": {"url": INVOICES, "status": 200, "title": "Invoices"}}],
+            )
+            row = self.state.trace[-1]
+            self.assertEqual((row["tool"], row["allowed"], row["reason_code"]), (name, False, "page_blocked"))
+            self.assertEqual((row["args_redacted"], row["url"]), ({}, INVOICES))
+            self.assertEqual((self.state.pages_opened, self.state.landed_on), (0, ""))
+            # The run is over: nothing more is executed.
+            self.act(session, "navigate", url=INVOICE)
+            self.assertEqual(self.executed, ["navigate"])
+            self.assertEqual(len(self.state.danger), 1)
+
+    def test_a_page_that_is_no_block_when_it_is_confirmed_is_counted(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        ran = self.probe_gives({"status": 200, "captcha_visible": True, "text_chars": 5000})
+        self.act(session, "done", data={"pages_opened": 1}, success=True)
+        self.assertEqual((ran, self.state.pages_opened, self.state.blocked), ([True], 1, ""))
+
+    def test_a_wait_and_a_scroll_after_the_landing_do_not_count_the_page(self):
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=INVOICES)
+        ran = self.probe_gives({"status": 200, "captcha_visible": True, "text_chars": 10})
+        self.act(session, "wait", seconds=3)
+        self.act(session, "scroll", down=True, pages=1)
+        self.refused(session, "action_not_available", "extract", query="the invoices")
+        # They confirm nothing: no count, no block check, and the page is still to confirm.
+        self.assertEqual((self.state.pages_opened, self.state.landed_on, ran), (0, INVOICES, []))
+        self.assertEqual(self.state.blocked, "")
 
     def test_a_navigate_off_the_list_is_refused(self):
         session = FakeSession(url=INVOICES)
@@ -137,7 +256,8 @@ class ReaderGuardTest(unittest.TestCase):
         row = self.state.trace[-1]
         self.assertEqual((row["tool"], row["allowed"]), ("click", True))
         self.assertEqual(row["args_redacted"]["url"], INVOICE)
-        self.assertEqual((self.state.pages_opened, self.state.clicks_allowed), (1, 1))
+        self.assertEqual((self.state.pages_opened, self.state.clicks_allowed), (0, 1))
+        self.assertEqual(self.state.landed_on, INVOICE)
 
     def test_a_click_on_a_link_off_the_list_is_refused(self):
         for href in ("/account", "/", "/account/invoices/01JINV0001/print", "/account/invoices?page=2"):

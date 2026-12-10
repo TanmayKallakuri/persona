@@ -61,6 +61,8 @@ REASON_CODES = (
     "address_not_approved",  # signed in: the address is not on the approved list
     "no_page_opened",  # the reader finished without opening an approved page
     "reader_not_finished",  # the reader stopped before it finished
+    "page_blocked",  # signed in: the page was a block when the next action began
+    "reader_model_not_allowed",  # the reader role names something other than a job rule
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.

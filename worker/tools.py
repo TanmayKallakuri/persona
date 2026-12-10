@@ -6,6 +6,8 @@ checks the action first, and only calls the original act when the action is allo
 
 Reader mode is for a signed-in browser: RunState.read_addresses holds the job's approved
 addresses. Only those addresses are opened, no button is pressed and extract is refused.
+A page counts as opened when it is confirmed: the next navigate, click or done begins
+with the browser still on it, and the page is not a block.
 """
 
 from __future__ import annotations
@@ -99,7 +101,8 @@ class RunState:
     blocked: str = ""  # danger kind when the run hit a block
     failed: str = ""  # reason when the guard ended the run
     read_addresses: list[str] | None = None  # reader mode: the approved addresses
-    pages_opened: int = 0  # reader mode: page loads that landed on an approved address
+    pages_opened: int = 0  # reader mode: approved pages that were confirmed
+    landed_on: str = ""  # reader mode: the approved address that loaded and is not yet confirmed
 
 
 def write_trace_row(
@@ -206,6 +209,19 @@ class GuardedTools(Tools):
         except Exception:
             return {}
 
+    def _record_block(self, kind: str, url: str, probe: dict) -> None:
+        """The run hit a block: one danger row, and the run ends blocked."""
+        self._state.blocked = kind
+        self._state.landed_on = ""
+        self._state.danger.append({
+            "kind": kind,
+            "detail": {
+                "url": url,
+                "status": probe.get("status", 0),
+                "title": probe.get("title", ""),
+            },
+        })  # fmt: skip
+
     async def _settle(self, browser_session: Any) -> None:
         """Wait for the page to be ready after a button click."""
         for _ in range(50):
@@ -299,8 +315,29 @@ class GuardedTools(Tools):
         state.last_url = page_url
         step = len(state.trace) + 1
         self._link_url = ""
+        blocked_now = ""
+        if state.landed_on and name in ("navigate", "click", "done"):
+            # Reader mode: the page that loaded is confirmed, or not, as this action begins.
+            landed_on, state.landed_on = state.landed_on, ""
+            if page_url == landed_on:
+                probe = await self._probe(browser_session)
+                blocked_now = block_kind(probe)
+                if blocked_now:
+                    self._record_block(blocked_now, page_url, probe)
+                else:
+                    state.pages_opened += 1
         try:
-            decision, args, loads_page = await self._check(name, params, browser_session, page_url)
+            if blocked_now:
+                # The action that was about to begin is not run.
+                decision, args, loads_page = (
+                    Decision(False, f"the page is a block ({blocked_now})", "page_blocked"),
+                    {},
+                    False,
+                )
+            else:
+                decision, args, loads_page = await self._check(
+                    name, params, browser_session, page_url
+                )
         except Exception as error:  # a guard that cannot decide refuses
             decision, args, loads_page = (
                 Decision(
@@ -347,9 +384,10 @@ class GuardedTools(Tools):
                     where = "on the approved list"
                     if approved_address(url_after, state.read_addresses):
                         landing = Decision(True)
-                        state.pages_opened += 1
+                        state.landed_on = url_after  # counted when it is confirmed
                     else:
                         landing = Decision(False, "", "address_not_approved")
+                        state.landed_on = ""
                 if not landing.allowed:
                     # The page left the site: go back at once.
                     allowed, code = False, landing.code
@@ -361,15 +399,7 @@ class GuardedTools(Tools):
                     probe = await self._probe(browser_session)
                     kind = block_kind(probe)
                     if kind:
-                        state.blocked = kind
-                        state.danger.append({
-                            "kind": kind,
-                            "detail": {
-                                "url": url_after,
-                                "status": probe.get("status", 0),
-                                "title": probe.get("title", ""),
-                            },
-                        })  # fmt: skip
+                        self._record_block(kind, url_after, probe)
                         result = ActionResult(
                             is_done=True, success=False, extracted_content=f"Blocked: {kind}."
                         )
@@ -387,7 +417,11 @@ class GuardedTools(Tools):
 
         write_trace_row(state, self._llm, name, args, page_url, allowed, code, started)
 
-        if not state.blocked and state.refused_in_a_row >= MAX_REFUSED_IN_A_ROW:
+        if blocked_now:
+            result = ActionResult(
+                is_done=True, success=False, extracted_content=f"Blocked: {blocked_now}."
+            )
+        elif not state.blocked and state.refused_in_a_row >= MAX_REFUSED_IN_A_ROW:
             state.failed = f"{MAX_REFUSED_IN_A_ROW} refused steps in a row"
             result = ActionResult(is_done=True, success=False, extracted_content=state.failed)
         elif not state.blocked and not allowed and step > MAX_STEPS:

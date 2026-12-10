@@ -17,7 +17,8 @@ from persona.config import Config
 from persona.gateway import Gateway, job_rule_caller
 from persona.guards import REASON_CODES, approved_address
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
-from persona.models import build_models, load_models
+from persona import rules as rules_module
+from persona.models import ModelsError, build_models, load_models
 from persona.reading import run_reading
 from persona.rules import JOB_RULES, MAX_PATTERN_PAGES, RULES, ReaderWalk
 from persona.runner import WorkerRun, worker_environment
@@ -462,6 +463,42 @@ class ReadingJobTest(ReadingCase):
         reply = second("rule:reader_walk", turn("made up"), None, "output")
         self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
 
+    def test_a_role_that_names_a_model_ends_the_job_before_anything_starts(self):
+        class NeverAsked:
+            def get(self, site):
+                raise AssertionError("the login store was asked")
+
+        for named in ("deepseek-v4-1-flash", "rule:first_job"):
+            self.models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": named})
+            self.assertEqual(self.models.model_for("account_reader").id, named)
+            job = self.read(NeverAsked())
+            self.assertEqual((job.state, job.reason_code), ("failed", "reader_model_not_allowed"), named)
+            self.assertEqual(self.events, [])  # no browser, no sign-in and no worker
+            self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+
+    def test_the_caller_is_a_rule_object_made_from_the_jobs_addresses(self):
+        made: list = []
+
+        class Recorded(ReaderWalk):
+            def __init__(self, read_addresses):
+                made.append(self)
+                self.given = read_addresses
+                super().__init__(read_addresses)
+
+        with mock.patch.dict(rules_module.JOB_RULES, {"reader_walk": Recorded}):
+            job = self.read()
+            self.assertEqual(len(made), 1)
+            self.assertIsInstance(made[0], ReaderWalk)
+            self.assertEqual(made[0].given, READ)
+            # The role's caller is that object: its first reply is the rule's first turn.
+            reply = self.run_arguments["role_caller"]("rule:reader_walk", turn("made up"), None, "output")
+            self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
+            self.read()
+            self.assertEqual(len(made), 2)  # a new object for each job
+        self.assertEqual(job.state, "done")
+        self.assertEqual({row["model"] for row in job.trace_steps[5:]}, {"rule:reader_walk"})
+        self.assertEqual(self.models.model_for("account_reader").id, "rule:reader_walk")
+
     def test_each_end_state_after_the_worker_ran(self):
         blocked = [{"kind": "http_403", "detail": {"status": 403}, "extra": 1}]
         for name, result, state, code in (
@@ -648,10 +685,28 @@ class ModelsAcceptTheRuleTest(unittest.TestCase):
         }  # fmt: skip
         models = build_models(data, environ={})
         self.assertEqual(models.model_for("account_reader").id, "rule:reader_walk")
-        from persona.models import ModelsError
-
         with self.assertRaises(ModelsError):
             build_models(data, environ={"PERSONA_MODEL_ACCOUNT_READER": "rule:no_such_rule"})
+
+    def test_build_models_refuses_a_job_rule_named_for_another_role(self):
+        data = {
+            "private_only_roles": [],
+            "models": {
+                "model-a": {"provider": "tinfoil", "input_usd_per_million": 1.0, "output_usd_per_million": 2.0},
+            },
+            "roles": {
+                "main": "rule:reader_walk", "site_mapper": "model-a",
+                "account_reader": "rule:reader_walk", "extractor": "model-a",
+            },
+        }  # fmt: skip
+        with self.assertRaises(ModelsError) as raised:
+            build_models(data, environ={})
+        self.assertIn("'main'", str(raised.exception))
+        data["roles"]["main"] = "rule:first_job"
+        build_models(data, environ={})
+        for role in ("MAIN", "SITE_MAPPER", "EXTRACTOR"):
+            with self.assertRaises(ModelsError, msg=role):
+                build_models(data, environ={f"PERSONA_MODEL_{role}": "rule:reader_walk"})
 
 
 if __name__ == "__main__":

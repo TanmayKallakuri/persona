@@ -19,8 +19,8 @@ from persona.gateway import job_rule_caller
 from persona.guards import host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
-from persona.models import Models
-from persona.rules import ReaderWalk
+from persona.models import RULE_PREFIX, Models
+from persona.rules import JOB_RULES
 from persona.runner import WorkerRun, run_worker
 from persona.signin import SIGNED_IN, sign_in
 from persona.spend import SpendGuard
@@ -71,6 +71,15 @@ def run_reading(
 ) -> ReadingResult:
     """Sign in and walk the approved addresses. Returns the job's end state and the parts
     to store. store is the login store."""
+    model = models.model_for(ROLE)
+    rule = None
+    if model.id.startswith(RULE_PREFIX):
+        rule = JOB_RULES.get(model.id.removeprefix(RULE_PREFIX))
+    if rule is None:
+        # No model works signed in until the network layer exists. When that changes, this
+        # refusal is the one thing to remove.
+        return failed_reading("reader_model_not_allowed")
+
     try:
         login = store.get(site)
     except LoginStoreError:
@@ -78,7 +87,6 @@ def run_reading(
     if login is None:
         return failed_reading("no_login_stored")
 
-    model = models.model_for(ROLE)
     # One browser for the whole job. It is deleted whatever happens.
     with browser(config.kernel_api_key) as cdp_url:
         try:
@@ -103,7 +111,7 @@ def run_reading(
             site,
             read_addresses[0],
             cdp_url=cdp_url,
-            role_caller=job_rule_caller(ReaderWalk(read_addresses)),
+            role_caller=job_rule_caller(rule(read_addresses)),
             read_addresses=read_addresses,
         )
 
