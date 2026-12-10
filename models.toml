@@ -8,7 +8,7 @@ private_only_roles = ["account_reader", "extractor"]
 [roles]
 main = "rule:first_job"
 site_mapper = "deepseek-v4-1-flash"
-account_reader = "deepseek-v4-1-flash"
+account_reader = "rule:reader_walk"
 extractor = "deepseek-v4-1-flash"
 
 # Prices are US dollars per million tokens. The providers are listed in code, in PROVIDERS

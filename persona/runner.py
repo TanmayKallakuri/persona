@@ -7,13 +7,14 @@ import os
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from persona.browser import kernel_browser
 from persona.config import REPO_ROOT, Config
-from persona.gateway import Gateway, caller_for
+from persona.gateway import Gateway, ModelCaller, caller_for
 from persona.models import Models
 from persona.spend import SpendGuard
 
@@ -51,7 +52,12 @@ def worker_temp_folder(workdir: Path) -> Path:
 
 
 def worker_environment(
-    cdp_url: str, gateway: Gateway, site: str, start_url: str, workdir: Path
+    cdp_url: str,
+    gateway: Gateway,
+    site: str,
+    start_url: str,
+    workdir: Path,
+    read_addresses: list[str] | None = None,
 ) -> dict[str, str]:
     env = {name: os.environ[name] for name in _OS_VARIABLES if name in os.environ}
     env.update(
@@ -75,6 +81,9 @@ def worker_environment(
     # The worker's temp folder is inside the run folder, which is deleted after the run.
     temp = str(worker_temp_folder(workdir))
     env.update(TEMP=temp, TMP=temp, TMPDIR=temp)
+    if read_addresses is not None:
+        # Reader mode: the worker opens these addresses and no other.
+        env["PERSONA_READ_ADDRESSES"] = json.dumps(read_addresses)
     return env
 
 
@@ -86,21 +95,29 @@ def run_worker(
     site: str,
     start_url: str,
     extra_args: tuple[str, ...] = (),
+    cdp_url: str | None = None,
+    role_caller: ModelCaller | None = None,
+    read_addresses: list[str] | None = None,
 ) -> WorkerRun:
     """Start the browser and the gateway, run the worker, and clean up whatever happens.
 
     The run is for one role; the gateway resolves the role to its model and provider.
+
+    cdp_url is a browser that is already open: the run starts none and deletes none.
+    role_caller answers for the role in place of the provider's own caller. read_addresses
+    puts the worker in reader mode.
     """
     if not worker_python().is_file():
         raise RuntimeError("The worker environment .venv-bu is missing. See the README.")
 
     provider = models.provider_for(role)
-    callers = {provider.name: caller_for(provider, config)}
+    callers = {provider.name: role_caller or caller_for(provider, config)}
+    browser = nullcontext(cdp_url) if cdp_url else kernel_browser(config.kernel_api_key)
     secrets = (config.tinfoil_api_key, config.kernel_api_key, config.ingest_token)
     with (
         tempfile.TemporaryDirectory(prefix="persona-run-") as folder,
         Gateway(guard, models, role, callers, redact=secrets) as gateway,
-        kernel_browser(config.kernel_api_key) as cdp_url,
+        browser as cdp_url,
     ):
         workdir = Path(folder)
         worker_temp_folder(workdir).mkdir()
@@ -110,7 +127,9 @@ def run_worker(
             try:
                 subprocess.run(
                     [str(worker_python()), "-P", str(WORKER_SCRIPT), *extra_args],
-                    env=worker_environment(cdp_url, gateway, site, start_url, workdir),
+                    env=worker_environment(
+                        cdp_url, gateway, site, start_url, workdir, read_addresses
+                    ),
                     cwd=workdir,
                     stdin=subprocess.DEVNULL,
                     stdout=log,

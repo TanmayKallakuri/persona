@@ -15,11 +15,13 @@ import sys
 import uuid
 
 from persona.config import ConfigError, load_config
-from persona.dream import run_dream
+from persona.dream import job_runner, run_dream
 from persona.dream_store import DreamStore, dream_url
 from persona.gateway import caller_for
+from persona.login_store import KeyringLoginStore
 from persona.mapping import SITES, run_mapping
 from persona.models import ModelsError, load_models
+from persona.reading import run_reading
 from persona.spend import SpendGuard
 
 MAIN_ROLE = "main"
@@ -86,10 +88,14 @@ def main(argv: list[str] | None = None) -> int:
 
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
+    logins = KeyringLoginStore()
     print(f"Dream id: {dream_id}")
     return run_dream(
         store,
-        lambda site: run_mapping(config, guard, models, site),
+        job_runner(
+            lambda site: run_mapping(config, guard, models, site),
+            lambda site, addresses: run_reading(config, guard, models, site, addresses, logins),
+        ),
         guard,
         main_model,
         main_caller,

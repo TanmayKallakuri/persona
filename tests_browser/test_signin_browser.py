@@ -1,4 +1,5 @@
-"""Step E: the filler in a real browser, offline.
+"""Step E, with two tests added in the step F1 follow-up: the filler in a real browser,
+offline.
 
 Run in the main environment: python -m unittest discover -s tests_browser
 
@@ -52,6 +53,31 @@ for (const name of ['email', 'pw']) {
     state[name] = event.target.value;
   });
 }
+document.getElementById('pw').addEventListener('keydown', async (event) => {
+  if (event.key !== 'Enter') return;
+  await fetch('/api/login', {method: 'POST', body: JSON.stringify(state)});
+  location.href = '/account';
+});
+</script>"""
+# A form that follows its fields the way React does and posts that state. It never reads
+# the fields.
+FOLLOWS = """<input type="email" id="email"><input type="password" id="pw"><script>
+const state = {email: '', pw: ''};
+// The field follows its own value through a property on the element, and takes an input
+// event as a change only when the value differs from the one it last saw.
+function follow(field) {
+  const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  let last = '';
+  Object.defineProperty(field, 'value', {configurable: true,
+    get() { return own.get.call(this); },
+    set(text) { last = String(text); own.set.call(this, text); }});
+  field.addEventListener('input', () => {
+    const now = own.get.call(field);
+    if (now !== last) { last = now; state[field.id] = now; }
+  });
+}
+follow(document.getElementById('email'));
+follow(document.getElementById('pw'));
 document.getElementById('pw').addEventListener('keydown', async (event) => {
   if (event.key !== 'Enter') return;
   await fetch('/api/login', {method: 'POST', body: JSON.stringify(state)});
@@ -150,6 +176,27 @@ class SignInTest(BrowserCase):
         self.assertIn(f'"email":"{USERNAME}"', bodies[0])
         self.assertIn(f'"pw":"{MARKER}"', bodies[0])
 
+    def test_9_a_form_that_follows_its_fields_the_way_react_does_gets_both_values(self):
+        page = self.open({SIGNIN_URL: FOLLOWS})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        bodies = [text for host, path, text in self.requests if path == "/api/login"]
+        self.assertEqual(len(bodies), 1)
+        self.assertIn(f'"email":"{USERNAME}"', bodies[0])
+        self.assertIn(f'"pw":"{MARKER}"', bodies[0])
+
+        # A plain assignment leaves the form's state empty: that is what this test is for.
+        page = self.open({SIGNIN_URL: FOLLOWS})
+        page.goto(SIGNIN_URL)
+        plain = "(field) => { field.value = 'made-up'; field.dispatchEvent(new Event('input', {bubbles: true})); }"
+        page.locator("#email").evaluate(plain)
+        self.assertEqual(page.locator("#email").input_value(), "made-up")
+        self.assertEqual(page.evaluate("state.email"), "")
+        # The filler's own call on the same kind of field does reach the state.
+        handle = page.locator("#pw").element_handle()
+        self.assertEqual(handle.evaluate(signin._TYPE_JS, ["made-up-2", HOST, ""]), "typed")
+        self.assertEqual(page.evaluate("state.pw"), "made-up-2")
+
     def test_5_a_disabled_password_field_gets_nothing_typed(self):
         form = ONE_STEP.replace('name="pw"', 'name="pw" disabled')
         page = self.open({SIGNIN_URL: form})
@@ -198,6 +245,15 @@ class TypingCallTest(BrowserCase):
         self.assertEqual(handle.evaluate(signin._TYPE_JS, ["made-up", OTHER, ""]), "typed")
         self.assertEqual(page.locator("#pw").input_value(), "made-up")
         self.assertEqual(handle.evaluate(signin._TYPE_JS, [MARKER, OTHER, "8443"]), "wrong_host")
+        self.assertNotIn(MARKER, self.everything_sent())
+
+    def test_8_a_field_on_plain_http_on_the_saved_host_is_not_typed_into(self):
+        page = self.open({SIGNIN_URL: OTHER_FORM})  # served for http and https alike
+        page.goto(f"http://{HOST}/login")
+        self.assertEqual(page.url, f"http://{HOST}/login")
+        handle = page.locator("#pw").element_handle()
+        self.assertEqual(handle.evaluate(signin._TYPE_JS, [MARKER, HOST, ""]), "wrong_host")
+        self.assertEqual(page.locator("#pw").input_value(), "")
         self.assertNotIn(MARKER, self.everything_sent())
 
     def test_4_a_handle_taken_before_the_page_moved_types_nothing(self):

@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from persona import browser as browser_module
 from persona import signin
 from persona.config import Config
 from persona.guards import REASON_CODES
@@ -651,13 +652,9 @@ def run_main(script, arguments, **keywords) -> tuple[int, str]:
     return code, printed.getvalue()
 
 
-debug_at_start: list[bool] = []  # was DEBUG set when the last run started its browser
-
-
 def run_sign_in_script(page, store):
     """Run scripts/sign_in.py on a fake page. Returns (exit code, printed, bodies sent)."""
     bodies = []
-    debug_at_start.clear()
 
     def send(url, token, body):
         bodies.append(body)
@@ -665,7 +662,6 @@ def run_sign_in_script(page, store):
 
     @contextlib.contextmanager
     def browser(api_key):
-        debug_at_start.append("DEBUG" in os.environ)
         yield "the CDP address"
 
     @contextlib.contextmanager
@@ -721,11 +717,31 @@ class SignInScriptTest(unittest.TestCase):
         self.assertNotIn("danger", bodies[0])
         self.assertIn("Reason code: signin_rejected", printed)
 
-    def test_b9_debug_is_not_in_the_environment_when_the_browser_is_started(self):
+    def test_b9_debug_is_not_in_the_environment_when_playwright_starts(self):
+        # The script opens its page with the shared helper, which removes DEBUG itself.
         store = MemoryLoginStore()
         store.set(SITE, LOGIN)
-        with mock.patch.dict(os.environ, {"DEBUG": "pw:api"}):
-            code, _, _ = run_sign_in_script(CASES["one step"][0](), store)
+        page = CASES["one step"][0]()
+        debug_at_start: list[bool] = []
+
+        @contextlib.contextmanager
+        def kernel(api_key):
+            yield "the CDP address"
+
+        @contextlib.contextmanager
+        def playwright():
+            debug_at_start.append("DEBUG" in os.environ)
+            opened = SimpleNamespace(contexts=[SimpleNamespace(pages=[page])], close=lambda: None)
+            yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda url: opened))
+
+        with (
+            mock.patch.dict(os.environ, {"DEBUG": "pw:api"}),
+            mock.patch.object(sign_in_script, "load_config", return_value=CONFIG),
+            mock.patch.object(sign_in_script, "kernel_browser", kernel),
+            mock.patch.object(browser_module, "sync_playwright", playwright),
+            mock.patch.object(sign_in_script.ingest, "send", lambda url, token, body: (200, "{}")),
+        ):
+            code, _ = run_main(sign_in_script, ["--site", SITE], store=store)
             self.assertEqual(debug_at_start, [False])
         self.assertEqual(code, 0)
 

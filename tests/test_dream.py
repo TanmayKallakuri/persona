@@ -21,6 +21,7 @@ from persona.dream import (
     SLOT_SYSTEM_MESSAGE,
     ask_main_slot,
     build_candidates,
+    job_runner,
     run_dream,
     slot_messages,
 )
@@ -28,6 +29,7 @@ from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.gateway import rule_caller
 from persona.mapping import MappingResult, run_mapping
 from persona.models import Model, load_models
+from persona.reading import ReadingResult
 from persona.runner import WorkerRun
 from persona.spend import SpendCapReached, SpendGuard
 
@@ -49,6 +51,10 @@ TOKEN = "FAKE-INGEST-TOKEN-123"
 MARKER = "MARKER-LEAK"
 SITE_A, SITE_B = "lambdatest-playground", "practicesoftwaretesting"
 SITE_A_URL = "https://ecommerce-playground.lambdatest.io/"
+READ_ADDRESSES = [
+    "https://practicesoftwaretesting.com/account/invoices",
+    "https://practicesoftwaretesting.com/account/invoices/*",
+]
 RULE = Model("rule:first_job", "rule", 0.0, 0.0)
 COUNTS = {
     "steps": 3, "refused_steps": 1, "page_loads": 2, "model_calls": 4, "model_timeouts": 0,
@@ -92,6 +98,8 @@ class FakeBackend:
         self.fail_finish_job = 0  # how many of the next finish_job calls fail
         self.fail_status = 0  # when set, they fail with this status and not a lost connection
         self.refuse_op = ""  # when set, this op is answered 400
+        self.reader_sites: list[str] | None = None  # None: the read-back has no reader_sites
+        self.read_addresses: object = list(READ_ADDRESSES)  # what start_job gives a reader job
 
     def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
         self.calls.append(body)
@@ -112,6 +120,8 @@ class FakeBackend:
 
     def _readback(self, dream: dict, **extra) -> tuple[int, dict]:
         keys = ("dream_id", "status", "sites", "max_jobs", "jobs")
+        if self.reader_sites is not None:
+            extra["reader_sites"] = [site for site in dream["sites"] if site in self.reader_sites]
         return 200, json.loads(json.dumps({**{key: dream[key] for key in keys}, **extra}))
 
     def _job(self, job_id: object) -> tuple[dict | None, dict | None]:
@@ -168,6 +178,8 @@ class FakeBackend:
             return 400, {"error": "the dream is not open"}
         if role not in self.ROLES or site not in dream["sites"]:
             return 400, {"error": "unknown role or site"}
+        if role == "account_reader" and site not in (self.reader_sites or []):
+            return 400, {"error": "the site is not approved for a signed-in read"}
         if any(job["state"] == "running" for job in jobs):
             return 400, {"error": "a job is already running"}
         if len(jobs) >= dream["max_jobs"]:
@@ -180,7 +192,10 @@ class FakeBackend:
             "chosen_by": body.get("chosen_by"), "fallback": body.get("fallback"), "counts": {},
         }  # fmt: skip
         jobs.append(job)
-        return self._readback(dream, job_id=job["job_id"])
+        extra = {"job_id": job["job_id"]}
+        if role == "account_reader" and self.read_addresses is not None:
+            extra["read_addresses"] = self.read_addresses
+        return self._readback(dream, **extra)
 
     def _op(self, body: dict) -> tuple[int, dict]:
         op = body.get("op")
@@ -270,6 +285,7 @@ class DreamCase(unittest.TestCase):
             dream_url(CONFIG.ingest_url), TOKEN, post=self.backend.post, sleep=self.sleeps.append
         )
         self.mapped_sites: list[str] = []
+        self.read_sites: list[tuple[str, list[str]]] = []  # (site, addresses) of each reading job
         self.results: dict[str, list] = {}  # site -> what its next jobs return, or raise
         self.printed: list[str] = []
         self.dream_id = str(uuid.uuid4())
@@ -289,13 +305,22 @@ class DreamCase(unittest.TestCase):
             raise result
         return result
 
+    def reading(self, site: str, addresses: list[str]) -> ReadingResult:
+        self.read_sites.append((site, addresses))
+        step = {
+            "step": 1, "tool": "signin_open", "args_redacted": {"url": READ_ADDRESSES[0]},
+            "url": READ_ADDRESSES[0], "allowed": True, "reason_code": None, "latency_ms": 1,
+            "tokens_in": 0, "tokens_out": 0,
+        }  # fmt: skip
+        return ReadingResult("done", None, dict(COUNTS), [step])
+
     def dream(self, new: bool = True, caller=rule_caller, model=RULE, guard=None, **kwargs) -> int:
         if new:
             kwargs.setdefault("sites", [SITE_A, SITE_B])
             kwargs.setdefault("max_jobs", 4)
         return run_dream(
-            self.store, self.mapping, guard or self.guard, model, caller, self.dream_id, USER,
-            out=self.printed.append, **kwargs,
+            self.store, job_runner(self.mapping, self.reading), guard or self.guard, model,
+            caller, self.dream_id, USER, out=self.printed.append, **kwargs,
         )  # fmt: skip
 
     def jobs(self) -> list[tuple]:
@@ -598,6 +623,103 @@ class LoopTest(DreamCase):
         self.assertEqual(dream_url("https://x.example.co/functions/v1/ingest/"), expected)
 
 
+class ReaderJobTest(DreamCase):
+    """Step F1: a site approved for a signed-in read gets an account_reader job."""
+
+    def test_a_site_in_reader_sites_gets_the_reader_role_and_others_the_mapper_role(self):
+        candidates = build_candidates({**readback(), "reader_sites": [SITE_B]})
+        self.assertEqual(
+            [(c["id"], c["role"], c["site"], c["attempt"]) for c in candidates],
+            [("c1", "site_mapper", SITE_A, 1), ("c2", "account_reader", SITE_B, 1)],
+        )
+        self.assertTrue(all(set(c) == {"id", "role", "site", "attempt"} for c in candidates))
+
+    def test_attempts_and_end_states_are_counted_per_site_and_role(self):
+        # A mapper job on the site, done or failed twice, says nothing about its reader job.
+        for jobs in ([(SITE_B, "done")], [(SITE_B, "failed"), (SITE_B, "failed")]):
+            candidates = build_candidates({**readback(jobs=jobs), "reader_sites": [SITE_B]})
+            self.assertEqual(
+                [(c["role"], c["site"], c["attempt"]) for c in candidates],
+                [("site_mapper", SITE_A, 1), ("account_reader", SITE_B, 1)],
+            )
+        earlier = readback(jobs=[(SITE_B, "failed")])
+        earlier["jobs"][0]["role"] = "account_reader"
+        candidates = build_candidates({**earlier, "reader_sites": [SITE_B]})
+        self.assertEqual(candidates[1], {"id": "c2", "role": "account_reader", "site": SITE_B, "attempt": 2})
+        earlier["jobs"][0]["state"] = "done"
+        candidates = build_candidates({**earlier, "reader_sites": [SITE_B]})
+        self.assertEqual([c["site"] for c in candidates], [SITE_A])
+
+    def test_a_missing_reader_sites_behaves_as_empty(self):
+        for extra in ({}, {"reader_sites": []}, {"reader_sites": None}, {"reader_sites": SITE_B}):
+            candidates = build_candidates({**readback(), **extra})
+            self.assertEqual([c["role"] for c in candidates], ["site_mapper", "site_mapper"], extra)
+        # The loop: a backend that sends no reader_sites gets mapper jobs only.
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual(self.read_sites, [])
+        self.assertEqual([body["role"] for body in self.backend.ops("start_job")], ["site_mapper"] * 2)
+
+    def test_a_reader_job_is_given_the_addresses_from_the_start_reply(self):
+        self.backend.reader_sites = [SITE_B]
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES)])
+        self.assertEqual(
+            [(body["role"], body["site"]) for body in self.backend.ops("start_job")],
+            [("site_mapper", SITE_A), ("account_reader", SITE_B)],
+        )
+        self.assertEqual(self.jobs()[1], (2, SITE_B, 1, "done", None))
+        self.assertEqual(self.status(), "finished")
+        stored = self.backend.stored[self.backend.dreams[self.dream_id]["jobs"][1]["job_id"]]
+        self.assertEqual(set(stored), {"trace_steps"})  # no site record
+        self.assertIn(f"Job 2: account_reader {SITE_B}, attempt 1", "\n".join(self.printed))
+
+    def test_a_start_reply_without_usable_addresses_fails_the_job_and_opens_nothing(self):
+        too_many = [f"{READ_ADDRESSES[0]}/{number}" for number in range(21)]
+        for addresses in (None, [], "https://practicesoftwaretesting.com/account", too_many, [READ_ADDRESSES[0], 5]):
+            self.setUp()
+            self.backend.reader_sites = [SITE_B]
+            self.backend.read_addresses = addresses
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0, addresses)
+            self.assertEqual(self.read_sites, [], addresses)
+            self.assertEqual(self.mapped_sites, [], addresses)
+            self.assertEqual(self.jobs(), [(1, SITE_B, 1, "failed", "address_not_approved")])
+            finish = self.backend.ops("finish_job")[0]
+            self.assertEqual(finish["counts"]["steps"], 0)
+            self.assertNotIn("trace_steps", finish)
+            self.assertNotIn("site_record", finish)
+
+    def test_the_main_slots_messages_hold_no_address_for_a_dream_with_a_reader_job(self):
+        self.backend.reader_sites = [SITE_B]
+        asked: list[list] = []
+
+        def caller(model_id, messages, schema, schema_name):
+            asked.append(messages)
+            return rule_caller(model_id, messages, schema, schema_name)
+
+        self.assertEqual(self.dream(sites=[SITE_B, SITE_A], caller=caller), 0)
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES)])
+        self.assertEqual(len(asked), 2)  # asked before the reader job and after it
+        job_keys = {"seq", "role", "site", "attempt", "state", "reason_code", "counts"}
+        for messages in asked:
+            content = json.loads(messages[1]["content"])
+            self.assertEqual(set(content), {"candidates", "jobs", "max_jobs"})
+            for candidate in content["candidates"]:
+                self.assertEqual(set(candidate), {"id", "role", "site", "attempt"})
+            for job in content["jobs"]:
+                self.assertEqual(set(job), job_keys)
+            sent = json.dumps(messages)
+            for hidden in ("https://", "http://", "/account", "invoices", "read_addresses", "reader_sites"):
+                self.assertNotIn(hidden, sent)
+        first, second = (json.loads(messages[1]["content"]) for messages in asked)
+        self.assertEqual(first["candidates"][0]["role"], "account_reader")
+        self.assertEqual(
+            [(job["role"], job["site"], job["state"]) for job in second["jobs"]],
+            [("account_reader", SITE_B, "done")],
+        )
+
+
 class Capture(io.StringIO):
     def reconfigure(self, **kwargs):  # the scripts call this on the real streams
         pass
@@ -622,6 +744,11 @@ class DreamScriptTest(DreamCase):
             mock.patch.object(dream_script, "DreamStore", self.make_store),
             mock.patch.object(
                 dream_script, "run_mapping", lambda config, guard, models, site: self.mapping(site)
+            ),
+            mock.patch.object(
+                dream_script,
+                "run_reading",
+                lambda config, guard, models, site, addresses, logins: self.reading(site, addresses),
             ),
         ):
             patch.start()
@@ -662,6 +789,17 @@ class DreamScriptTest(DreamCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
         self.assertEqual(len(self.backend.ops("start_job")), 2)
+
+    def test_the_script_runs_a_reading_job_for_an_approved_site(self):
+        self.backend.reader_sites = [SITE_B]
+        code, printed = self.main("--sites", SITE_B, "--max-jobs", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES)])
+        self.assertEqual(self.mapped_sites, [])
+        self.assertIn(f"Job 1: account_reader {SITE_B}, attempt 1", printed)
+        self.assertIn("Dream status: finished", printed)
+        for hidden in ("https://", "/account"):
+            self.assertNotIn(hidden, printed)
 
     def test_the_arguments_are_checked_before_anything_starts(self):
         for arguments in (

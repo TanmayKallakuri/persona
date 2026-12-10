@@ -3,6 +3,10 @@
 It attaches Browser Use to the Kernel browser by its CDP URL, runs the site-understanding
 agent with guarded tools, and writes the result to a file for the main process.
 Nothing here imports kernel or tinfoil.
+
+When PERSONA_READ_ADDRESSES (a JSON list) is set, the worker is in reader mode: the browser
+is already signed in, and the agent walks that list of approved addresses and reads
+nothing out of the pages.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ def stop_if_settings_held() -> None:
 stop_if_settings_held()
 
 from browser_use import Agent, BrowserSession  # noqa: E402
+from browser_use.dom.views import DEFAULT_INCLUDE_ATTRIBUTES  # noqa: E402
 
 stop_if_settings_held()
 
@@ -85,6 +90,14 @@ class SiteRecord(BaseModel):
         "site's own pages about automated use or testing. Not a line from robots.txt. "
         "Null when none is found"
     )
+
+
+class PagesOpened(BaseModel):
+    """What the reader gives to done."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pages_opened: int = Field(description="How many of the approved pages were opened")
 
 
 # Passed to the Agent as override_system_message. Browser Use does not format an override,
@@ -143,9 +156,53 @@ def task_text(site: str, start_url: str, host: str) -> str:
     )
 
 
-def build_agent(llm: GatewayChat, state: RunState, cdp_url: str, site: str, start_url: str) -> Agent:
-    """Build the site-understanding agent. Nothing connects to the browser until it runs."""
+READER_TASK_TEXT = """Walk the approved account pages of the shopping site "{site}". You are signed in.
+
+Open each approved address once and wait on it. Open nothing else and press no button. You start on the first address.
+
+Approved addresses, where /* stands for exactly one more path segment:
+{addresses}
+
+Finish with done, giving exactly this field:
+- pages_opened: how many approved pages you opened"""
+
+
+def reader_task_text(site: str, read_addresses: list[str]) -> str:
+    return READER_TASK_TEXT.format(
+        site=site, addresses="\n".join(f"- {address}" for address in read_addresses)
+    )
+
+
+def read_addresses_from(environ) -> list[str] | None:
+    """The approved addresses when the worker is in reader mode, else None."""
+    if "PERSONA_READ_ADDRESSES" not in environ:
+        return None
+    addresses = json.loads(environ["PERSONA_READ_ADDRESSES"])
+    if (
+        not isinstance(addresses, list)
+        or not addresses
+        or not all(isinstance(address, str) for address in addresses)
+    ):
+        raise ValueError("PERSONA_READ_ADDRESSES is not a list of addresses")
+    return addresses
+
+
+def build_agent(
+    llm: GatewayChat,
+    state: RunState,
+    cdp_url: str,
+    site: str,
+    start_url: str,
+    read_addresses: list[str] | None = None,
+) -> Agent:
+    """Build the site-understanding agent, or the reader when read_addresses is given.
+    Nothing connects to the browser until it runs."""
     host = host_of(start_url)
+    reader = read_addresses is not None
+    mode: dict = {}
+    if reader:
+        # Browser Use does not show a link's address in the page tree by default.
+        mode["include_attributes"] = [*DEFAULT_INCLUDE_ATTRIBUTES, "href"]
 
     async def should_stop() -> bool:
         # A block or a guard failure ends the run before the next model call.
@@ -155,12 +212,12 @@ def build_agent(llm: GatewayChat, state: RunState, cdp_url: str, site: str, star
     # Text mode: vision off. allowed_domains is a second layer under the navigate guard.
     session = BrowserSession(cdp_url=cdp_url, allowed_domains=[host])
     agent = Agent(
-        task=task_text(site, start_url, host),
+        task=reader_task_text(site, read_addresses) if reader else task_text(site, start_url, host),
         llm=llm,
         page_extraction_llm=llm,
         browser_session=session,
         tools=tools,
-        output_model_schema=SiteRecord,
+        output_model_schema=PagesOpened if reader else SiteRecord,
         override_system_message=SYSTEM_PROMPT,
         use_vision=False,
         max_actions_per_step=1,
@@ -173,6 +230,7 @@ def build_agent(llm: GatewayChat, state: RunState, cdp_url: str, site: str, star
         directly_open_url=False,
         initial_actions=[{"navigate": {"url": start_url, "new_tab": False}}],
         register_should_stop_callback=should_stop,
+        **mode,
     )
     registered = sorted(agent.tools.registry.registry.actions)
     if agent.tools is not tools or registered != sorted(KEEP_ACTIONS):
@@ -184,9 +242,21 @@ async def run(agent_steps: int) -> dict:
     cdp_url = os.environ["PERSONA_CDP_URL"]
     site = os.environ["PERSONA_SITE"]
     start_url = os.environ["PERSONA_START_URL"]
+    read_addresses = None
+    try:
+        read_addresses = read_addresses_from(os.environ)
+    except ValueError:
+        # Reader mode was asked for with a list that cannot be used: nothing is opened.
+        return {
+            "status": "failed", "trace_steps": [], "danger": [], "pages_opened": 0,
+            "counts": {"steps": 0, "page_loads": 0, "clicks_allowed": 0, "clicks_refused": 0},
+        }  # fmt: skip
+    if read_addresses is not None:
+        # The start address is the first address in the list.
+        start_url = read_addresses[0]
     host = host_of(start_url)
 
-    state = RunState(site_host=host)
+    state = RunState(site_host=host, read_addresses=read_addresses)
     llm = GatewayChat(
         os.environ["PERSONA_GATEWAY_URL"],
         os.environ["PERSONA_GATEWAY_TOKEN"],
@@ -200,7 +270,7 @@ async def run(agent_steps: int) -> dict:
 
     session = None
     try:
-        agent = build_agent(llm, state, cdp_url, site, start_url)
+        agent = build_agent(llm, state, cdp_url, site, start_url, read_addresses)
         session = agent.browser_session
 
         # The first navigation is one step; the model gets the rest.
@@ -210,6 +280,9 @@ async def run(agent_steps: int) -> dict:
             result.update(status="blocked", reason=state.blocked)
         elif state.failed:
             result.update(reason=state.failed)
+        elif read_addresses is not None:
+            if history.is_done() and history.is_successful() is not False:
+                result.update(status="ok")
         elif history.is_done() and history.is_successful() is not False and history.final_result():
             record = json.loads(history.final_result())
             record["account_map"] = {page["name"]: page["url"] for page in record["account_map"]}
@@ -229,15 +302,27 @@ async def run(agent_steps: int) -> dict:
             except Exception:
                 pass
 
+    counts = {
+        "steps": len(state.trace),
+        "page_loads": state.page_loads,
+        "clicks_allowed": state.clicks_allowed,
+        "clicks_refused": state.clicks_refused,
+    }
+    if read_addresses is not None:
+        # Reader mode: these five parts and nothing else. pages_opened is the guard's count,
+        # not the number given to done.
+        return {
+            "status": result["status"],
+            "trace_steps": state.trace,
+            "danger": state.danger,
+            "counts": counts,
+            "pages_opened": state.pages_opened,
+        }
+
     result.update(
         trace_steps=state.trace,
         danger=state.danger,
-        counts={
-            "steps": len(state.trace),
-            "page_loads": state.page_loads,
-            "clicks_allowed": state.clicks_allowed,
-            "clicks_refused": state.clicks_refused,
-        },
+        counts=counts,
         forbidden_patterns_enforced=list(FORBIDDEN_PATTERNS),
         last_model_reply=clean(llm.last_reply)[:2000],
     )
