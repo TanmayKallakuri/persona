@@ -7,7 +7,8 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 ## What is here
 
 - `migrations/`: the SQL already applied to the project, in order.
-- `functions/ingest/`: the Edge Function that is the only way anything gets written.
+- `functions/ingest/`: the Edge Function that writes events, trace steps, danger rows and site records.
+- `functions/dream/`: the Edge Function that runs a dreaming phase: it opens a dream, starts and finishes its jobs, and returns the read-back.
 
 ## Tables
 
@@ -18,6 +19,8 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 | `traits` | Inferences about a user, with the events behind them | That user only |
 | `danger_ledger` | Blocks and challenges the agent hit | That user only |
 | `trace_steps` | Every agent step | That user only |
+| `dreams` | One dreaming phase for one user: its sites and its job ceiling | That user only |
+| `jobs` | One role on one site, one attempt, with its end state and counts | That user only |
 
 No signed-in user can write to any table. Anonymous callers can read nothing.
 
@@ -111,6 +114,34 @@ Same endpoint, same header. Any mix of the four parts can go in one request, and
 
 Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_steps": {"received": 1, "inserted": 1, "duplicates": 0}, "danger": {"received": 1, "inserted": 1, "duplicates": 0}}`. Event counts stay at the top level as before.
 
+## Running a dreaming phase
+
+`POST https://ruvbwscqoueqjmecnrmo.supabase.co/functions/v1/dream`, with the same `x-ingest-token` header as ingest. The body is a JSON object with an `op`:
+
+| `op` | Fields | What it does |
+| --- | --- | --- |
+| `open` | `dream_id`, `user_id`, and for a new dream `sites` and `max_jobs` | Creates the dream, or picks an existing one up again. On an existing dream a job left running is marked `abandoned` with the code `process_ended` |
+| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id` |
+| `finish_job` | `job_id`, `state`, `reason_code`, `counts`, and optionally `trace_steps`, `danger`, `site_record`, `events` | Stores what the job produced and its end state, in one transaction |
+| `finish` | `dream_id`, `status` (`finished` or `stopped`) | Closes the dream |
+| `state` | `dream_id` | Returns the read-back and changes nothing |
+
+Every reply is the read-back: `{"dream_id", "status", "sites", "max_jobs", "jobs": [...]}`, where each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id`, and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
+
+The rules are in the database, not in the caller:
+
+- A dream has 1 to 20 sites, each a site key given once, and a ceiling of 1 to 50 jobs. A resume does not change them.
+- `role` is `site_mapper`, `account_reader` or `extractor`. A job's site must be one of the dream's sites.
+- One job runs at a time. A site gets at most two attempts per role, and none after a job on it ended `done` or `blocked`.
+- A job ends `done`, `failed` or `blocked`. `failed` and `blocked` need a `reason_code` in the same format as on trace steps.
+- The job's id is the `run_id` of everything it stores, and the user and the site come from the dream and the job, never from the caller.
+- Finishing a job that has already ended changes nothing and stores nothing.
+- `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`.
+- A job never changes the record of an approved site. The proposal is left out, `stored` says `kept_approved`, and the trace is still stored.
+- `chosen_by` is a rule name such as `rule:first_job` or a model id: lower-case letters, digits and `_ . : -`, at most 80 characters.
+
+A status other than 200 carries `{"error": "..."}`. 400 is a refused call, 404 an unknown dream.
+
 ## What has been checked
 
 In the database, on 7 December 2026:
@@ -166,8 +197,23 @@ For `reason_code` on trace steps, on 9 December 2026, in a transaction that was 
 
 Not yet checked over HTTP: `reason_code` on trace steps. The step C runs are the first to send it.
 
+For `dreams` and `jobs`, on 10 December 2026 (UTC), in a transaction that was rolled back:
+
+- A new dream opened with no jobs, and a job started as attempt 1 in state `running`.
+- A second job while one was running, a site outside the dream, a bad end state, and closing the dream while a job ran were each refused.
+- Finishing a job stored its two trace steps and its site record under the job's id and the dream's user. A text value and an unknown name in `counts` were dropped.
+- Finishing the same job again changed nothing and stored nothing.
+- Opening the dream again marked the running job `abandoned`, and a late finish of that job changed nothing. The site then got attempt 2 and no third.
+- A `failed` job with no reason code was refused. A `blocked` job stored its danger row, and its site got no further job.
+- Another user could not open the dream. A closed dream took no new job, and closing it twice left it as it was.
+- On an approved site the stored record was unchanged and the trace was still stored.
+- The job ceiling, a new dream without sites, a bad site key and a repeated site were each refused.
+- Nothing was left behind: no dream, no job, and the 167 events and 216 trace steps were unchanged.
+
+Not yet checked over HTTP: the `dream` function. The step D runs are the first to call it.
+
 ## Deployment notes
 
-- The function is deployed with platform JWT checking off, because it checks `x-ingest-token` itself.
+- Both functions are deployed with platform JWT checking off, because each checks `x-ingest-token` itself.
 - `INGEST_TOKEN` is set in the function's secrets. If it is ever missing, every call returns 503 and nothing can be written.
 - Event content is stored as plain JSON in `payload` for the test ground. Production encrypts it with per-user keys before it reaches this table.
