@@ -83,7 +83,8 @@ Same endpoint, same header. Any mix of the four parts can go in one request, and
       "latency_ms": 120,
       "tokens_in": 0,
       "tokens_out": 0,
-      "model": "deepseek-v4-1-flash"
+      "model": "deepseek-v4-1-flash",
+      "reason_code": null
     }
   ],
   "danger": [
@@ -103,7 +104,7 @@ Same endpoint, same header. Any mix of the four parts can go in one request, and
 }
 ```
 
-- `trace_steps`: `step`, `tool` and `allowed` are required. 1 to 500 per request. A step already stored for the same run is skipped. `model` is optional: the id of the model that chose the step, as named in `models.toml`. A missing or blank `model` is stored as null.
+- `trace_steps`: `step`, `tool` and `allowed` are required. 1 to 500 per request. A step already stored for the same run is skipped. `model` is optional: the id of the model that chose the step, as named in `models.toml`. A missing or blank `model` is stored as null. `reason_code` is optional: why a refused step was refused, as a short code from the fixed list in `persona/guards.py`. It is lower-case letters, digits and underscores, at most 40 characters, and a request holding any other value is refused. A missing or blank `reason_code` is stored as null.
 - `danger`: `kind` is one of `captcha`, `challenge`, `http_403`, `http_429`, `unexpected_mfa`, `tos_notice`, `blocked_action`. 1 to 50 per request. One row is kept per run, site and kind.
 - `site_record`: stored as a proposal. A new proposal replaces the last one. `approved_by`, `approved_at` and `readonly_post_allowlist` cannot be sent here: a person sets them in the database. Once a site is approved, ingest can no longer change its record.
 - The caller redacts before sending. `args_redacted`, `url` and `detail` must never hold a password, a verification code, a cookie or a session token.
@@ -150,7 +151,20 @@ For `model` on trace steps, on 9 December 2026, in a transaction that was rolled
 - A step sent twice for the same run was stored once.
 - The 133 steps stored before the column existed were set to `deepseek-v4-1-flash`, the only model used up to then.
 
-Not yet checked over HTTP: `model` on trace steps. The step 3b runs sent it before the column existed, so it was dropped. The next run is the first to store it.
+Over HTTP, on 9 December 2026:
+
+- The step 3c run stored 23 trace steps, each with its `model`.
+- The Amazon export collector stored 167 `searched` events for the founder user. A second send stored none.
+
+For `reason_code` on trace steps, on 9 December 2026, in a transaction that was rolled back:
+
+- A refused step sent with a code stored it. A step sent without one, or with a blank one, stored null.
+- A step sent twice for the same run was stored once.
+- A code with spaces or other characters, and a code of 41 characters, were refused, and the error named no value.
+- The 156 steps stored before the column existed were unchanged, with no code.
+- Events sent through the same function returned the same reply as before.
+
+Not yet checked over HTTP: `reason_code` on trace steps. The step C runs are the first to send it.
 
 ## Deployment notes
 
