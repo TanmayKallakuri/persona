@@ -154,7 +154,8 @@ def describe_element(node: Any) -> dict:
         or node.get_all_children_text(max_depth=3)
         or attributes.get("title", "")
     )
-    in_form, in_frame, parent = False, False, node.parent_node
+    # A form attribute ties a button to a form it does not sit in.
+    in_form, in_frame, parent = "form" in attributes, False, node.parent_node
     while parent is not None:
         parent_name = (parent.node_name or "").lower()
         if parent_name == "form":

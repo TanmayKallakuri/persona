@@ -182,8 +182,14 @@ def _whole(value: object, low: int, high: int | None = None) -> bool:
     return value >= low and (high is None or value <= high)
 
 
-def _bad_arguments(why: str) -> tuple[Decision, dict]:
-    return Decision(False, f"the arguments are not valid: {why}", "args_not_valid"), {}
+def _bad_arguments(argument: str, why: str) -> tuple[Decision, dict]:
+    """Refuse for an argument. The row records which one: a name check_arguments knows for
+    the action, "unknown" for a name it does not know, or "arguments" when they are not an
+    object. Never a value, and never a name the model made up."""
+    return (
+        Decision(False, f"the arguments are not valid: {why}", "args_not_valid"),
+        {"argument": argument},
+    )
 
 
 def check_arguments(name: str, params: object) -> tuple[Decision, dict]:
@@ -207,10 +213,10 @@ def check_arguments(name: str, params: object) -> tuple[Decision, dict]:
     if allowed_names is None:
         return Decision(False, f"the action '{name}' is not available", "action_not_available"), {}
     if not isinstance(params, dict):
-        return _bad_arguments("they are not an object")
+        return _bad_arguments("arguments", "they are not an object")
     for key in params:
         if key not in allowed_names:
-            return _bad_arguments("an argument is not known")
+            return _bad_arguments("unknown", "an argument is not known")
 
     def is_flag(key: str) -> bool:
         return key not in params or isinstance(params[key], bool)
@@ -218,62 +224,75 @@ def check_arguments(name: str, params: object) -> tuple[Decision, dict]:
     if name == "navigate":
         url = params.get("url")
         if not isinstance(url, str):
-            return _bad_arguments("url is not text")
+            return _bad_arguments("url", "url is not text")
         recorded = {"url": text_for_trace(url, 500)}
         if not is_flag("new_tab"):
-            return _bad_arguments("new_tab is not true or false")
+            return _bad_arguments("new_tab", "new_tab is not true or false")
         if params.get("new_tab"):
             return Decision(False, "new tabs are not available", "new_tab"), recorded
         return Decision(True), recorded
 
     if name == "click":
         if not _whole(params.get("index"), 1):
-            return _bad_arguments("index is not a whole number, 1 or more")
+            return _bad_arguments("index", "index is not a whole number, 1 or more")
         return Decision(True), {}
 
     if name == "scroll":
         if not is_flag("down"):
-            return _bad_arguments("down is not true or false")
+            return _bad_arguments("down", "down is not true or false")
         if "pages" in params:
             pages = params["pages"]
             if isinstance(pages, bool) or not isinstance(pages, (int, float)):
-                return _bad_arguments("pages is not a number")
+                return _bad_arguments("pages", "pages is not a number")
             if not math.isfinite(pages) or not 0.1 <= pages <= 10:
-                return _bad_arguments("pages is not from 0.1 to 10")
+                return _bad_arguments("pages", "pages is not from 0.1 to 10")
         if params.get("index") is not None and not _whole(params["index"], 1):
-            return _bad_arguments("index is not a whole number, 1 or more")
+            return _bad_arguments("index", "index is not a whole number, 1 or more")
         return Decision(True), {key: params[key] for key in ("down", "pages", "index") if key in params}
 
     if name == "extract":
         query = params.get("query")
         if not isinstance(query, str) or not 1 <= len(query) <= 1000:
-            return _bad_arguments("query is not text of 1 to 1,000 characters")
-        if not is_flag("extract_links") or not is_flag("extract_images"):
-            return _bad_arguments("extract_links or extract_images is not true or false")
+            return _bad_arguments("query", "query is not text of 1 to 1,000 characters")
+        for key in ("extract_links", "extract_images"):
+            if not is_flag(key):
+                return _bad_arguments(key, f"{key} is not true or false")
         if "start_from_char" in params and not _whole(params["start_from_char"], 0, 5_000_000):
-            return _bad_arguments("start_from_char is not a whole number from 0 to 5,000,000")
-        if "already_collected" in params and params["already_collected"] != []:
-            return _bad_arguments("already_collected is not empty")
+            return _bad_arguments(
+                "start_from_char", "start_from_char is not a whole number from 0 to 5,000,000"
+            )
+        collected = params.get("already_collected", [])
+        if (
+            not isinstance(collected, list)
+            or len(collected) > 100
+            or not all(isinstance(item, str) and len(item) <= 500 for item in collected)
+        ):
+            return _bad_arguments(
+                "already_collected",
+                "already_collected is not a list of at most 100 texts of at most 500 characters",
+            )
         if params.get("output_schema") is not None:
-            return _bad_arguments("output_schema is not available")
+            return _bad_arguments("output_schema", "output_schema is not available")
         recorded = {"query": text_for_trace(query, 200)}
         for key in ("extract_links", "extract_images", "start_from_char"):
             if key in params:
                 recorded[key] = params[key]
+        if collected:
+            recorded["already_collected_count"] = len(collected)  # never the items
         return Decision(True), recorded
 
     if name == "wait":
         if "seconds" in params and not _whole(params["seconds"], 1, 15):
-            return _bad_arguments("seconds is not a whole number from 1 to 15")
+            return _bad_arguments("seconds", "seconds is not a whole number from 1 to 15")
         return Decision(True), {key: params[key] for key in ("seconds",) if key in params}
 
     # done
     if not isinstance(params.get("data"), dict):
-        return _bad_arguments("data is not an object")
+        return _bad_arguments("data", "data is not an object")
     if not is_flag("success"):
-        return _bad_arguments("success is not true or false")
+        return _bad_arguments("success", "success is not true or false")
     if params.get("files_to_display") not in (None, []):
-        return _bad_arguments("files_to_display is not empty")
+        return _bad_arguments("files_to_display", "files_to_display is not empty")
     return Decision(True), {key: params[key] for key in ("success",) if key in params}
 
 

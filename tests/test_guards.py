@@ -196,51 +196,70 @@ class ArgumentsTest(unittest.TestCase):
             self.assertEqual(args, recorded, (name, params))
 
     def test_an_unknown_or_out_of_range_argument_is_refused_not_raised(self):
-        for name, params in (
-            ("navigate", {}),
-            ("navigate", {"url": 5}),
-            ("navigate", {"url": "https://shop.example.com/", "new_tab": "yes"}),
-            ("navigate", {"url": "https://shop.example.com/", "extra": 1}),
-            ("click", {}),
-            ("click", {"index": 0}),
-            ("click", {"index": True}),
-            ("click", {"index": "4"}),
-            ("click", {"index": 4.0}),
-            ("click", {"coordinate_x": 10, "coordinate_y": 20}),
-            ("click", {"index": 4, "coordinate_x": 10}),
-            ("scroll", {"pages": 1000}),
-            ("scroll", {"pages": 0}),
-            ("scroll", {"pages": True}),
-            ("scroll", {"pages": float("nan")}),
-            ("scroll", {"pages": "2"}),
-            ("scroll", {"down": 1}),
-            ("scroll", {"index": 0}),
-            ("scroll", {"speed": 3}),
-            ("extract", {}),
-            ("extract", {"query": ""}),
-            ("extract", {"query": "q" * 1001}),
-            ("extract", {"query": ["q"]}),
-            ("extract", {"query": "q", "extract_links": "true"}),
-            ("extract", {"query": "q", "start_from_char": -1}),
-            ("extract", {"query": "q", "start_from_char": 5_000_001}),
-            ("extract", {"query": "q", "already_collected": ["x"]}),
-            ("extract", {"query": "q", "already_collected": None}),
-            ("extract", {"query": "q", "output_schema": {"type": "object"}}),
-            ("wait", {"seconds": 0}),
-            ("wait", {"seconds": 3600}),
-            ("wait", {"seconds": 2.5}),
-            ("done", {}),
-            ("done", {"data": "text"}),
-            ("done", {"data": {}, "success": "yes"}),
-            ("done", {"data": {}, "files_to_display": ["a.txt"]}),
-            ("done", {"data": {}, "text": "x"}),
-            ("scroll", None),
-            ("scroll", [1, 2]),
+        for name, params, argument in (
+            ("navigate", {}, "url"),
+            ("navigate", {"url": 5}, "url"),
+            ("navigate", {"url": "https://shop.example.com/", "new_tab": "yes"}, "new_tab"),
+            ("navigate", {"url": "https://shop.example.com/", "extra": 1}, "unknown"),
+            ("click", {}, "index"),
+            ("click", {"index": 0}, "index"),
+            ("click", {"index": True}, "index"),
+            ("click", {"index": "4"}, "index"),
+            ("click", {"index": 4.0}, "index"),
+            ("click", {"coordinate_x": 10, "coordinate_y": 20}, "unknown"),
+            ("click", {"index": 4, "coordinate_x": 10}, "unknown"),
+            ("scroll", {"pages": 1000}, "pages"),
+            ("scroll", {"pages": 0}, "pages"),
+            ("scroll", {"pages": True}, "pages"),
+            ("scroll", {"pages": float("nan")}, "pages"),
+            ("scroll", {"pages": "2"}, "pages"),
+            ("scroll", {"down": 1}, "down"),
+            ("scroll", {"index": 0}, "index"),
+            ("scroll", {"made_up_speed": 3}, "unknown"),
+            ("extract", {}, "query"),
+            ("extract", {"query": ""}, "query"),
+            ("extract", {"query": "q" * 1001}, "query"),
+            ("extract", {"query": ["q"]}, "query"),
+            ("extract", {"query": "q", "extract_links": "true"}, "extract_links"),
+            ("extract", {"query": "q", "extract_images": 1}, "extract_images"),
+            ("extract", {"query": "q", "start_from_char": -1}, "start_from_char"),
+            ("extract", {"query": "q", "start_from_char": 5_000_001}, "start_from_char"),
+            ("extract", {"query": "q", "already_collected": ["x"] * 101}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": ["x" * 501]}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": ["x", 5]}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": "x"}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": None}, "already_collected"),
+            ("extract", {"query": "q", "output_schema": {"type": "object"}}, "output_schema"),
+            ("wait", {"seconds": 0}, "seconds"),
+            ("wait", {"seconds": 3600}, "seconds"),
+            ("wait", {"seconds": 2.5}, "seconds"),
+            ("done", {}, "data"),
+            ("done", {"data": "text"}, "data"),
+            ("done", {"data": {}, "success": "yes"}, "success"),
+            ("done", {"data": {}, "files_to_display": ["a.txt"]}, "files_to_display"),
+            ("done", {"data": {}, "text": "x"}, "unknown"),
+            ("scroll", None, "arguments"),
+            ("scroll", [1, 2], "arguments"),
         ):  # fmt: skip
             decision, args = check_arguments(name, params)
             self.assertFalse(decision.allowed, (name, params))
             self.assertEqual(decision.code, "args_not_valid", (name, params))
-            self.assertEqual(args, {}, (name, params))
+            # Exactly which argument, and nothing else: never a value or a made-up name.
+            self.assertEqual(args, {"argument": argument}, (name, params))
+
+    def test_already_collected_is_allowed_within_limits_and_only_counted(self):
+        items = ["made-up item one", "made-up item two", "https://shop.example.com/made-up"]
+        decision, args = check_arguments("extract", {"query": "q", "already_collected": items})
+        self.assertTrue(decision.allowed)
+        self.assertEqual(args, {"query": "q", "already_collected_count": 3})
+        for collected in (["x"] * 100, ["x" * 500]):
+            decision, args = check_arguments("extract", {"query": "q", "already_collected": collected})
+            self.assertTrue(decision.allowed)
+            self.assertEqual(args["already_collected_count"], len(collected))
+        # An empty list is allowed and nothing is recorded for it.
+        self.assertEqual(
+            check_arguments("extract", {"query": "q", "already_collected": []})[1], {"query": "q"}
+        )
 
     def test_a_recorded_address_holds_no_control_character(self):
         decision, args = check_arguments("navigate", {"url": "https://shop.example.com/a\x00b\x1fc\ud800"})

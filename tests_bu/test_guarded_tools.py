@@ -278,8 +278,11 @@ class GuardedToolsTest(unittest.TestCase):
         ):
             self.state.refused_in_a_row = 0
             row = self.refused(FakeSession(), code, "navigate", **params)
-            if "url" in params and code != "args_not_valid":
+            if code != "args_not_valid":
                 self.assertEqual(row["args_redacted"], {"url": params["url"]})
+            else:
+                argument = "new_tab" if "new_tab" in params else "url"
+                self.assertEqual(row["args_redacted"], {"argument": argument})
         self.assertEqual(self.state.page_loads, 0)
 
     def test_a_click_on_a_same_site_link_opens_its_address_and_runs_no_click(self):
@@ -352,7 +355,8 @@ class GuardedToolsTest(unittest.TestCase):
         self.state.refused_in_a_row = 0
         session = FakeSession(elements={7: button("Next")})
         row = self.refused(session, "args_not_valid", "click", coordinate_x=10, coordinate_y=20)
-        self.assertEqual(row["args_redacted"], {})
+        # The check meets the argument names it does not know before it looks for an index.
+        self.assertEqual(row["args_redacted"], {"argument": "unknown"})
         self.state.refused_in_a_row = 0
         self.refused(session, "element_not_found", "click", index=99)
         self.state.refused_in_a_row = 0
@@ -382,18 +386,46 @@ class GuardedToolsTest(unittest.TestCase):
             self.assertEqual(row["args_redacted"], {"role": "input", "name": ""})
         self.assertNotIn(marker, json.dumps(self.state.trace))
 
-    def test_arguments_outside_their_rule_are_refused(self):
-        for name, params in (
-            ("scroll", {"pages": 1000}),
-            ("wait", {"seconds": 3600}),
-            ("extract", {"query": "links", "output_schema": {"type": "object"}}),
-            ("extract", {"query": "q" * 5000}),
-            ("done", {"data": {"summary": "x"}, "files_to_display": ["made-up.txt"]}),
-            ("scroll", {"down": True, "speed": 9}),
-        ):
+    def test_arguments_outside_their_rule_are_refused_and_the_row_names_the_argument(self):
+        for name, params, argument in (
+            ("scroll", {"pages": 1000}, "pages"),
+            ("wait", {"seconds": 3600}, "seconds"),
+            ("extract", {"query": "links", "output_schema": {"type": "object"}}, "output_schema"),
+            ("extract", {"query": "q" * 5000}, "query"),
+            ("done", {"data": {"summary": "x"}, "files_to_display": ["made-up.txt"]}, "files_to_display"),
+            ("scroll", {"down": True, "made_up_speed": 9}, "unknown"),
+            ("extract", {"query": "q", "already_collected": ["MARKER-ITEM"] * 101}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": ["MARKER-ITEM" + "x" * 490]}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": ["MARKER-ITEM", 5]}, "already_collected"),
+            ("extract", {"query": "q", "already_collected": "MARKER-ITEM"}, "already_collected"),
+        ):  # fmt: skip
             self.state.refused_in_a_row = 0
             row = self.refused(FakeSession(), "args_not_valid", name, **params)
-            self.assertEqual(row["args_redacted"], {})
+            self.assertEqual(row["args_redacted"], {"argument": argument})
+        trace = json.dumps(self.state.trace)
+        self.assertNotIn("made_up_speed", trace)  # never a name the model made up
+        self.assertNotIn("MARKER-ITEM", trace)  # never a value
+
+    def test_extract_with_already_collected_records_the_count_and_no_item(self):
+        items = ["MARKER-ITEM one", "MARKER-ITEM two", f"{HOME}MARKER-ITEM"]
+        self.act(FakeSession(), "extract", query="more products", already_collected=items)
+        self.assertEqual(self.executed, ["extract"])
+        self.assertEqual(self.executed_params[0]["already_collected"], items)
+        row = self.state.trace[-1]
+        self.assertEqual((row["allowed"], row["reason_code"]), (True, None))
+        self.assertEqual(
+            row["args_redacted"], {"query": "more products", "already_collected_count": 3}
+        )
+        self.assertNotIn("MARKER-ITEM", json.dumps(self.state.trace))
+
+    def test_a_button_tied_to_a_form_by_its_form_attribute_is_refused(self):
+        outside = FakeNode("div", parent=FakeNode("body"))
+        tied = button("Next", parent=outside, form="made-up-form")
+        self.refused(FakeSession(elements={7: tied}), "button_in_form", "click", index=7)
+        # The same button with no form attribute can be pressed.
+        self.act(FakeSession(elements={7: button("Next", parent=outside)}), "click", index=7)
+        self.assertEqual(self.executed, ["click"])
+        self.assertIs(self.state.trace[-1]["allowed"], True)
 
     def test_allowed_actions_record_their_arguments(self):
         session = FakeSession()
