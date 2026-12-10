@@ -214,6 +214,12 @@ class EventsFromReplyTest(unittest.TestCase):
             got = extraction.events[0]["payload"]["price"] if extraction.events else None
             self.assertEqual(got, stored, (name, price))
 
+    def test_more_than_4_characters_after_the_number_is_not_a_price(self):
+        page = "Order date 2026-11-03\nDesk Lamp\t2 days to ship\n"
+        extraction = read(reply([item("Desk Lamp", 1, "2")], "2026-11-03"), page)
+        self.assertEqual(extraction.order_date, date(2026, 11, 3))  # the date was read
+        self.assertEqual((extraction.events, extraction.items_kept, extraction.items_dropped), ([], 0, 1))
+
     def test_a_second_item_with_the_same_key_is_dropped(self):
         twice = [item("Thor Hammer", 1, "$ 11.14"), item("thor hammer", 5, "$ 11.14")]
         extraction = read(reply(twice))

@@ -845,6 +845,14 @@ class ExtractingJobTest(ReadingCase):
         self.worker_result, self.answers = worker_result("failed", order_pages_opened=3), [REPLY_1, REPLY_2]
         self.assertEqual(self.read().reason_code, "reader_not_finished")
 
+    def test_order_pages_opened_of_true_with_no_page_held_ends_done(self):
+        # A boolean is not a whole number: it is read as 0, not as 1 page opened.
+        self.pages_given = []
+        self.worker_result = worker_result("ok", order_pages_opened=True)
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual((job.events, job.counts["pages_read"], self.callers_made), ([], 0, 0))
+
     def test_order_pages_opened_that_is_not_a_whole_number_is_read_as_0(self):
         for value in ("missing", True, "3", 3.0, None, [3]):
             result = worker_result("ok", order_pages_opened=value)
