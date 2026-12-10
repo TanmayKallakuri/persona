@@ -4,19 +4,15 @@
 # Roles that read a user's own data. They may only use a private provider.
 private_only_roles = ["account_reader", "extractor"]
 
+# A role may name a rule from persona/rules.py in place of a model: "rule:<name>".
 [roles]
-main = "deepseek-v4-1-flash"
+main = "rule:first_job"
 site_mapper = "deepseek-v4-1-flash"
 account_reader = "deepseek-v4-1-flash"
 extractor = "deepseek-v4-1-flash"
 
-# private: true when the provider is an attested enclave.
-# api_key_setting: the Config field that holds the provider's key.
-[providers.tinfoil]
-private = true
-api_key_setting = "tinfoil_api_key"
-
-# Prices are US dollars per million tokens.
+# Prices are US dollars per million tokens. The providers are listed in code, in PROVIDERS
+# in persona/models.py.
 [models."deepseek-v4-1-flash"]
 provider = "tinfoil"
 input_usd_per_million = 0.60

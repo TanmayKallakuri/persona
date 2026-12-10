@@ -15,10 +15,12 @@ import json
 import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from persona.config import Config
-from persona.models import Models, ModelsError, Provider
+from persona.models import RULE_PREFIX, Models, ModelsError, Provider
+from persona.rules import RULES
 from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 TOKEN_HEADER = "x-gateway-token"
@@ -60,15 +62,32 @@ def tinfoil_caller(api_key: str) -> ModelCaller:
     return call
 
 
-# One caller function per provider: provider name -> (api key -> ModelCaller).
-PROVIDER_CALLERS: dict[str, Callable[[str], ModelCaller]] = {"tinfoil": tinfoil_caller}
+def rule_caller(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
+    """Run the rule named after "rule:" and return its text shaped like a chat completion.
+
+    No tokens are used, so a rule goes through the spend guard and the gateway as a model
+    does and costs nothing.
+    """
+    text = RULES[model_id.removeprefix(RULE_PREFIX)](messages)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+        usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0),
+    )
+
+
+# One caller function per provider: provider name -> (api key or None -> ModelCaller).
+PROVIDER_CALLERS: dict[str, Callable[[Any], ModelCaller]] = {
+    "tinfoil": tinfoil_caller,
+    "rule": lambda _no_key: rule_caller,
+}
 
 
 def caller_for(provider: Provider, config: Config) -> ModelCaller:
     """The caller for a provider, given its key from the Config field the provider names."""
     if provider.name not in PROVIDER_CALLERS:
         raise ModelsError(f"There is no caller function for the provider {provider.name!r}.")
-    return PROVIDER_CALLERS[provider.name](getattr(config, provider.api_key_setting))
+    key = getattr(config, provider.api_key_setting) if provider.api_key_setting else None
+    return PROVIDER_CALLERS[provider.name](key)
 
 
 class Gateway:
