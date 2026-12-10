@@ -37,6 +37,20 @@ CAPTCHA_FRAME = (
     'iframe[src*="challenges.cloudflare.com"]:visible'
 )
 
+# Types into a field only when the field's own document is https on the host and port.
+# The check and the typing are one call inside that document.
+_TYPE_JS = """(field, [value, host, port]) => {
+  const here = field.ownerDocument.location;
+  if (here.protocol !== 'https:' || here.hostname !== host || here.port !== port) return 'wrong_host';
+  if (field.disabled || field.readOnly) return 'not_editable';
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  field.focus();
+  setter.call(field, value);
+  field.dispatchEvent(new Event('input', {bubbles: true}));
+  field.dispatchEvent(new Event('change', {bubbles: true}));
+  return 'typed';
+}"""
+
 # The type of each matched field, in the order the fields stand on the page.
 _FIELD_TYPES_JS = "fields => fields.map((field) => field.type)"
 # Is any of the visible fields a field for a one-time code.
@@ -107,11 +121,22 @@ def _address_for_trace(page) -> str:
         return ""
 
 
-def _on_host(url: str, host: str) -> bool:
-    """Is the address https on exactly this host."""
+def _port_of(url: str) -> str:
+    """The address's port as text, or "" when it names none or 443."""
+    port = urlsplit(url).port
+    return "" if port in (None, 443) else str(port)
+
+
+def _on_host(url: str, host: str, port: str | None = None) -> bool:
+    """Is the address https on exactly this host, and on this port when one is given."""
     try:
         parts = urlsplit(url)
-        return parts.scheme == "https" and bool(host) and (parts.hostname or "").lower() == host
+        return (
+            parts.scheme == "https"
+            and bool(host)
+            and (parts.hostname or "").lower() == host
+            and (port is None or _port_of(url) == port)
+        )
     except ValueError:
         return False
 
@@ -142,9 +167,24 @@ def _captcha_visible(page) -> bool:
     return page.locator(CAPTCHA_FRAME).count() > 0
 
 
-def _require_host(page, host: str) -> None:
-    if not _on_host(page.url, host):
+def _require_host(page, host: str, port: str) -> None:
+    if not _on_host(page.url, host, port):
         raise _Stop("signin_wrong_host")
+
+
+def _type(locator, value: str, host: str, port: str):
+    """Type the value into the one field the locator matches, and return the field's handle.
+
+    The field's own document checks its address and types in the same call, so the page
+    cannot move between the check and the typing.
+    """
+    handle = locator.element_handle()  # raises when more than one element matches
+    answer = handle.evaluate(_TYPE_JS, [value, host, port])
+    if answer == "wrong_host":
+        raise _Stop("signin_wrong_host")
+    if answer != "typed":
+        raise _Stop("signin_form_unclear")
+    return handle
 
 
 def sign_in(page, login: Login, site_host: str) -> SignInResult:
@@ -163,12 +203,12 @@ def sign_in(page, login: Login, site_host: str) -> SignInResult:
 
 
 def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
-    signin_host = host_of(login.signin_url)
-
     # 1 to 3: open the sign-in address. Nothing is typed on another host or on a block.
     trace.begin("signin_open", login.signin_url)
+    signin_host = host_of(login.signin_url)
+    signin_port = _port_of(login.signin_url)
     response = page.goto(login.signin_url)
-    _require_host(page, signin_host)
+    _require_host(page, signin_host, signin_port)
     status = response.status if response is not None else 0
     if status in (403, 429):
         raise _Stop(f"http_{status}")
@@ -192,9 +232,8 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
         raise _Stop("signin_form_unclear")
 
     # 5: type the username, then the password, and press Enter in the password field.
-    _require_host(page, signin_host)
-    username_field = page.locator(TEXT_FIELD).first
-    username_field.fill(login.username)
+    _require_host(page, signin_host, signin_port)
+    username_field = _type(page.locator(TEXT_FIELD).first, login.username, signin_host, signin_port)
     if two_steps:
         username_field.press("Enter")
         _settle(page)
@@ -202,13 +241,14 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
 
     trace.begin("signin_fill_password")
     if two_steps:
-        _require_host(page, signin_host)
+        _require_host(page, signin_host, signin_port)
+        if _captcha_visible(page):
+            raise _Stop("captcha")
         _wait_for(page, PASSWORD_FIELD)
         if page.locator(PASSWORD_FIELD).count() != 1:
             raise _Stop("signin_form_unclear")
-    _require_host(page, signin_host)
-    password_field = page.locator(PASSWORD_FIELD)
-    password_field.fill(login.password)
+    _require_host(page, signin_host, signin_port)
+    password_field = _type(page.locator(PASSWORD_FIELD), login.password, signin_host, signin_port)
     trace.end()
 
     trace.begin("signin_submit")

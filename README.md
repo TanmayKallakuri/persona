@@ -112,7 +112,10 @@ The rule: sign-in is done by code in the main process, before any worker or mode
 ```
 .venv/Scripts/python -m unittest discover -s tests
 .venv-bu/Scripts/python -m unittest discover -s tests_bu
+.venv/Scripts/python -m unittest discover -s tests_browser
 ```
+
+`tests_browser` runs the sign-in filler in a local headless Chrome against made-up pages on made-up hosts. It answers every request itself, and is skipped when no local Chrome is found.
 
 ## Ground rules
 
