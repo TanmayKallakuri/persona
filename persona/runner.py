@@ -23,10 +23,10 @@ WORKER_TIMEOUT_SECONDS = 20 * 60
 WORKER_MODEL_TIMEOUT_SECONDS = 90
 
 # The operating-system variables a Python process needs to start. No keys, and none of
-# the proxy or certificate variables from CLAUDE.md rule 9.
+# the proxy or certificate variables from CLAUDE.md rule 9. The temp folder is set per run.
 _OS_VARIABLES = (
-    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
-    "HOMEPATH", "APPDATA", "LOCALAPPDATA", "HOME", "TMPDIR", "LANG",
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "USERPROFILE", "HOMEDRIVE",
+    "HOMEPATH", "APPDATA", "LOCALAPPDATA", "HOME", "LANG",
 )  # fmt: skip
 
 
@@ -44,6 +44,10 @@ class WorkerRun:
 def worker_python() -> Path:
     folder = REPO_ROOT / ".venv-bu"
     return folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def worker_temp_folder(workdir: Path) -> Path:
+    return workdir / "tmp"
 
 
 def worker_environment(
@@ -66,7 +70,11 @@ def worker_environment(
         BROWSER_USE_VERSION_CHECK="false",
         BROWSER_USE_CONFIG_DIR=str(workdir / "browser-use-config"),
         PYTHONUTF8="1",
+        NO_PROXY="127.0.0.1,localhost",
     )
+    # The worker's temp folder is inside the run folder, which is deleted after the run.
+    temp = str(worker_temp_folder(workdir))
+    env.update(TEMP=temp, TMP=temp, TMPDIR=temp)
     return env
 
 
@@ -95,6 +103,7 @@ def run_worker(
         kernel_browser(config.kernel_api_key) as cdp_url,
     ):
         workdir = Path(folder)
+        worker_temp_folder(workdir).mkdir()
         log_path = workdir / "worker.log"
         timed_out = False
         with log_path.open("wb") as log:

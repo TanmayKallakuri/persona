@@ -22,7 +22,7 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(sorted(tools.registry.registry.actions), sorted(KEEP_ACTIONS))
         self.assertEqual(
             sorted(KEEP_ACTIONS),
-            ["click", "done", "extract", "find_text", "go_back", "navigate", "scroll", "wait"],
+            ["click", "done", "extract", "navigate", "scroll", "wait"],
         )
 
 

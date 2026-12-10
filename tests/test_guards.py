@@ -1,7 +1,15 @@
 import sys
 import unittest
 
-from persona.guards import block_kind, check_click, check_navigate
+from persona.guards import (
+    NAVIGATION_BUTTON_NAMES,
+    REASON_CODES,
+    block_kind,
+    check_arguments,
+    check_click,
+    check_landing,
+    check_navigate,
+)
 
 HOST = "shop.example.com"
 PAGE = "https://shop.example.com/products"
@@ -25,6 +33,38 @@ class NavigateGuardTest(unittest.TestCase):
             "https://shop.example.com/address/delete?id=2",
         ):
             self.assertFalse(check_navigate(url, HOST).allowed, url)
+
+    def test_http_is_refused_with_its_code(self):
+        decision = check_navigate("http://shop.example.com/account", HOST)
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.code, "url_not_https")
+
+    def test_each_refusal_returns_its_code(self):
+        for url, code in (
+            ("https://shop.example.com/a\\b", "url_bad_character"),
+            ("https://shop.example.com/a b", "url_bad_character"),
+            ("https://shop.example.com:port/", "url_not_parsed"),
+            ("ftp://shop.example.com/", "url_not_https"),
+            ("javascript:void(0)", "url_not_https"),
+            ("", "url_not_https"),
+            ("https://shop.example.com:8443/", "url_port"),
+            ("https://shop.example.com:80/", "url_port"),
+            ("https://other.example.com/", "url_off_site"),
+            ("https://shop.example.com/index.php?route=checkout/checkout", "url_forbidden_pattern"),
+        ):
+            decision = check_navigate(url, HOST)
+            self.assertFalse(decision.allowed, url)
+            self.assertEqual(decision.code, code, url)
+        # Nothing is trimmed: the address is judged as the value that would be opened.
+        for url, code in (
+            (" https://shop.example.com/account", "url_bad_character"),
+            ("https://shop.example.com/account\n", "url_bad_character"),
+            ("\u00a0https://shop.example.com/account", "url_not_https"),
+        ):
+            self.assertEqual(check_navigate(url, HOST).code, code, repr(url))
+        allowed = check_navigate("https://shop.example.com:443/account", HOST)
+        self.assertTrue(allowed.allowed)
+        self.assertEqual(allowed.code, "")
 
 
 class ClickGuardTest(unittest.TestCase):
@@ -51,6 +91,51 @@ class ClickGuardTest(unittest.TestCase):
         self.assertTrue(self.click(tag="button", role="button", name="Toggle menu"))
         self.assertFalse(self.click(tag="button", role="button", name="Toggle wishlist"))
         self.assertFalse(self.click(tag="button", role="button", name="Toggle navigation now"))
+
+    def code(self, **element):
+        decision = check_click(element, HOST, PAGE)
+        self.assertFalse(decision.allowed, element)
+        return decision.code
+
+    def test_each_refusal_returns_its_code(self):
+        link = {"tag": "a", "role": "link", "name": "A link"}
+        button = {"tag": "button", "role": "button"}
+        self.assertEqual(self.code(**button, name="Close", in_frame=True), "element_in_frame")
+        self.assertEqual(self.code(**link, href="/account", in_frame=True), "element_in_frame")
+        self.assertEqual(self.code(tag="input", name="Close", in_frame=True), "element_in_frame")
+        for tag in ("input", "select", "textarea", "option", "form"):
+            self.assertEqual(self.code(tag=tag, name="Next"), "element_not_clickable", tag)
+        self.assertEqual(self.code(tag="div", role="", name="Next"), "element_not_clickable")
+        self.assertEqual(self.code(tag="a", role="link", name="No href"), "element_not_clickable")
+        self.assertEqual(self.code(**link, href="/a\\b"), "url_bad_character")
+        self.assertEqual(self.code(**link, href="/account", target="_blank"), "link_new_tab")
+        self.assertEqual(self.code(**link, href="http://shop.example.com/account"), "url_not_https")
+        self.assertEqual(self.code(**link, href="javascript:void(0)"), "url_not_https")
+        self.assertEqual(self.code(**link, href="https://shop.example.com:8443/"), "url_port")
+        self.assertEqual(self.code(**link, href="https://other.example.com/"), "url_off_site")
+        self.assertEqual(self.code(**link, href="/cart/add?id=1"), "url_forbidden_pattern")
+        self.assertEqual(self.code(**link, href="#top"), "link_same_page")
+        self.assertEqual(self.code(**button, name="Add to cart"), "button_not_listed")
+        self.assertEqual(self.code(**button, name=""), "button_not_listed")
+        self.assertEqual(self.code(**button, name="Next", in_form=True), "button_in_form")
+        self.assertEqual(
+            self.code(**button, name="Next", in_form=True, type="submit"), "button_in_form"
+        )
+        self.assertTrue(check_click({**button, "name": "Next", "in_form": True, "type": "button"}, HOST, PAGE).allowed)
+
+    def test_every_listed_button_name_is_allowed_in_any_case_and_with_a_symbol(self):
+        self.assertEqual(len(NAVIGATION_BUTTON_NAMES), 15)
+        for name in NAVIGATION_BUTTON_NAMES:
+            for shown in (name, name.upper(), name.title(), f"{name} \u00bb", f"  {name}!", f"\u2630 {name}"):
+                self.assertTrue(self.click(tag="button", role="button", name=shown), shown)
+                self.assertTrue(self.click(tag="div", role="button", name=shown), shown)
+
+    def test_a_button_is_not_allowed_by_its_first_word(self):
+        for name in (
+            "Close ad", "Close account", "Accept offer", "Show password", "Next day delivery",
+            "Show", "Expand", "More options", "Menu item",
+        ):  # fmt: skip
+            self.assertEqual(self.code(tag="button", role="button", name=name), "button_not_listed", name)
 
     def test_guards_import_nothing_from_browser_use(self):
         self.assertNotIn("browser_use", sys.modules)
@@ -82,6 +167,151 @@ class BlockCheckTest(unittest.TestCase):
 
     def test_a_hidden_captcha_frame_is_not_a_block(self):
         self.assertEqual(self.page(captcha_visible=False, text_chars=0), "")
+
+
+class ArgumentsTest(unittest.TestCase):
+    def test_allowed_arguments_are_recorded_and_absent_ones_are_not(self):
+        for name, params, recorded in (
+            ("navigate", {"url": "https://shop.example.com/" + "a" * 600}, {"url": ("https://shop.example.com/" + "a" * 600)[:500]}),
+            ("navigate", {"url": "https://shop.example.com/", "new_tab": False}, {"url": "https://shop.example.com/"}),
+            ("click", {"index": 4}, {}),
+            ("scroll", {}, {}),
+            ("scroll", {"down": False, "pages": 0.5, "index": None}, {"down": False, "pages": 0.5, "index": None}),
+            ("scroll", {"pages": 10, "index": 3}, {"pages": 10, "index": 3}),
+            ("extract", {"query": "q" * 1000}, {"query": "q" * 200}),
+            (
+                "extract",
+                {"query": "links", "extract_links": True, "extract_images": False, "start_from_char": 0,
+                 "already_collected": [], "output_schema": None},
+                {"query": "links", "extract_links": True, "extract_images": False, "start_from_char": 0},
+            ),
+            ("wait", {}, {}),
+            ("wait", {"seconds": 15}, {"seconds": 15}),
+            ("done", {"data": {"summary": "secret"}}, {}),
+            ("done", {"data": {}, "success": False, "files_to_display": []}, {"success": False}),
+            ("done", {"data": {}, "files_to_display": None}, {}),
+        ):  # fmt: skip
+            decision, args = check_arguments(name, params)
+            self.assertTrue(decision.allowed, (name, params, decision.reason))
+            self.assertEqual(args, recorded, (name, params))
+
+    def test_an_unknown_or_out_of_range_argument_is_refused_not_raised(self):
+        for name, params in (
+            ("navigate", {}),
+            ("navigate", {"url": 5}),
+            ("navigate", {"url": "https://shop.example.com/", "new_tab": "yes"}),
+            ("navigate", {"url": "https://shop.example.com/", "extra": 1}),
+            ("click", {}),
+            ("click", {"index": 0}),
+            ("click", {"index": True}),
+            ("click", {"index": "4"}),
+            ("click", {"index": 4.0}),
+            ("click", {"coordinate_x": 10, "coordinate_y": 20}),
+            ("click", {"index": 4, "coordinate_x": 10}),
+            ("scroll", {"pages": 1000}),
+            ("scroll", {"pages": 0}),
+            ("scroll", {"pages": True}),
+            ("scroll", {"pages": float("nan")}),
+            ("scroll", {"pages": "2"}),
+            ("scroll", {"down": 1}),
+            ("scroll", {"index": 0}),
+            ("scroll", {"speed": 3}),
+            ("extract", {}),
+            ("extract", {"query": ""}),
+            ("extract", {"query": "q" * 1001}),
+            ("extract", {"query": ["q"]}),
+            ("extract", {"query": "q", "extract_links": "true"}),
+            ("extract", {"query": "q", "start_from_char": -1}),
+            ("extract", {"query": "q", "start_from_char": 5_000_001}),
+            ("extract", {"query": "q", "already_collected": ["x"]}),
+            ("extract", {"query": "q", "already_collected": None}),
+            ("extract", {"query": "q", "output_schema": {"type": "object"}}),
+            ("wait", {"seconds": 0}),
+            ("wait", {"seconds": 3600}),
+            ("wait", {"seconds": 2.5}),
+            ("done", {}),
+            ("done", {"data": "text"}),
+            ("done", {"data": {}, "success": "yes"}),
+            ("done", {"data": {}, "files_to_display": ["a.txt"]}),
+            ("done", {"data": {}, "text": "x"}),
+            ("scroll", None),
+            ("scroll", [1, 2]),
+        ):  # fmt: skip
+            decision, args = check_arguments(name, params)
+            self.assertFalse(decision.allowed, (name, params))
+            self.assertEqual(decision.code, "args_not_valid", (name, params))
+            self.assertEqual(args, {}, (name, params))
+
+    def test_a_recorded_address_holds_no_control_character(self):
+        decision, args = check_arguments("navigate", {"url": "https://shop.example.com/a\x00b\x1fc\ud800"})
+        self.assertTrue(decision.allowed)  # the shape is fine; check_navigate refuses the address
+        self.assertEqual(args, {"url": "https://shop.example.com/a?b?c?"})
+
+    def test_a_new_tab_and_an_unknown_action_have_their_own_codes(self):
+        decision, args = check_arguments("navigate", {"url": "https://shop.example.com/", "new_tab": True})
+        self.assertEqual((decision.allowed, decision.code), (False, "new_tab"))
+        self.assertEqual(args, {"url": "https://shop.example.com/"})
+        decision, args = check_arguments("find_text", {"text": "x"})
+        self.assertEqual((decision.allowed, decision.code, args), (False, "action_not_available", {}))
+
+
+class LandingTest(unittest.TestCase):
+    def test_a_landing_must_be_https_on_the_sites_host(self):
+        self.assertTrue(check_landing("https://shop.example.com/account", HOST).allowed)
+        self.assertTrue(check_landing("about:blank", HOST).allowed)
+        self.assertTrue(check_landing("chrome-error://chromewebdata/", HOST).allowed)
+        for url in ("http://shop.example.com/account", "https://other.example.com/", "http://[bad"):
+            decision = check_landing(url, HOST)
+            self.assertEqual((decision.allowed, decision.code), (False, "left_site"), url)
+
+
+class ReasonCodesTest(unittest.TestCase):
+    def test_every_code_fits_the_form_the_backend_accepts(self):
+        self.assertEqual(len(REASON_CODES), 21)
+        self.assertEqual(len(set(REASON_CODES)), 21)
+        for code in REASON_CODES:
+            self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
+
+    def test_every_code_the_guards_return_is_listed(self):
+        link = {"tag": "a", "role": "link", "name": "A link"}
+        button = {"tag": "button", "role": "button"}
+        decisions = [
+            check_navigate(url, HOST)
+            for url in (
+                "https://shop.example.com/a\\b", "https://shop.example.com:port/",
+                "http://shop.example.com/", "https://shop.example.com:8443/",
+                "https://other.example.com/", "https://shop.example.com/checkout",
+            )
+        ]  # fmt: skip
+        decisions += [
+            check_click(element, HOST, PAGE)
+            for element in (
+                {**button, "name": "Close", "in_frame": True},
+                {"tag": "input", "name": "Email"},
+                {"tag": "span", "name": "Next"},
+                {**link, "href": "/a\\b"},
+                {**link, "href": "/account", "target": "_blank"},
+                {**link, "href": "https://other.example.com/"},
+                {**link, "href": "#top"},
+                {**button, "name": "Buy now"},
+                {**button, "name": "Next", "in_form": True},
+            )
+        ]
+        decisions += [
+            check_arguments("navigate", {"url": "https://shop.example.com/", "new_tab": True})[0],
+            check_arguments("scroll", {"pages": 1000})[0],
+            check_arguments("evaluate", {})[0],
+            check_landing("http://shop.example.com/", HOST),
+        ]
+        codes = {decision.code for decision in decisions}
+        self.assertTrue(all(not decision.allowed for decision in decisions))
+        self.assertLessEqual(codes, set(REASON_CODES))
+        # Every code the pure guards own was produced above. The rest belong to the worker.
+        worker_codes = {
+            "element_not_found", "reply_not_valid", "check_failed", "limit_steps",
+            "limit_page_loads",
+        }  # fmt: skip
+        self.assertEqual(codes, set(REASON_CODES) - worker_codes)
 
 
 if __name__ == "__main__":

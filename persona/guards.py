@@ -2,12 +2,16 @@
 Kernel or Tinfoil.
 
 check_navigate decides whether a URL may be opened. check_click decides whether an
-element may be clicked. The worker calls them before the action runs. block_kind decides
-whether the page that just loaded is a block.
+element may be clicked. check_arguments decides whether an action's arguments may be used.
+The worker calls them before the action runs. check_landing decides whether the page that
+loaded is still on the site, and block_kind whether it is a block.
+
+Every refusal carries a reason code from REASON_CODES.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
@@ -16,14 +20,38 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 # digits removed, so "add-to-cart", "add_to_cart" and "cart/add" are all caught.
 FORBIDDEN_PATTERNS = ("addtocart", "cartadd", "checkout", "logout", "remove", "delete")
 
-# A button may be clicked only when its accessible name starts with one of these words
-# and is at most three words long.
-NAVIGATION_BUTTON_WORDS = (
-    "menu", "more", "next", "previous", "show", "expand", "close", "dismiss", "accept",
+# A button may be clicked only when its name is exactly one of these, after the name is
+# lower-cased and reduced to its words of letters joined by single spaces.
+NAVIGATION_BUTTON_NAMES = (
+    "menu", "open menu", "toggle menu", "toggle navigation", "close", "dismiss", "accept",
+    "accept all", "accept cookies", "accept all cookies", "more", "show more", "load more",
+    "next", "previous",
 )  # fmt: skip
 
-# Buttons with exactly one of these names (letter case and spacing aside) may also be clicked.
-NAVIGATION_BUTTON_NAMES = ("toggle navigation", "toggle menu")
+# Why a step was refused. Stored on the trace row as reason_code.
+REASON_CODES = (
+    "url_bad_character",  # the address holds a backslash, a space or a control character
+    "url_not_parsed",  # the address cannot be parsed
+    "url_not_https",  # the scheme is not https
+    "url_port",  # the address names another port
+    "url_off_site",  # the address is on another host
+    "url_forbidden_pattern",  # the address matches a forbidden pattern
+    "new_tab",  # navigate asked for a new tab
+    "element_not_found",  # no element has that index
+    "element_in_frame",  # the element is inside a frame
+    "element_not_clickable",  # a form control, or neither a link nor a button
+    "link_new_tab",  # the link opens in another tab or frame
+    "link_same_page",  # the link does not open another page
+    "button_not_listed",  # the button's name is not on the list
+    "button_in_form",  # the button would submit a form
+    "args_not_valid",  # an argument is not known, or is outside its rule
+    "action_not_available",  # the action is not on the keep list
+    "reply_not_valid",  # the model's reply did not match the reply schema
+    "check_failed",  # the guard raised while checking
+    "limit_steps",  # the step limit is reached
+    "limit_page_loads",  # the page load limit is reached
+    "left_site",  # the page that loaded is not https on the site's host
+)
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.
 CAPTCHA_BLOCK_TEXT_CHARS = 200
@@ -32,11 +60,21 @@ CAPTCHA_BLOCK_TEXT_CHARS = 200
 # does neither. A URL holding any of them is refused before it is parsed.
 _UNSAFE_URL_CHARACTERS = re.compile(r"[\\\x00-\x20\x7f]")
 
+# Never stored in a trace row: control characters and lone surrogates, which the database
+# cannot hold as JSON text.
+_NOT_STORED = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]")
+
+
+def text_for_trace(text: str, limit: int) -> str:
+    """The first characters of a text, safe to store in a trace row."""
+    return _NOT_STORED.sub("?", text[:limit])
+
 
 @dataclass(frozen=True)
 class Decision:
     allowed: bool
     reason: str = ""
+    code: str = ""  # one of REASON_CODES when refused, empty when allowed
 
 
 def host_of(url: str) -> str:
@@ -44,67 +82,216 @@ def host_of(url: str) -> str:
 
 
 def check_navigate(url: str, site_host: str) -> Decision:
-    """A URL may be opened when it is on the site's own host and matches no forbidden pattern."""
-    url = url.strip()
+    """A URL may be opened when it is https, on the site's own host, and matches no
+    forbidden pattern.
+
+    The address is judged as it stands, with nothing trimmed: it is the value that is opened.
+    """
     if _UNSAFE_URL_CHARACTERS.search(url):
-        return Decision(False, "the URL holds a backslash, a space or a control character")
+        return Decision(
+            False, "the URL holds a backslash, a space or a control character", "url_bad_character"
+        )
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError:
-        return Decision(False, "the URL cannot be parsed")
-    if parts.scheme not in ("http", "https"):
-        return Decision(False, "only http and https URLs can be opened")
-    if port not in (None, 80, 443):
-        return Decision(False, "the URL uses another port")
+        return Decision(False, "the URL cannot be parsed", "url_not_parsed")
+    if parts.scheme != "https":
+        return Decision(False, "only https URLs can be opened", "url_not_https")
+    if port not in (None, 443):
+        return Decision(False, "the URL uses another port", "url_port")
     if (parts.hostname or "").lower() != site_host.lower():
-        return Decision(False, f"the URL is not on {site_host}")
+        return Decision(False, f"the URL is not on {site_host}", "url_off_site")
     rest = unquote(unquote(f"{parts.path}?{parts.query}#{parts.fragment}")).lower()
     squashed = re.sub(r"[^a-z0-9]", "", rest)
     for pattern in FORBIDDEN_PATTERNS:
         if pattern in squashed:
-            return Decision(False, f"the URL matches the forbidden pattern '{pattern}'")
+            return Decision(
+                False, f"the URL matches the forbidden pattern '{pattern}'", "url_forbidden_pattern"
+            )
     return Decision(True)
+
+
+def is_link(element: dict) -> bool:
+    """An <a> element with an href. A click on one is checked, and opened, as an address."""
+    return (element.get("tag") or "").lower() == "a" and bool((element.get("href") or "").strip())
+
+
+def link_address(element: dict, page_url: str) -> str:
+    """The absolute address a link opens: the value that is checked and then opened."""
+    return urljoin(page_url, (element.get("href") or "").strip())
+
+
+def button_name(name: str) -> str:
+    """Lower-cased and reduced to its words of letters: "Next \u00bb" is "next"."""
+    return " ".join(re.findall(r"[a-z]+", name.lower()))
 
 
 def check_click(element: dict, site_host: str, page_url: str) -> Decision:
     """A click is allowed on a same-host link or on a navigation button, and on nothing else.
 
-    element holds: tag, role, name (accessible name), href, target, type, in_form.
+    element holds: tag, role, name, href, target, type, in_form, in_frame.
     """
     tag = (element.get("tag") or "").lower()
     role = (element.get("role") or "").lower()
     name = (element.get("name") or "").strip()
     href = (element.get("href") or "").strip()
 
-    if tag in ("input", "select", "textarea", "option", "form"):
-        return Decision(False, f"a <{tag}> element cannot be clicked")
+    if element.get("in_frame"):
+        return Decision(False, "an element inside a frame cannot be clicked", "element_in_frame")
 
-    if tag == "a" and href:
+    if tag in ("input", "select", "textarea", "option", "form"):
+        return Decision(False, f"a <{tag}> element cannot be clicked", "element_not_clickable")
+
+    if is_link(element):
         if _UNSAFE_URL_CHARACTERS.search(href):
-            return Decision(False, "the link holds a backslash, a space or a control character")
+            return Decision(
+                False,
+                "the link holds a backslash, a space or a control character",
+                "url_bad_character",
+            )
         if (element.get("target") or "").lower() not in ("", "_self"):
-            return Decision(False, "the link opens in another tab or frame")
-        target = urljoin(page_url, href)
+            return Decision(False, "the link opens in another tab or frame", "link_new_tab")
+        target = link_address(element, page_url)
         decision = check_navigate(target, site_host)
         if not decision.allowed:
-            return Decision(False, f"the link is refused: {decision.reason}")
+            return Decision(False, f"the link is refused: {decision.reason}", decision.code)
         if urldefrag(target).url == urldefrag(page_url).url:
-            return Decision(False, "the link does not open another page")
+            return Decision(False, "the link does not open another page", "link_same_page")
         return Decision(True)
 
     if tag == "button" or role == "button":
-        words = re.findall(r"[a-z]+", name.lower())
-        by_name = " ".join(name.lower().split()) in NAVIGATION_BUTTON_NAMES
-        by_word = bool(words) and words[0] in NAVIGATION_BUTTON_WORDS and len(words) <= 3
-        if not (by_name or by_word):
-            return Decision(False, "the button's name is not on the navigation allowlist")
+        if button_name(name) not in NAVIGATION_BUTTON_NAMES:
+            return Decision(
+                False, "the button's name is not on the navigation allowlist", "button_not_listed"
+            )
         button_type = (element.get("type") or "").lower()
         if element.get("in_form") and button_type in ("", "submit"):
-            return Decision(False, "the button would submit a form")
+            return Decision(False, "the button would submit a form", "button_in_form")
         return Decision(True)
 
-    return Decision(False, "only same-site links and navigation buttons can be clicked")
+    return Decision(
+        False, "only same-site links and navigation buttons can be clicked", "element_not_clickable"
+    )
+
+
+def _whole(value: object, low: int, high: int | None = None) -> bool:
+    """A whole number in the range. True and False are not numbers here."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return False
+    return value >= low and (high is None or value <= high)
+
+
+def _bad_arguments(why: str) -> tuple[Decision, dict]:
+    return Decision(False, f"the arguments are not valid: {why}", "args_not_valid"), {}
+
+
+def check_arguments(name: str, params: object) -> tuple[Decision, dict]:
+    """Check a kept action's arguments. Return (decision, what the trace row records).
+
+    The arguments are untrusted: a wrong type is refused, never raised. An argument that
+    is absent keeps Browser Use's default and is not recorded. For navigate this checks
+    the shape only; check_navigate decides on the address.
+    """
+    allowed_names = {
+        "navigate": ("url", "new_tab"),
+        "click": ("index",),
+        "scroll": ("down", "pages", "index"),
+        "extract": (
+            "query", "extract_links", "extract_images", "start_from_char", "already_collected",
+            "output_schema",
+        ),
+        "wait": ("seconds",),
+        "done": ("data", "success", "files_to_display"),
+    }.get(name)  # fmt: skip
+    if allowed_names is None:
+        return Decision(False, f"the action '{name}' is not available", "action_not_available"), {}
+    if not isinstance(params, dict):
+        return _bad_arguments("they are not an object")
+    for key in params:
+        if key not in allowed_names:
+            return _bad_arguments("an argument is not known")
+
+    def is_flag(key: str) -> bool:
+        return key not in params or isinstance(params[key], bool)
+
+    if name == "navigate":
+        url = params.get("url")
+        if not isinstance(url, str):
+            return _bad_arguments("url is not text")
+        recorded = {"url": text_for_trace(url, 500)}
+        if not is_flag("new_tab"):
+            return _bad_arguments("new_tab is not true or false")
+        if params.get("new_tab"):
+            return Decision(False, "new tabs are not available", "new_tab"), recorded
+        return Decision(True), recorded
+
+    if name == "click":
+        if not _whole(params.get("index"), 1):
+            return _bad_arguments("index is not a whole number, 1 or more")
+        return Decision(True), {}
+
+    if name == "scroll":
+        if not is_flag("down"):
+            return _bad_arguments("down is not true or false")
+        if "pages" in params:
+            pages = params["pages"]
+            if isinstance(pages, bool) or not isinstance(pages, (int, float)):
+                return _bad_arguments("pages is not a number")
+            if not math.isfinite(pages) or not 0.1 <= pages <= 10:
+                return _bad_arguments("pages is not from 0.1 to 10")
+        if params.get("index") is not None and not _whole(params["index"], 1):
+            return _bad_arguments("index is not a whole number, 1 or more")
+        return Decision(True), {key: params[key] for key in ("down", "pages", "index") if key in params}
+
+    if name == "extract":
+        query = params.get("query")
+        if not isinstance(query, str) or not 1 <= len(query) <= 1000:
+            return _bad_arguments("query is not text of 1 to 1,000 characters")
+        if not is_flag("extract_links") or not is_flag("extract_images"):
+            return _bad_arguments("extract_links or extract_images is not true or false")
+        if "start_from_char" in params and not _whole(params["start_from_char"], 0, 5_000_000):
+            return _bad_arguments("start_from_char is not a whole number from 0 to 5,000,000")
+        if "already_collected" in params and params["already_collected"] != []:
+            return _bad_arguments("already_collected is not empty")
+        if params.get("output_schema") is not None:
+            return _bad_arguments("output_schema is not available")
+        recorded = {"query": text_for_trace(query, 200)}
+        for key in ("extract_links", "extract_images", "start_from_char"):
+            if key in params:
+                recorded[key] = params[key]
+        return Decision(True), recorded
+
+    if name == "wait":
+        if "seconds" in params and not _whole(params["seconds"], 1, 15):
+            return _bad_arguments("seconds is not a whole number from 1 to 15")
+        return Decision(True), {key: params[key] for key in ("seconds",) if key in params}
+
+    # done
+    if not isinstance(params.get("data"), dict):
+        return _bad_arguments("data is not an object")
+    if not is_flag("success"):
+        return _bad_arguments("success is not true or false")
+    if params.get("files_to_display") not in (None, []):
+        return _bad_arguments("files_to_display is not empty")
+    return Decision(True), {key: params[key] for key in ("success",) if key in params}
+
+
+def check_landing(url: str, site_host: str) -> Decision:
+    """After a page load: an address that starts with http must be https on the site's host.
+
+    Other landings, such as about:blank or a browser error page, are not judged here.
+    """
+    if not url.startswith("http"):
+        return Decision(True)
+    try:
+        parts = urlsplit(url)
+        on_site = parts.scheme == "https" and (parts.hostname or "").lower() == site_host.lower()
+    except ValueError:
+        on_site = False
+    if on_site:
+        return Decision(True)
+    return Decision(False, f"the page that loaded is not https on {site_host}", "left_site")
 
 
 def block_kind(probe: dict) -> str:

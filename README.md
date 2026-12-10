@@ -7,7 +7,7 @@ https://claude.ai/artifact/5deYzCRSiNeqmrk8s8F9QT
 
 ## Status
 
-Step 3 of 10: site understanding. `scripts/understand_site.py` sends an agent to a shopping site, signed out, and stores a proposed site record plus a trace of every step. Step 3b made the models swappable: each role's model is set in `models.toml`.
+Step 3 of 10: site understanding. `scripts/understand_site.py` sends an agent to a shopping site, signed out, and stores a proposed site record plus a trace of every step. Step 3b made the models swappable: each role's model is set in `models.toml`. Step C1 tightened the tool layer: six actions, `https` only, a stored reason code for every refused step, and a short system prompt of our own in place of Browser Use's.
 
 ## Setup
 
@@ -44,10 +44,14 @@ The sites are `lambdatest-playground`, `practicesoftwaretesting` and `automation
 
 1. Starts one Kernel cloud browser (headless, stealth off) and a model gateway on `127.0.0.1`.
 2. Launches the worker, which attaches Browser Use to that browser. Every model call goes through the gateway to the model of the `site_mapper` role, inside the spend guard.
-3. Lets the agent navigate and read only. It can open same-site links and press navigation buttons. It cannot type, submit, run JavaScript or leave the site.
-4. Checks the site record and sends it, with the trace, to the ingest endpoint.
+3. Lets the agent navigate and read only. Its actions are `navigate`, `click`, `scroll`, `extract`, `wait` and `done`, and the arguments of each are checked before it runs.
+   - Addresses must be `https` on the site's own host. A page that lands anywhere else is left at once.
+   - A click on a same-site link opens the link's address and does not run the page's click handlers. Otherwise only a button with one of a short list of exact names can be pressed, such as "menu", "close", "accept", "more", "next" or "previous". Nothing inside a frame can be clicked.
+   - It cannot type, submit, search, go back, open tabs, run JavaScript or leave the site.
+   - A refused step is not run. Its trace row carries a reason code such as `url_off_site` or `button_not_listed`. The codes are listed in `persona/guards.py`.
+4. Stamps the site record with the date and the collector order, checks it, and sends it, with the trace, to the ingest endpoint.
 
-It prints the role and model, the step counts, the tokens, the cost and the stored site record. A block ends the run, stores a danger row and is not retried. A block is HTTP 403 or 429, a challenge page, or a CAPTCHA that stands in the way: its frame is visible and the page shows under 200 characters of other text. A CAPTCHA widget on a normal page is not a block.
+It prints the role and model, the step counts, the refused steps per reason code, the tokens, the cost and the stored site record. A block ends the run, stores a danger row and is not retried. A block is HTTP 403 or 429, a challenge page, or a CAPTCHA that stands in the way: its frame is visible and the page shows under 200 characters of other text. A CAPTCHA widget on a normal page is not a block.
 
 `python scripts/hello.py` is the step 1 check: it reads the title of example.com in a Kernel browser and asks the model of the `main` role to describe it.
 
