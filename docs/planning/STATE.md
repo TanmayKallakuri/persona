@@ -1,0 +1,175 @@
+# Where the work stands
+
+Written by the planning chat for itself, so the work can be picked up after its memory of
+the conversation is cut. Last updated: 10 December 2026, 7:45 pm Pacific.
+
+The build spec is the Claude Doc "Persona build spec". This file is the working state
+around it: what is in flight, what waits on a person, and how the reviews are done.
+
+## Roles
+
+- Phoenix and his co-founder Sidd make the product calls.
+- The planning chat is the builder: it writes the spec, the briefs and the paste for
+  Claude Code, maintains `supabase/` and `docs/`, reviews every step, and says plainly
+  when something will not work.
+- Claude Code builds the code on Phoenix's Windows laptop, one branch per step.
+
+## Rules that always hold
+
+- Passwords, API keys and verification codes never go into the chat or to a model.
+  Phoenix runs `scripts/set_login.py` himself.
+- A live run happens only on Phoenix's word. Merges happen only on his yes for the named
+  pull requests.
+- No stealth, chosen proxy, fingerprint spoofing or CAPTCHA solving. A block stops the
+  run and nobody builds around it.
+- A real account is read only for a site a founder named, and only a founder's own
+  account.
+- Database checks on real data are by count and shape only.
+- Free tiers first. Browser Use stays. Every model is swappable per role.
+- Claude Code prompts are scoped, and end with "DO NOT add new features" and "Do not
+  merge any pull request".
+- Phoenix's reading preferences: plain words, no double dashes, no emojis, no unasked
+  suggestions. When a fact is missing, ask him or give him a prompt to pull it.
+
+## Where things are
+
+- Repo: `TanmayKallakuri/persona`. Main is at `7d867b6`.
+- Briefs: branch `step-3-brief`, under `docs/steps/` (pull request 3, never merged on
+  purpose so far). Claude Code reads a brief with
+  `git show origin/step-3-brief:docs/steps/<file>`.
+- Spec: Claude Doc id `258278e7-acd7-40aa-a1ea-4e26dc788190`. Tabs: the main tab (body
+  node `4ba9d602-ea38`), "Skeleton council" (body node `dba63b48-2e57`, the build-order
+  table with the row for each step) and "Encryption research" (tab `4fd2f2fe-d39d`).
+- Supabase project `persona`, id `ruvbwscqoueqjmecnrmo`. Two Edge Functions, `ingest` and
+  `dream`, both byte for byte the copies in main as of 10 December.
+- Founder user in the database: `582f389f-353a-4cdc-bd07-af3a8bfe7772`.
+
+## What is built
+
+The council's build order A to F is merged. From main the whole chain runs: sign-in by
+code, a rule that walks the approved account pages through Browser Use, extraction by
+DeepSeek on Tinfoil, storage with a duplicate check.
+
+- Step F2 ran live on the practice store on 10 December: 10 purchase events from six
+  invoice pages, and a second dream stored none again.
+- The database holds 177 events (167 Amazon searches from the export, 10 practice-store
+  purchases), 4 dreams and 5 jobs.
+- The practice store's page says it is a demo. A check with that wording removed from the
+  test pages gave the same result: 20 of 20 extractor calls exact.
+
+By the graph Phoenix was shown: 8 of 18 parts built, 4 of them proven on a practice store
+only. Not built: eBay collector, network block (in flight), page block, parallel runs,
+encryption, traits, phone app, a real account, the model test, running off the laptop.
+
+## In flight: step G, the network block
+
+Phoenix asked on the evening of 10 December to finish "collect" and "control and guard".
+The planning chat told him it will not all fit in one night and ordered it: network block,
+then a real account, then eBay, then parallel runs.
+
+- Design: Kernel's egress allowlist. A signed-in browser is created with
+  `network.allowed_hosts` set to hosts a founder approved, and only when Kernel's reply
+  confirms the list, no proxy, no stealth and no CAPTCHA solver. Briefs: `step-g.md` and
+  `step-gb.md`.
+- Backend: applied as `20261211030423_allowed_hosts`, pull request 18
+  (`step-g-backend`, head `80952da`). Since it is applied, no reader job starts on any
+  site until its hosts are approved with `site_approve_hosts`.
+- Code: branch `step-g-network`, commit `8f1a2a6`. Reviewed: suites 257, 71 and 17 pass,
+  30 planted faults caught, dry run correct with and without hosts.
+- The live egress check exited 1 because of the brief's own rule: Chrome strips every
+  header from a blocked cross-origin fetch, so the refusal header cannot be seen there.
+  Kernel did refuse (the navigation showed the header). `step-gb.md` changes the check to
+  judge the fetch against a control browser with no list, and retires
+  `scripts/sign_in.py`, which made an unrestricted signed-in browser.
+- The free Kernel plan does allow the allowlist: the live run confirmed 2 hosts.
+- Next: Claude Code builds `step-gb.md` and reruns the check. Then, on Phoenix's word and
+  after he approves the hosts, one dream on the practice store (expected: the reader job
+  ends done, events received 10, inserted 0, duplicates 10). Then the code pull request,
+  and a merge of it and pull request 18 on his yes.
+
+## Waiting on Phoenix
+
+1. Approve the practice store's hosts for a signed-in browser:
+   `practicesoftwaretesting.com` and `api.practicesoftwaretesting.com`. Asked, not yet
+   answered. On his yes the planning chat runs `site_approve_hosts`.
+2. Which site and which of his own accounts for the first real run. Naming it is his
+   go-ahead for that site. A big retailer will probably stop the sign-in with a code or a
+   CAPTCHA, and then the run stops.
+3. eBay: whether he has the app keys and a user token, or it still waits on eBay.
+4. Whether he reads rule 3 ("no proxies") as allowing Kernel's egress allowlist. Rule 11
+   in the step G branch says it does. He has not objected.
+5. Older, still open: key rotation (he deferred it), a founder approving the three mapped
+   site records, the Python and OpenSSL versions in the repo's `.venv`
+   (`python -c "import sys, ssl; print(sys.version, ssl.OPENSSL_VERSION)"`), and what the
+   persona is for, which decides what a trait is.
+
+## Next, in order
+
+1. **Finish step G** as above.
+2. **Page block.** Not designed yet. Kernel's list is by host, so a write to an allowed
+   host passes it. Thinking so far: the worker fails every request that is not GET, HEAD
+   or OPTIONS, with CDP `Fetch` on each target. Open questions before a brief: does the
+   practice store send a POST during a read (a token refresh would break), does a second
+   `Fetch` handler disturb Browser Use, and how are frames and workers covered. Observe
+   the methods first, then enforce.
+3. **A real account** on the site Phoenix names. It needs its own approved addresses and
+   hosts, and the item check will need loosening for pages that are not tables.
+4. **eBay collector**, through its API.
+5. **Parallel runs.** Kernel's free plan allows 5 browsers at once. `job_start` allows
+   one running job per dream today, so this is a database rule change too. Only one site
+   is approved for reading, so it changes nothing yet.
+6. **Traits.** The planning chat's pick for the next product step: first traits from the
+   stored events, with evidence links. Needs the founders' answer on what the persona is
+   for.
+7. **Encryption.** Parked by Phoenix on 10 December. The research and a ranked list are
+   in the spec's "Encryption research" tab.
+
+Phoenix asked to be told when iOS work starts, because he has to buy an iPhone then.
+
+## How a step goes
+
+1. The planning chat writes `docs/steps/step-<x>.md` on `step-3-brief`, applies any
+   backend change (tested first in a rolled-back transaction) and opens the backend pull
+   request from a branch off main.
+2. Phoenix pastes a short prompt to Claude Code, which builds, runs the three suites,
+   pushes and stops.
+3. The planning chat reviews: the diff, the three suites here, planted faults, and a dry
+   run of the branch's own code against a made-up store with hostile pages. See
+   `docs/planning/harness/`.
+4. Findings go into a follow-up brief, `step-<x>b.md`.
+5. On Phoenix's word, the live run. Then a database check by count and shape, the pull
+   request, and a merge on his yes, guarded by the commit that was reviewed.
+6. The spec's row for the step is updated after the merge.
+
+## Things that cost time before
+
+- Check the real page before writing a fixture. The F2 fixture was first written from a
+  made-up store and missed that the practice store keeps its invoice date in read-only
+  fields. The store's source is public at `testsmith-io/practice-software-testing`
+  (`sprint5/UI/src/app/account/invoices/`). Never read its readme into the chat: it lists
+  the public test passwords.
+- Browser Use adds its own notes as later user messages from its fifth step. A rule must
+  read the first user message.
+- Chrome strips headers from a blocked cross-origin fetch. Judge such a request by a
+  control, not by a header.
+- A sparse clone of a public repo works from the shell: `git clone --depth 1
+  --filter=blob:none --sparse`. Kernel's docs are at `kernel/docs`.
+- GitHub: `gh api` only. Open a pull request with
+  `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=main -F body=@file`.
+  Merge with `gh api -X PUT .../pulls/<n>/merge -f sha=<full sha> -f merge_method=merge`.
+  Push with `git -c push.negotiate=true push`.
+- The shell cannot reach Supabase, Kernel or Tinfoil. Database work goes through the
+  Supabase connector. Live runs are Claude Code's.
+- Commits end with the two attribution lines used throughout this repo's history.
+
+## Known limits, all still open
+
+- No model has worked in a signed-in slot, and the reader slot refuses one in code.
+- GLM and Kimi have never been called. Only DeepSeek has run, as mapper and extractor.
+- Stored rows are plain. Anyone with the service key reads everything.
+- The first read of an order line stands, so a wrong date is not corrected later.
+- A product line with a discount badge, a rental note or two prices is dropped.
+- At most six order pages are read per job.
+- Browsers for mapping jobs have no host list.
+- Practice-store events sit under Phoenix's user, marked by the site key.
+- The pipeline runs on Phoenix's laptop only.
