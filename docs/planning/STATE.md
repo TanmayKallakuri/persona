@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 10 December 2026, 11:10 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 3:05 am Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -115,10 +115,27 @@ parallel Supabase storage. "Based on this lets keep moving."
 - The follow-up paste carries two live steps on Phoenix's word, guarded by checks Claude
   Code can make itself (the blob id, and no other file under `persona/`, `worker/` or
   `scripts/dream.py` changed since `dd12215`): the live check once more, then one dream.
-- Next: check the dream in the database by count and shape (the job's `writes_blocked`,
-  its `page_request` rows, fields and rows per page against the earlier dreams), review
-  the follow-up commit, then the pull request, and a merge of it and pull request 20 on
-  his yes. Then the spec's row for step H.
+- Follow-up built as `cf9b81a`. Reviewed here: guard blob `6115516` matches, suites 293,
+  71 and 21 pass, 15 of 15 planted faults caught. The live check exited 0 on it: listed
+  page 200, GET reached, POST and DELETE refused, 5 requests refused in all (2 from the
+  check, 3 the store's home page tried by itself), block in place at the end.
+- The dream that followed (`91111385-288d-4b40-a233-e9eccc5639ee`, 09:38 UTC on 11
+  December) failed at sign-in with `signin_rejected`, before the page block or the worker.
+  Its five rows: open, username, password and submit allowed, then the check refused with
+  the browser still on `/auth/login`. The submit step took 2,768 ms, the same as in the
+  four dreams that signed in (2,709 to 2,763 ms), so the page had gone quiet and the
+  store's form was still up: the store answered and did not let the login in. Not known:
+  what it answered. Our rows hold no status for the login call. The account is the store's
+  public test account, which any visitor can lock with wrong attempts or change, and the
+  store has a lock after failed attempts (HTTP 423) in its source. Nothing under
+  `persona/` but `page_guard.py` changed since the last dream that signed in.
+- Next: one more dream, not within five minutes of the hour (the store rebuilds on the
+  hour). If it ends done, Claude Code opens the pull request. If it is rejected again, do
+  not try a third time: each wrong attempt counts toward the store's lock. Phoenix signs
+  in to the store by hand once and reads its message.
+- Then: check the dream in the database by count and shape (the job's `writes_blocked`,
+  its `page_request` rows, fields and rows per page against the earlier dreams), then a
+  merge of the pull request and pull request 20 on his yes, then the spec's row for step H.
 
 ## Where things are
 
