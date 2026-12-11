@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 10 December 2026, 9:50 pm Pacific.
+the conversation is cut. Last updated: 10 December 2026, 10:40 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -58,6 +58,52 @@ How the planning chat read it, and told him:
   somewhere other than his laptop, where the login lives today.
 - Unchanged: the user's authorization does not bind the website. Terms, blocks, and the
   lawyer's read before anyone but a founder's account.
+
+His answer at 9:41 pm: deal with verification codes later, and the login lives in a
+parallel Supabase storage. "Based on this lets keep moving."
+
+- Verification codes and the kept sign-in: parked by him.
+- Where logins live in the product: a second Supabase store, apart from the events
+  project. Not built. Today the login is still in Windows Credential Manager on his
+  laptop. What the planning chat told him it will hold to when that store is built: a
+  project of its own with its own keys, so the events project's service key cannot open
+  it; the password encrypted before it is stored, with the key kept outside that database;
+  read only by the sign-in code in the main process, never by a worker or a model. This is
+  the one place where "encryption later" cannot hold: a password is never stored in a
+  plain row.
+
+## In flight: step H, the page block
+
+- Why: on main, a made-up store whose pages write (a tracking POST and a beacon on every
+  page, a DELETE and a posted form on each invoice page) had every write reach it while
+  the job ended `done`. The host list does not stop a write to an approved host.
+- Design: the main process holds a second connection to the browser during the read
+  (Playwright's async API on a thread) and fails every request that is not GET, HEAD or
+  OPTIONS. Brief: `docs/steps/step-h.md`. The guard itself is the reference file
+  `docs/steps/step-h-page-guard.py` (git blob `5839d0a`), to be copied word for word to
+  `persona/page_guard.py`.
+- Tried here before the brief, on a scratch copy of main with the brief's wiring
+  (`/tmp/h1`, not a branch): the reader still reads everything; every write made during
+  the read is failed and recorded as a `page_request` row; a block that cannot be set
+  ends `failed` with `page_block_not_set`, and one lost on the way ends `failed` with
+  `page_block_lost`. Captcha, dead session, blank page and hostile cases end as before.
+- What it does not stop, measured with `harness/write_probe.py`: WebSocket messages,
+  requests from a shared worker, and beacon and keepalive requests in a tab that another
+  connection opens straight at an address. It is off during sign-in, so the page the
+  sign-in check opens can still write.
+- Not known until the live check: whether Kernel serves two connections to one browser at
+  once, and how much slower pages load when every request waits on the main process.
+  `scripts/page_block_check.py` (in the brief) answers the first, signed out.
+- The practice store reads with GET only, by its public source: the invoice list, an
+  invoice, and the token refresh (`GET /users/refresh`). So no per-site exception is
+  needed for it. `site_registry.readonly_post_allowlist` exists and is unused.
+- Backend: `20261211055502_page_block_counts` is applied (job_finish keeps
+  `writes_blocked`), tested first in a rolled-back transaction. Pull request 20
+  (`step-h-backend`, head `417daf0`).
+- Next: Claude Code builds from the paste, runs the three suites and the live check, and
+  stops. Then the review here (diff, suites, planted faults, `drive_reading_h.py`,
+  `write_probe.py`), then one dream on Phoenix's word, the pull request, and a merge of it
+  and pull request 20 on his yes.
 
 ## Where things are
 
@@ -161,12 +207,7 @@ more browsers at once (10 or 150 against 5), longer replays, proxies and audit l
 ## Next, in order
 
 1. (Done) Step G, merged.
-2. **Page block.** Not designed yet. Kernel's list is by host, so a write to an allowed
-   host passes it. Thinking so far: the worker fails every request that is not GET, HEAD
-   or OPTIONS, with CDP `Fetch` on each target. Open questions before a brief: does the
-   practice store send a POST during a read (a token refresh would break), does a second
-   `Fetch` handler disturb Browser Use, and how are frames and workers covered. Observe
-   the methods first, then enforce.
+2. **Page block.** In flight as step H, see above.
 3. **A real account** on the site Phoenix names. It needs its own approved addresses and
    hosts, and the item check will need loosening for pages that are not tables.
 4. **eBay collector**, through its API.

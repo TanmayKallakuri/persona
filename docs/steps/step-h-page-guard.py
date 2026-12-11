@@ -1,0 +1,136 @@
+"""The page block. While a signed-in page is being read, a second connection to the browser
+fails every request that is not a read, so a write never leaves the browser.
+
+It runs in the main process, on a thread of its own, apart from the worker. It judges a
+request by its method alone: GET, HEAD and OPTIONS pass, everything else is failed. It does
+not see WebSocket messages or requests made from a shared worker.
+
+The connection URL carries a credential: it is never printed, logged or put in an error.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import threading
+from contextlib import contextmanager
+from typing import Iterator
+from urllib.parse import urlsplit
+
+from playwright.async_api import async_playwright
+
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Refused requests kept for the trace. The count itself is not capped.
+REFUSED_KEPT = 50
+START_SECONDS = 30
+STOP_SECONDS = 15
+
+
+class PageGuardError(RuntimeError):
+    """The page block could not be set. The text is fixed: no connection URL, no error body."""
+
+    def __init__(self) -> None:
+        super().__init__("The page block could not be set on the browser.")
+
+
+def address_for_trace(url: str) -> str:
+    """Scheme, host, port and path of a request's address. No query, fragment or user info."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return ""
+    return f"{parts.scheme}://{host}{port}{parts.path}"[:300]
+
+
+class PageGuard:
+    """What the page block refused, and whether it is still in place."""
+
+    def __init__(self) -> None:
+        self.refused: list[tuple[str, str]] = []  # (method, address), the first REFUSED_KEPT
+        self.refused_count = 0
+        self._lost = False
+        self._stopping = False
+        self._thread: threading.Thread | None = None
+
+    def healthy(self) -> bool:
+        """True while the block is connected and has failed every write it was shown."""
+        return not self._lost and self._thread is not None and self._thread.is_alive()
+
+    def _note(self, method: str, url: str) -> None:
+        self.refused_count += 1
+        if len(self.refused) < REFUSED_KEPT:
+            self.refused.append((method, address_for_trace(url)))
+
+    async def _handle(self, route) -> None:
+        try:
+            method = str(route.request.method).upper()
+        except Exception:
+            method = ""  # a request that cannot be judged is treated as a write
+        if method in READ_METHODS:
+            try:
+                await route.continue_()
+            except Exception:
+                pass  # the page went away before the read was passed on
+            return
+        try:
+            self._note(method, route.request.url)
+            await route.abort("blockedbyclient")
+        except Exception:
+            self._lost = True  # a write that may not have been failed
+
+    def _disconnected(self, _browser=None) -> None:
+        if not self._stopping:
+            self._lost = True
+
+
+async def _serve(guard: PageGuard, cdp_url: str, ready: threading.Event, box: dict) -> None:
+    box["loop"] = asyncio.get_running_loop()
+    box["stop"] = asyncio.Event()
+    try:
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.connect_over_cdp(cdp_url)
+            browser.on("disconnected", guard._disconnected)
+            if not browser.contexts:
+                raise RuntimeError("the browser has no context")
+            for context in browser.contexts:
+                await context.route("**/*", guard._handle)
+            box["set"] = True
+            ready.set()
+            await box["stop"].wait()
+            guard._stopping = True
+            await browser.close()  # disconnects; the browser itself stays open
+    except Exception:
+        guard._lost = True  # the original error may hold the connection URL: not kept
+    finally:
+        ready.set()
+
+
+@contextmanager
+def page_guard(cdp_url: str) -> Iterator[PageGuard]:
+    """Set the page block on the browser and keep it for the length of the block.
+
+    Raises PageGuardError when it cannot be set. Ask healthy() before leaving the block:
+    False means it was lost on the way, and a write may have left the browser."""
+    # Playwright's driver logs each call when DEBUG is set.
+    os.environ.pop("DEBUG", None)
+    guard, ready, box = PageGuard(), threading.Event(), {}
+    thread = threading.Thread(
+        target=lambda: asyncio.run(_serve(guard, cdp_url, ready, box)), daemon=True
+    )
+    guard._thread = thread
+    thread.start()
+    ready.wait(START_SECONDS)
+    try:
+        if not box.get("set") or not guard.healthy():
+            raise PageGuardError()
+        yield guard
+    finally:
+        guard._stopping = True
+        if "loop" in box and "stop" in box:
+            try:
+                box["loop"].call_soon_threadsafe(box["stop"].set)
+            except RuntimeError:
+                pass  # the loop has already closed
+        thread.join(STOP_SECONDS)

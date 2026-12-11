@@ -32,3 +32,16 @@ link is not ignored.
 | `render_fixture_pages.py` | Renders the two invoice fixtures in Chrome and writes the text the page read gives. Needs `read_page.js` from `docs/steps/step-f2b-read-page.js` at `/tmp/f2/read_page.js`. |
 | `header_probe.py` | Shows that Playwright sees no headers on a cross-origin `no-cors` fetch that Chrome blocks, which is why the egress check judges a fetch against a control. |
 | `migration_test_example.sql` | The pattern for testing a migration: run it and its checks inside one `do` block that ends by raising `ROLLBACK_OK`, so nothing is kept. Then apply it, list the migrations for the version, and name the file after it. |
+
+## Added for step H, the page block
+
+| File | What it does |
+|---|---|
+| `write_probe_site.py` | A made-up site that tries to write in every way a page can: `fetch` with each write method, XHR, a beacon, a keepalive request, a form posted from a frame, frames on the same and another origin, a worker, a shared worker, a service worker, a link with `ping`, a WebSocket message and a write fired late. It records what arrives. |
+| `write_probe.py` | Opens that site in a local Chrome from one connection, with a branch's `persona/page_guard.py` on a second connection, and lists the writes that still arrived. `python write_probe.py none` is the control. `REPO=/tmp/<worktree> python write_probe.py guard` is the run. On 10 December: 33 writes arrived without the guard. With it, what arrived was the WebSocket messages, the shared worker's requests, and the beacon and keepalive requests of a tab that the other connection opened straight at an address. |
+| `fakestore3.py` | `fakestore2.py` with a `writes` switch: every account page sends a tracking POST and a beacon, and each invoice page also sends a DELETE of that invoice and posts a form from a hidden frame. `writes_seen` holds what arrived. |
+| `drive_reading_h.py` | `drive_reading.py` for a branch that has the page block. `WRITES=1` turns the store's writes on. `BLOCK=cannot_set` and `BLOCK=lost` stand in for a block that cannot be set and one that is lost on the way. |
+| `guard_launch_probe.py` | Shows the browser test set-up works: Chrome launched by Playwright with a debugging port, a plain local server, the guard on a second connection, no route on the test's own side. |
+
+The two writes that still arrive in `drive_reading_h.py` with `WRITES=1` are sent by the
+account page while the sign-in check has it open, before the block is set.
