@@ -69,6 +69,8 @@ REASON_CODES = (
     "extract_call_failed",  # the extractor call failed, or the spend cap refused it
     "extract_failed",  # the walk finished, and an extractor call did not
     "order_page_not_read",  # the walk finished, and an order page it opened was not read
+    "hosts_not_approved",  # signed in: the job's host list cannot be used
+    "browser_not_restricted",  # signed in: Kernel did not confirm the restricted browser
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.
@@ -189,6 +191,30 @@ def approved_address(url: object, read_addresses: object) -> bool:
         ):
             return True
     return False
+
+
+MAX_ALLOWED_HOSTS = 20
+_ALLOWED_HOST = re.compile(
+    r"(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?"
+)
+
+
+def allowed_hosts_ok(hosts: object) -> bool:
+    """True only for a host list a signed-in browser can be restricted to: a list of 1 to
+    20 host names, each given once. A name may start with one "*." over two labels or
+    more. A scheme, a port, a path, an uppercase letter and an IP address are refused."""
+    if not isinstance(hosts, list) or not 1 <= len(hosts) <= MAX_ALLOWED_HOSTS:
+        return False
+    seen: set[str] = set()
+    for host in hosts:
+        if not isinstance(host, str) or len(host) > 253 or host in seen:
+            return False
+        if not _ALLOWED_HOST.fullmatch(host):
+            return False
+        if host.startswith("*.") and host.count(".") < 2:
+            return False
+        seen.add(host)
+    return True
 
 
 def order_page(url: object, read_addresses: object) -> bool:

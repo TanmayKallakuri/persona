@@ -11,16 +11,17 @@ result, row, error or printed line.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Callable
 
-from persona.browser import BrowserConnectError, kernel_browser, open_page
+from persona.browser import BrowserConnectError, BrowserNotRestricted, kernel_browser, open_page
 from persona.config import Config
 from persona.extract import ROLE as EXTRACTOR_ROLE
 from persona.extract import PageCollector, extract_page
 from persona.gateway import ModelCaller, caller_for, job_rule_caller
-from persona.guards import host_of
+from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
@@ -71,6 +72,7 @@ def run_reading(
     models: Models,
     site: str,
     read_addresses: list[str],
+    allowed_hosts: list[str],
     store,
     run: Callable[..., WorkerRun] = run_worker,
     browser: Callable = kernel_browser,
@@ -90,6 +92,9 @@ def run_reading(
         # refusal is the one thing to remove.
         return failed_reading("reader_model_not_allowed")
 
+    if not allowed_hosts_ok(allowed_hosts):
+        return failed_reading("hosts_not_approved")
+
     try:
         login = store.get(site)
     except LoginStoreError:
@@ -98,8 +103,13 @@ def run_reading(
         return failed_reading("no_login_stored")
 
     collector = PageCollector(read_addresses)
-    # One browser for the whole job. It is deleted whatever happens.
-    with browser(config.kernel_api_key) as cdp_url:
+    # One browser for the whole job, restricted to the approved hosts. It is deleted
+    # whatever happens.
+    with ExitStack() as stack:
+        try:
+            cdp_url = stack.enter_context(browser(config.kernel_api_key, allowed_hosts))
+        except BrowserNotRestricted:
+            return failed_reading("browser_not_restricted")
         try:
             with page(cdp_url) as signin_page:
                 signed = signin(signin_page, login, host_of(SITES[site]))

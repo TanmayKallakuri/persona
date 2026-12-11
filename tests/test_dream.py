@@ -55,6 +55,7 @@ READ_ADDRESSES = [
     "https://practicesoftwaretesting.com/account/invoices",
     "https://practicesoftwaretesting.com/account/invoices/*",
 ]
+ALLOWED_HOSTS = ["practicesoftwaretesting.com", "api.practicesoftwaretesting.com"]
 RULE = Model("rule:first_job", "rule", 0.0, 0.0)
 COUNTS = {
     "steps": 3, "refused_steps": 1, "page_loads": 2, "model_calls": 4, "model_timeouts": 0,
@@ -101,6 +102,7 @@ class FakeBackend:
         self.purchases: set[str] = set()  # the item_ref of every purchase stored
         self.reader_sites: list[str] | None = None  # None: the read-back has no reader_sites
         self.read_addresses: object = list(READ_ADDRESSES)  # what start_job gives a reader job
+        self.allowed_hosts: object = list(ALLOWED_HOSTS)  # None: the reply has no allowed_hosts
 
     def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
         self.calls.append(body)
@@ -207,6 +209,8 @@ class FakeBackend:
         extra = {"job_id": job["job_id"]}
         if role == "account_reader" and self.read_addresses is not None:
             extra["read_addresses"] = self.read_addresses
+        if role == "account_reader" and self.allowed_hosts is not None:
+            extra["allowed_hosts"] = self.allowed_hosts
         return self._readback(dream, **extra)
 
     def _op(self, body: dict) -> tuple[int, dict]:
@@ -297,7 +301,7 @@ class DreamCase(unittest.TestCase):
             dream_url(CONFIG.ingest_url), TOKEN, post=self.backend.post, sleep=self.sleeps.append
         )
         self.mapped_sites: list[str] = []
-        self.read_sites: list[tuple[str, list[str]]] = []  # (site, addresses) of each reading job
+        self.read_sites: list[tuple] = []  # (site, addresses, hosts) of each reading job
         self.read_events: list[dict] = []  # the events each reading job returns
         self.results: dict[str, list] = {}  # site -> what its next jobs return, or raise
         self.printed: list[str] = []
@@ -318,8 +322,8 @@ class DreamCase(unittest.TestCase):
             raise result
         return result
 
-    def reading(self, site: str, addresses: list[str]) -> ReadingResult:
-        self.read_sites.append((site, addresses))
+    def reading(self, site: str, addresses: list[str], hosts: list[str]) -> ReadingResult:
+        self.read_sites.append((site, addresses, hosts))
         step = {
             "step": 1, "tool": "signin_open", "args_redacted": {"url": READ_ADDRESSES[0]},
             "url": READ_ADDRESSES[0], "allowed": True, "reason_code": None, "latency_ms": 1,
@@ -678,7 +682,7 @@ class ReaderJobTest(DreamCase):
         self.backend.reader_sites = [SITE_B]
         self.assertEqual(self.dream(), 0)
         self.assertEqual(self.mapped_sites, [SITE_A])
-        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES)])
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
         self.assertEqual(
             [(body["role"], body["site"]) for body in self.backend.ops("start_job")],
             [("site_mapper", SITE_A), ("account_reader", SITE_B)],
@@ -704,6 +708,20 @@ class ReaderJobTest(DreamCase):
             self.assertNotIn("trace_steps", finish)
             self.assertNotIn("site_record", finish)
 
+    def test_a_start_reply_without_usable_hosts_fails_the_job_and_opens_nothing(self):
+        for hosts in (None, "practicesoftwaretesting.com", ["*.com"]):
+            self.setUp()
+            self.backend.reader_sites = [SITE_B]
+            self.backend.allowed_hosts = hosts
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0, hosts)
+            self.assertEqual(self.read_sites, [], hosts)
+            self.assertEqual(self.mapped_sites, [], hosts)
+            self.assertEqual(self.jobs(), [(1, SITE_B, 1, "failed", "hosts_not_approved")])
+            finish = self.backend.ops("finish_job")[0]
+            self.assertEqual(finish["counts"]["steps"], 0)
+            self.assertNotIn("trace_steps", finish)
+            self.assertNotIn("site_record", finish)
+
     def test_the_main_slots_messages_hold_no_address_for_a_dream_with_a_reader_job(self):
         self.backend.reader_sites = [SITE_B]
         asked: list[list] = []
@@ -713,7 +731,7 @@ class ReaderJobTest(DreamCase):
             return rule_caller(model_id, messages, schema, schema_name)
 
         self.assertEqual(self.dream(sites=[SITE_B, SITE_A], caller=caller), 0)
-        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES)])
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
         self.assertEqual(len(asked), 2)  # asked before the reader job and after it
         job_keys = {"seq", "role", "site", "attempt", "state", "reason_code", "counts"}
         for messages in asked:
@@ -838,7 +856,9 @@ class DreamScriptTest(DreamCase):
             mock.patch.object(
                 dream_script,
                 "run_reading",
-                lambda config, guard, models, site, addresses, logins: self.reading(site, addresses),
+                lambda config, guard, models, site, addresses, hosts, logins: self.reading(
+                    site, addresses, hosts
+                ),
             ),
         ):
             patch.start()
@@ -884,7 +904,7 @@ class DreamScriptTest(DreamCase):
         self.backend.reader_sites = [SITE_B]
         code, printed = self.main("--sites", SITE_B, "--max-jobs", "1")
         self.assertEqual(code, 0)
-        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES)])
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
         self.assertEqual(self.mapped_sites, [])
         self.assertIn(f"Job 1: account_reader {SITE_B}, attempt 1", printed)
         self.assertIn("Dream status: finished", printed)

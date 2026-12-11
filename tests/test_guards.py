@@ -4,6 +4,7 @@ import unittest
 from persona.guards import (
     NAVIGATION_BUTTON_NAMES,
     REASON_CODES,
+    allowed_hosts_ok,
     block_kind,
     check_arguments,
     check_click,
@@ -284,10 +285,55 @@ class LandingTest(unittest.TestCase):
             self.assertEqual((decision.allowed, decision.code), (False, "left_site"), url)
 
 
+class AllowedHostsTest(unittest.TestCase):
+    def test_a_list_of_host_names_can_be_used(self):
+        twenty = [f"host-{number}.example.com" for number in range(20)]
+        for hosts in (
+            ["practicesoftwaretesting.com", "api.practicesoftwaretesting.com"],
+            ["shop.xn--bcher-kva.example", "*.practicesoftwaretesting.com"],
+            twenty,
+        ):
+            self.assertIs(allowed_hosts_ok(hosts), True, hosts)
+
+    def test_anything_else_is_refused(self):
+        twenty_one = [f"host-{number}.example.com" for number in range(21)]
+        too_long = "a" * 60 + "." + ".".join(["a" * 61] * 3) + ".example"
+        self.assertEqual(len(too_long), 254)
+        self.assertIs(allowed_hosts_ok([too_long[1:]]), True)  # 253 characters pass
+        for hosts in (
+            "a.example.com",
+            [],
+            twenty_one,
+            ["A.example.com"],
+            ["https://a.example.com"],
+            ["a.example.com:443"],
+            ["a.example.com/x"],
+            ["8.8.8.8"],
+            ["[2001:4860:4860::8888]"],
+            ["8.8.4.0/24"],
+            ["*"],
+            ["*.com"],
+            ["api.*.com"],
+            ["*.*.example.com"],
+            ["localhost"],
+            ["a.example.com."],
+            ["evil .com"],
+            ["a_b.example.com"],
+            ["a.example.com", 5],
+            ["a.example.com", "a.example.com"],
+            [too_long],
+            None,
+            ("a.example.com",),
+            ["a.example.com\n"],
+            ["a.example.com", ["b.example.com"]],
+        ):
+            self.assertIs(allowed_hosts_ok(hosts), False, hosts)
+
+
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 38)
-        self.assertEqual(len(set(REASON_CODES)), 38)
+        self.assertEqual(len(REASON_CODES), 40)
+        self.assertEqual(len(set(REASON_CODES)), 40)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -339,7 +385,7 @@ class ReasonCodesTest(unittest.TestCase):
             "address_not_approved", "no_page_opened", "reader_not_finished", "page_blocked",
             "reader_model_not_allowed", "page_not_taken", "extract_timeout",
             "extract_reply_not_valid", "extract_call_failed", "extract_failed",
-            "order_page_not_read",
+            "order_page_not_read", "hosts_not_approved", "browser_not_restricted",
         }  # fmt: skip
         self.assertEqual(codes, set(REASON_CODES) - worker_codes - signin_codes - reader_codes)
 

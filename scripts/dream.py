@@ -94,7 +94,9 @@ def main(argv: list[str] | None = None) -> int:
         store,
         job_runner(
             lambda site: run_mapping(config, guard, models, site),
-            lambda site, addresses: run_reading(config, guard, models, site, addresses, logins),
+            lambda site, addresses, hosts: run_reading(
+                config, guard, models, site, addresses, hosts, logins
+            ),
         ),
         guard,
         main_model,
