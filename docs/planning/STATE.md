@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 2:20 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 3:10 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -189,28 +189,42 @@ This answers the question that had been open for days.
 - Data: 167 real Amazon searches, 17 October 2025 to 7 December 2026, on 55 days. Each
   holds the words searched and flags for clicked, added to cart, purchased, abandoned and
   reworded, and a price on the 16 that ended in a purchase.
-- Design: counted traits are made by SQL inside the database (five of them, maker
+- Design: counted traits are made by SQL inside the database (six of them, maker
   `sql:behaviour_v1`). A model labels each search with a subject and a brand; code groups
   them into subject and brand traits with the search ids as evidence. A page is written
-  from the stored traits as one file on the laptop.
-- Backend, written and NOT applied: `docs/planning/harness/step-i/migration.sql` (a
-  `practice` flag on `site_registry`, set for the three practice stores, so their events
-  stay out of every trait; `kind` and `maker` on `traits`; functions `persona_events`,
-  `traits_compute_behaviour`, `trait_inputs`, `traits_store`, `persona_read`) and its
-  rollback test `test.sql` beside it. The test was sent once and timed out: the database
-  connector asked Phoenix to confirm and got no answer in two minutes. Nothing ran. It
-  was sent a second time at 2:05 pm with the time slots added (a sixth counted trait,
-  `activity_by_time`; a `time_slot` function; `trait_inputs` takes a time zone and gives
-  each search its slot) and timed out the same way. Do not send it a third time until he
-  says he is at the screen. Do not rewrite the functions to dodge the prompt.
-  Still to do after he confirms: run the test, apply, then write and deploy the Edge
-  Function `persona` (ops `compute`, `inputs`, `store`, `read`; same token check as
-  `dream`), then pull request `step-i-backend`.
-- Code brief: `docs/steps/step-i.md`. Page template: `docs/steps/step-i-persona-page.html`
-  (git blob `59bf534`), checked here in Chrome with its sample data, with a hostile label
-  and with no data. Claude Code builds against the contract with fakes; no live step yet.
-- Live steps after the backend is up: `scripts/traits.py`, then `scripts/persona_page.py`.
-  Check by count and shape only; the page stays on his laptop.
+  from the stored traits as one file on the laptop, as a check view for the founders.
+- Backend: DONE and live. Migration `persona_traits` is applied at version
+  `20261211221754` (11 migrations in the database). Its rollback test passed on the third
+  send, with Phoenix at the screen: six traits from 167 searches, 25 of 25 bad calls
+  refused, "problems: none". A second rolled-back check on the live functions gave the
+  same, and the six function bodies in the database match the file byte for byte (md5 of
+  each `prosrc` against the text between `as $$` and `$$;`). Edge Function `persona` is
+  deployed, version 1, platform JWT checking off, ops `compute`, `inputs`, `store`,
+  `read`. It has NOT been called over HTTP yet; the first call is `scripts/traits.py`.
+  All of it is on branch `step-i-backend` (`fb7ef16`), pull request 22, open, not merged.
+  Events 200, traits 0 rows.
+- The two timeouts before that: the database connector asked Phoenix to confirm and got
+  no answer. Small statements never raised the question, so what triggers it is not
+  known. He asked "why is supabase failing?" on seeing red results: a red result holding
+  `ROLLBACK_OK` is a test rolling itself back on purpose. Say that up front next time.
+- Code brief: `docs/steps/step-i.md`, with page template
+  `docs/steps/step-i-persona-page.html` (git blob `59bf534`). The paste was handed to
+  Phoenix. At 3:05 pm no `step-i-persona` branch was on GitHub yet.
+- Follow-up brief, written and NOT handed over yet: `docs/steps/step-ib.md`, with the
+  page `docs/steps/step-ib-persona-page.html` (git blob `f711f90`). It makes `inputs`
+  send the time zone, puts `slots` and `busiest_slot` on every subject and brand trait,
+  and swaps in the reworded page: title "Persona check view", wording about the user and
+  not to them, a footer saying users are never shown it, a card for `activity_by_time`,
+  and a "Mostly <slot>" line on subject and brand cards. Checked here in Chrome: sample
+  (6 counted, 3 subject, 1 brand cards), hostile values, a weekend slot and no data. The
+  step I page file was left untouched on purpose, so a build in progress still finds the
+  blob its brief names. Hand it over when the step I pull request shows up, or with the
+  step I paste if Claude Code has not started.
+- Live steps, on Phoenix's word, after the code is reviewed:
+  `python scripts/traits.py --user 582f389f-353a-4cdc-bd07-af3a8bfe7772 --tz America/Los_Angeles`,
+  then `python scripts/persona_page.py --user 582f389f-353a-4cdc-bd07-af3a8bfe7772`.
+  Check by count and shape only; the page stays on his laptop. Then merge the code pull
+  request and pull request 22 on his yes for each by number.
 
 ## Where things are
 
@@ -221,8 +235,9 @@ This answers the question that had been open for days.
 - Spec: Claude Doc id `258278e7-acd7-40aa-a1ea-4e26dc788190`. Tabs: the main tab (body
   node `4ba9d602-ea38`), "Skeleton council" (body node `dba63b48-2e57`, the build-order
   table with the row for each step) and "Encryption research" (tab `4fd2f2fe-d39d`).
-- Supabase project `persona`, id `ruvbwscqoueqjmecnrmo`. Two Edge Functions, `ingest` and
-  `dream`, both byte for byte the copies in main as of 10 December.
+- Supabase project `persona`, id `ruvbwscqoueqjmecnrmo`. Three Edge Functions: `ingest` and
+  `dream`, both byte for byte the copies in main as of 10 December, and `persona`, whose
+  source is on `step-i-backend`.
 - Founder user in the database: `582f389f-353a-4cdc-bd07-af3a8bfe7772`.
 
 ## What is built
@@ -314,16 +329,15 @@ more browsers at once (10 or 150 against 5), longer replays, proxies and audit l
 ## Next, in order
 
 1. (Done) Step G, merged.
-2. **Page block.** In flight as step H, see above.
+2. (Done) Page block, step H, merged.
 3. **A real account** on the site Phoenix names. It needs its own approved addresses and
    hosts, and the item check will need loosening for pages that are not tables.
 4. **eBay collector**, through its API.
 5. **Parallel runs.** Kernel's free plan allows 5 browsers at once. `job_start` allows
    one running job per dream today, so this is a database rule change too. Only one site
    is approved for reading, so it changes nothing yet.
-6. **Traits.** The planning chat's pick for the next product step: first traits from the
-   stored events, with evidence links. Needs the founders' answer on what the persona is
-   for.
+6. **Traits.** In flight as step I, see above. After it: the dream rebuilds the traits
+   after each site is read, and automatic site set-up (task 38).
 7. **Encryption.** Parked by Phoenix on 10 December. The research and a ranked list are
    in the spec's "Encryption research" tab.
 
