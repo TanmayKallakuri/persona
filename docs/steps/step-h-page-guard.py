@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import threading
 from contextlib import contextmanager
 from typing import Iterator
@@ -20,6 +21,12 @@ from urllib.parse import urlsplit
 from playwright.async_api import async_playwright
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# The methods written to a trace row as they are. A page can spell a method as it likes,
+# so any other one is written as OTHER.
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# A path segment written to a trace row as it is: a lowercase word of at most 32
+# characters, or a version such as v2. Any other segment may be an id or a token.
+_PLAIN_SEGMENT = re.compile(r"[a-z][a-z._~-]{0,31}|v[0-9]{1,2}")
 # Refused requests kept for the trace. The count itself is not capped.
 REFUSED_KEPT = 50
 START_SECONDS = 30
@@ -33,15 +40,26 @@ class PageGuardError(RuntimeError):
         super().__init__("The page block could not be set on the browser.")
 
 
+def method_for_trace(method: str) -> str:
+    """A request's method for a trace row: one of WRITE_METHODS, or OTHER."""
+    return method if method in WRITE_METHODS else "OTHER"
+
+
 def address_for_trace(url: str) -> str:
-    """Scheme, host, port and path of a request's address. No query, fragment or user info."""
+    """Scheme, host, port and path of a request's address, for a trace row. No query,
+    fragment or user info. A path segment that is not a plain lowercase word is written
+    as "*", so an id or a token carried in the path is not stored."""
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return ""
-    return f"{parts.scheme}://{host}{port}{parts.path}"[:300]
+    path = "/".join(
+        segment if not segment or _PLAIN_SEGMENT.fullmatch(segment) else "*"
+        for segment in parts.path.split("/")
+    )
+    return f"{parts.scheme}://{host}{port}{path}"[:300]
 
 
 class PageGuard:
@@ -61,7 +79,7 @@ class PageGuard:
     def _note(self, method: str, url: str) -> None:
         self.refused_count += 1
         if len(self.refused) < REFUSED_KEPT:
-            self.refused.append((method, address_for_trace(url)))
+            self.refused.append((method_for_trace(method), address_for_trace(url)))
 
     async def _handle(self, route) -> None:
         try:

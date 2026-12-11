@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 10 December 2026, 10:40 pm Pacific.
+the conversation is cut. Last updated: 10 December 2026, 11:10 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -100,10 +100,25 @@ parallel Supabase storage. "Based on this lets keep moving."
 - Backend: `20261211055502_page_block_counts` is applied (job_finish keeps
   `writes_blocked`), tested first in a rolled-back transaction. Pull request 20
   (`step-h-backend`, head `417daf0`).
-- Next: Claude Code builds from the paste, runs the three suites and the live check, and
-  stops. Then the review here (diff, suites, planted faults, `drive_reading_h.py`,
-  `write_probe.py`), then one dream on Phoenix's word, the pull request, and a merge of it
-  and pull request 20 on his yes.
+- Built by Claude Code as `step-h-page-block` at `dd12215` (suites 289, 71, 21 on his
+  laptop and here; the guard's real-Chrome tests pass on Windows). Its report said the
+  live check exited 0, so Kernel serves two connections to one browser at once. The
+  check's printed lines were not in what Phoenix pasted.
+- Reviewed here: the diff matches the brief, the guard's blob id matches, the dry run is
+  right in every case, and 53 of 54 planted faults were caught (`/tmp/mut/run_h.py`; the
+  miss was a fault that put no address in the error text).
+- Claude Code found two things in the reference guard, both right: a path could carry a
+  token into a trace row, and the method text had no limit. Fixed in the reference file
+  (now git blob `6115516`): other methods are written as `OTHER`, and a path segment that
+  is not a plain lowercase word is written as `*`. Follow-up brief: `step-hb.md`. It also
+  makes the check script print one fixed line on an unexpected error.
+- The follow-up paste carries two live steps on Phoenix's word, guarded by checks Claude
+  Code can make itself (the blob id, and no other file under `persona/`, `worker/` or
+  `scripts/dream.py` changed since `dd12215`): the live check once more, then one dream.
+- Next: check the dream in the database by count and shape (the job's `writes_blocked`,
+  its `page_request` rows, fields and rows per page against the earlier dreams), review
+  the follow-up commit, then the pull request, and a merge of it and pull request 20 on
+  his yes. Then the spec's row for step H.
 
 ## Where things are
 
