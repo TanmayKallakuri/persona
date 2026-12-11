@@ -67,6 +67,8 @@ Reply: `{"received": 1, "inserted": 1, "duplicates": 0}`.
 
 An event with the same user, site, type, item and time as a stored one is skipped, so sending a batch twice inserts nothing the second time.
 
+A purchase read from a signed-in account (`collector` `session`, `type` `purchased`) is one order line, and is stored once for its user, site and `item_ref`, whatever its time. The reading job builds that `item_ref` in code from the order page's own address and the item's name, so a later read of the same line adds nothing even when the extractor read another date. The first read stands: a wrong date in it is not corrected by a later one.
+
 ## Writing trace steps, danger rows and site records
 
 Same endpoint, same header. Any mix of the four parts can go in one request, and `site` is always required. If one part is refused, nothing in the request is written.
@@ -136,7 +138,7 @@ The rules are in the database, not in the caller:
 - A job ends `done`, `failed` or `blocked`. `failed` and `blocked` need a `reason_code` in the same format as on trace steps.
 - The job's id is the `run_id` of everything it stores, and the user and the site come from the dream and the job, never from the caller.
 - Finishing a job that has already ended changes nothing and stores nothing.
-- `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`.
+- `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`, `pages_read`, `items_kept`, `items_dropped`.
 - A job never changes the record of an approved site. The proposal is left out, `stored` says `kept_approved`, and the trace is still stored.
 - `chosen_by` is a rule name such as `rule:first_job` or a model id: lower-case letters, digits and `_ . : -`, at most 80 characters.
 - An `account_reader` job starts only on a site that is approved for a signed-in read.
@@ -245,7 +247,22 @@ For `read_addresses`, on 10 December 2026 (UTC), in a transaction that was rolle
 
 After the migration was applied: no site is approved, the step D dream's `reader_sites` is empty, and only the service role can run `site_approve_read`, `dream_state` and `job_start`.
 
-Not yet checked over HTTP: `reader_sites`, and `read_addresses` in a start reply. The step F1 run is the first to use them.
+Over HTTP, on 10 December 2026, from the step F1 run:
+
+- Phoenix approved the practice store for its invoice list and the single invoice pages under it.
+- One dream ran one `account_reader` job on it. The start reply carried the two addresses, and the job stored 20 trace steps under the dream's user and ended `done`.
+
+For purchases read from a signed-in account, on 10 December 2026, in a transaction that was rolled back:
+
+- Two order lines were stored once. The same two sent again, and sent again with another date, stored nothing.
+- The rule held for session purchases only: the same `item_ref` as an export purchase at another time, and as two session views at two times, was stored.
+- An export event sent twice was stored once, as before.
+- A reading job's finish stored its one new event under the job and the dream's user, reported two duplicates, and kept `pages_read`, `items_kept` and `items_dropped`. A text value and an unknown name in `counts` were dropped.
+- The read-back held no item name and no address.
+
+After the migration was applied: 167 events as before, none of them from a session.
+
+Not yet checked over HTTP: events from a reading job. The step F2 run is the first to send them.
 
 ## Deployment notes
 
