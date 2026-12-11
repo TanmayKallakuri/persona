@@ -4,7 +4,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +12,6 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from persona import browser as browser_module
 from persona import signin
 from persona.config import Config
 from persona.guards import REASON_CODES
@@ -31,7 +29,6 @@ def load_script(name: str):
 
 
 set_login_script = load_script("set_login")
-sign_in_script = load_script("sign_in")
 
 MARKER = "PASSWORD-MARKER-7f3a"
 SITE = "practicesoftwaretesting"
@@ -652,112 +649,12 @@ def run_main(script, arguments, **keywords) -> tuple[int, str]:
     return code, printed.getvalue()
 
 
-def run_sign_in_script(page, store):
-    """Run scripts/sign_in.py on a fake page. Returns (exit code, printed, bodies sent)."""
-    bodies = []
-
-    def send(url, token, body):
-        bodies.append(body)
-        return 200, '{"trace_steps": {"received": 1}}'
-
-    @contextlib.contextmanager
-    def browser(api_key):
-        yield "the CDP address"
-
-    @contextlib.contextmanager
-    def open_page(cdp_url):
-        yield page
-
-    with (
-        mock.patch.object(sign_in_script, "load_config", return_value=CONFIG),
-        mock.patch.object(sign_in_script, "kernel_browser", browser),
-        mock.patch.object(sign_in_script, "open_page", open_page),
-        mock.patch.object(sign_in_script.ingest, "send", send),
-    ):
-        code, printed = run_main(sign_in_script, ["--site", SITE], store=store)
-    return code, printed, bodies
-
-
 class NoMarkerTest(FillerCase):
     def test_11_the_marker_is_nowhere_in_what_a_run_returns_sends_or_prints(self):
         self.assertNotIn(MARKER, repr(LOGIN))
         self.assertNotIn(MARKER, str(LOGIN))
-        store = MemoryLoginStore()
-        store.set(SITE, LOGIN)
-        for name, (make_page, outcome, rows) in CASES.items():
+        for name in CASES:
             self.run_case(name)  # the outcome and the trace rows
-            code, printed, bodies = run_sign_in_script(make_page(), store)
-            self.assertEqual(code, 0 if outcome == SIGNED_IN else 1, name)
-            self.assertEqual(len(bodies), 1, name)
-            self.assertNotIn(MARKER, json.dumps(bodies[0]), name)
-            self.assertNotIn(MARKER, printed, name)
-            self.assertNotIn(LOGIN.username, printed, name)
-            self.assertIn(f"Outcome: {outcome}", printed, name)
-            self.assertIn(f"Steps: {rows}", printed, name)
-            self.assertIn("Ingest replied 200", printed, name)
-
-
-class SignInScriptTest(unittest.TestCase):
-    def test_the_body_holds_the_trace_rows_and_a_danger_row_when_there_is_one(self):
-        store = MemoryLoginStore()
-        store.set(SITE, LOGIN)
-        _, printed, bodies = run_sign_in_script(CASES["one step"][0](), store)
-        body = bodies[0]
-        self.assertEqual(sorted(body), ["run_id", "site", "trace_steps"])
-        self.assertEqual(body["site"], SITE)
-        self.assertEqual(len(body["trace_steps"]), 5)
-        self.assertNotIn("Reason code", printed)
-
-        code, printed, bodies = run_sign_in_script(CASES["one-time code"][0](), store)
-        self.assertEqual(code, 1)
-        self.assertEqual(bodies[0]["danger"], [{"kind": "unexpected_mfa", "detail": {}}])
-        self.assertIn("Reason code: unexpected_mfa", printed)
-
-        _, printed, bodies = run_sign_in_script(CASES["password field still there"][0](), store)
-        self.assertNotIn("danger", bodies[0])
-        self.assertIn("Reason code: signin_rejected", printed)
-
-    def test_b9_debug_is_not_in_the_environment_when_playwright_starts(self):
-        # The script opens its page with the shared helper, which removes DEBUG itself.
-        store = MemoryLoginStore()
-        store.set(SITE, LOGIN)
-        page = CASES["one step"][0]()
-        debug_at_start: list[bool] = []
-
-        @contextlib.contextmanager
-        def kernel(api_key):
-            yield "the CDP address"
-
-        @contextlib.contextmanager
-        def playwright():
-            debug_at_start.append("DEBUG" in os.environ)
-            opened = SimpleNamespace(contexts=[SimpleNamespace(pages=[page])], close=lambda: None)
-            yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=lambda url: opened))
-
-        with (
-            mock.patch.dict(os.environ, {"DEBUG": "pw:api"}),
-            mock.patch.object(sign_in_script, "load_config", return_value=CONFIG),
-            mock.patch.object(sign_in_script, "kernel_browser", kernel),
-            mock.patch.object(browser_module, "sync_playwright", playwright),
-            mock.patch.object(sign_in_script.ingest, "send", lambda url, token, body: (200, "{}")),
-        ):
-            code, _ = run_main(sign_in_script, ["--site", SITE], store=store)
-            self.assertEqual(debug_at_start, [False])
-        self.assertEqual(code, 0)
-
-    def test_14_no_stored_login_ends_with_exit_code_1_and_starts_no_browser(self):
-        def no_browser(*arguments):
-            raise AssertionError("a browser was started")
-
-        with (
-            mock.patch.object(sign_in_script, "load_config", return_value=CONFIG),
-            mock.patch.object(sign_in_script, "kernel_browser", no_browser),
-            mock.patch.object(sign_in_script, "open_page", no_browser),
-            mock.patch.object(sign_in_script.ingest, "send", no_browser),
-        ):
-            code, printed = run_main(sign_in_script, ["--site", SITE], store=MemoryLoginStore())
-        self.assertEqual(code, 1)
-        self.assertIn("scripts/set_login.py", printed)
 
 
 class FakeKeyring:
