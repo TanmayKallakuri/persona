@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 3:50 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 4:00 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -184,6 +184,30 @@ This answers the question that had been open for days.
   traits after each site is read, so the persona grows as it dreams; and sources that
   hold the patterns he listed (food and coffee apps, ticketing, a calendar) need naming.
 
+## Direction from Phoenix, 11 December, 3:48 pm Pacific: buy where a service exists
+
+- His words: be quick, a lot is left, no shortcuts, and "if some of the features you are
+  building can be bought as a service for this app then we can do that so keep that in
+  mind". Before each remaining brief, check whether a service covers it and bring him
+  the option with its cost, what it replaces and what it leaves open. Paying and
+  changing an earlier decision are his and Sidd's calls.
+- Two candidates named to him, neither decided:
+  1. Kernel's own sign-in service (docs cloned 10 December, `auth/overview.mdx`,
+     `auth/faq.mdx`). "Fill from Vault" fills stored passwords and TOTP codes without
+     the secret reaching code or a prompt; "Managed Auth" runs the login, keeps the
+     session in a profile, checks it and tries to sign in again; a hosted page collects
+     the login from the user. The docs say it is included on all plans with no fee per
+     connection. It would replace the login store, the kept sign-in and part of the
+     verification-code work. Limits from the same docs: an email or SMS code still needs
+     the user, signing in again is not guaranteed, passkey-only sites are not supported.
+     Open: passwords would sit with Kernel, which replaces his 10 December decision
+     (second Supabase project); and whether it works with the network block and the
+     page block is NOT confirmed, nothing was tested.
+  2. Knot's TransactionLink (docs.knotapi.com): item-level purchase history from a
+     user's linked merchant accounts, past and ongoing. It would replace browser reading
+     for the shops it covers. Price, access for a startup and the full merchant list are
+     NOT confirmed.
+
 ## In flight: step I, the first persona
 
 - Data: 167 real Amazon searches, 17 October 2025 to 7 December 2026, on 55 days. Each
@@ -237,7 +261,22 @@ This answers the question that had been open for days.
   `Labelling failed: <code>`, stores no labelled trait and exits 1; the six counted
   traits are stored by then. The fix would be labelling in smaller calls. At 400 searches
   one call will not fit; that needs batching before a bigger export or a second user.
-- Live step: the paste was handed to Phoenix at 3:50 pm. It runs `scripts/traits.py`
+- LIVE RUN DONE, 23:44 UTC 11 December, on `9847ba6` (the "Live run" section of pull
+  request 23): `Counted traits: 6 from 167 searches`, `Searches read for labelling: 165`,
+  `Labelled: 160, left out as sensitive: 5, not labelled: 0`, `Subject traits: 19, brand
+  traits: 10`, `Stored: 29 labelled traits`, tokens 1393 in 11645 out, exit 0, 50.5
+  seconds; page script `Wrote out\persona.html: 35 traits from 167 events`, exit 0.
+  Database after it, by count and shape: 35 traits (6 counted, 19 subject, 10 brand),
+  every one with evidence (2 to 167 ids), none outside the user's persona events, none
+  from a practice store, 101 searches behind the subjects, confidence 0.13 to 1, all 29
+  labelled traits with `slots` and `busiest_slot`, names valid, events still 200, danger
+  rows still 1. The `persona` endpoint's first HTTP calls worked.
+- MY ESTIMATE WAS WRONG: the reply was 11,645 tokens, about three times the 3,000 to
+  4,000 I told him, and the run took 50.5 of the 75 seconds allowed. Why the reply is
+  that long is not known. About a third more searches and the one call times out. The
+  next code brief must label in batches (and add the two missing tests).
+- Asked Phoenix at 4:00 pm for a yes to merge pull request 23 and pull request 22.
+- Earlier: the paste was handed to Phoenix at 3:50 pm. It runs `scripts/traits.py`
   once (expected first lines `Counted traits: 6 from 167 searches` and
   `Searches read for labelling: 165`), then `scripts/persona_page.py` once, and adds a
   "Live run" section to pull request 23. Claude Code must not open `out/persona.html`.
