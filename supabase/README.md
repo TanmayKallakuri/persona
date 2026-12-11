@@ -9,6 +9,7 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 - `migrations/`: the SQL already applied to the project, in order.
 - `functions/ingest/`: the Edge Function that writes events, trace steps, danger rows and site records.
 - `functions/dream/`: the Edge Function that runs a dreaming phase: it opens a dream, starts and finishes its jobs, and returns the read-back.
+- `functions/persona/`: the Edge Function that makes, stores and reads a user's traits.
 
 ## Tables
 
@@ -186,6 +187,29 @@ It is run with the service role, from the SQL editor or by the planning chat on 
 
 Kernel applies its own rules on top when the browser is created, such as refusing a wildcard over a public suffix. To withdraw an approval, a person sets `allowed_hosts` back to `[]` in the SQL editor. The site then leaves `reader_sites` and no reader job starts on it.
 
+## The persona: traits with the events behind them
+
+Nobody is shown the persona. It is what an agent runs on. A trait is stored only with the ids of the events behind it.
+
+A site can be marked `practice` in `site_registry`. The three practice stores are. Their events are stored and traced like any others, and they are left out of every trait and of everything `persona` returns.
+
+A trait has a `kind` (`behaviour`, `interest` or `brand`) and a `maker`: `sql:<name>` when it was counted in the database, `model:<model id>` when a model labelled the events and code grouped them.
+
+Send a POST to the function URL, with `persona` in place of `ingest`, the same `x-ingest-token` header and a JSON object. `user_id` is always required.
+
+| `op` | Also takes | Does |
+|---|---|---|
+| `compute` | `tz`, an IANA zone name, `UTC` when left out | Counts the behaviour traits from the user's searches, inside the database, and replaces the earlier ones. Returns `{"maker", "searches", "traits"}`. Fewer than 20 searches make no trait. |
+| `inputs` | `tz` | Returns `{"searches": [{"id", "keywords", "month", "slot"}]}`: the latest 400 searches that have words, oldest first. This is the least a model needs to label them. |
+| `store` | `maker`, `traits` | Replaces every model-made trait of the user with the list sent. Returns `{"maker", "stored"}`. |
+| `read` | | Returns `{"user_id", "read_at", "sources", "traits"}`, each trait with its count of evidence and the latest 12 events behind it. |
+
+The six counted traits are `search_to_purchase`, `price_when_buying`, `search_rhythm`, `rewords_searches`, `search_cadence` and `activity_by_time`. Times are taken in the user's zone. `slot` and `activity_by_time` name five parts of the week by the clock: `weekday_early` (6 to 9), `weekday_daytime` (9 to 17), `weekday_evening` (17 to 23), `weekend_day` (6 to 23 on Saturday and Sunday) and `night` (23 to 6, any day). They are not called working and not working, because when a user works is not known.
+
+`store` refuses the whole call unless: `maker` is `model:` and a model id; there are at most 100 traits; each has `kind` `interest` or `brand`, a `name` that is the kind, a colon and 1 to 59 characters of lowercase letters, digits, spaces and `& + . / ' -`, starting with a letter or digit; a `value` that is an object of at most 4,000 characters; a `confidence` from 0 to 1; and 1 to 200 `evidence` ids that are all events of that user outside practice sites. No name may be given twice. The time span of a trait is taken from its evidence, not from the caller.
+
+The same token that writes events can now read a user's searches and traits. It should become two tokens before anyone but a founder holds one.
+
 ## What has been checked
 
 In the database, on 7 December 2026:
@@ -305,8 +329,21 @@ For `writes_blocked`, on 11 December 2026 (UTC), in a transaction that was rolle
 
 After the migration was applied: 190 events, 6 jobs, 5 dreams and 359 trace steps, as before.
 
+For the persona, on 11 December 2026 (UTC), in a transaction that was rolled back, on the founder's real searches and by count and shape only:
+
+- The three practice stores are marked, and none of their 33 events is among the 167 events a persona may use.
+- `traits_compute_behaviour` made six traits from 167 searches, each with 1 to 200 evidence ids that are all that user's events. A second run gave the same and replaced the first. The hour and weekday counts, the month counts and the five slot counts each add up to 167.
+- An unknown time zone and a missing user were refused. A user with no searches got no trait.
+- `time_slot` gave the right slot for eight made-up moments, one of them given in UTC.
+- `trait_inputs` returned 165 searches with exactly `id`, `keywords`, `month` and `slot`, and none for a stranger.
+- `traits_store` stored two traits, then replaced them with one, and counting again did not remove it. It refused 22 bad calls, among them the SQL maker, a bad name, a value that is not an object, a confidence of 2, no evidence, 201 evidence ids, an id that belongs to nobody, an id from a practice store, the same name twice, and another user with this user's evidence. A refused call left the stored traits as they were.
+- `persona_read` returned one source, the traits with at most 12 events each, a label on every event, and nothing for a stranger.
+- Only the service role can run the six functions. No event was added or removed.
+
+After the migration was applied: the six function bodies in the database match this folder's file byte for byte, a second rolled-back check on the live functions gave six traits again, and there are 200 events and no stored trait. The `persona` function is deployed, version 1, with platform JWT checking off. It has not been called over HTTP yet.
+
 ## Deployment notes
 
-- Both functions are deployed with platform JWT checking off, because each checks `x-ingest-token` itself.
+- All three functions are deployed with platform JWT checking off, because each checks `x-ingest-token` itself.
 - `INGEST_TOKEN` is set in the function's secrets. If it is ever missing, every call returns 503 and nothing can be written.
 - Event content is stored as plain JSON in `payload` for the test ground. Production encrypts it with per-user keys before it reaches this table.
