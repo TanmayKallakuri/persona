@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.gateway import ModelCaller
+from persona.guards import allowed_hosts_ok
 from persona.mapping import MappingResult
 from persona.models import Model
 from persona.reading import ReadingResult, failed_reading
@@ -133,12 +134,14 @@ JobResult = MappingResult | ReadingResult
 
 def job_runner(
     map_site: Callable[[str], MappingResult],
-    read_site: Callable[[str, list[str]], ReadingResult],
+    read_site: Callable[[str, list[str], list[str]], ReadingResult],
 ) -> Callable[[dict, dict], JobResult]:
     """The job runner the loop calls with the candidate and the reply to start_job.
 
     A reader job takes its addresses from that reply. If they are not a list of 1 to 20
-    texts, the job ends failed with address_not_approved and nothing is opened.
+    texts, the job ends failed with address_not_approved and nothing is opened. It takes
+    its allowed hosts from that reply too. If they are not a host list that can be used,
+    the job ends failed with hosts_not_approved and nothing is opened.
     """
 
     def run_job(candidate: dict, started: dict) -> JobResult:
@@ -151,7 +154,10 @@ def job_runner(
             or not all(isinstance(address, str) for address in addresses)
         ):
             return failed_reading("address_not_approved")
-        return read_site(candidate["site"], addresses)
+        hosts = started.get("allowed_hosts")
+        if not allowed_hosts_ok(hosts):
+            return failed_reading("hosts_not_approved")
+        return read_site(candidate["site"], addresses, hosts)
 
     return run_job
 

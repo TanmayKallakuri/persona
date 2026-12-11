@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from persona import browser as browser_module
-from persona.browser import BrowserConnectError, open_page
+from persona.browser import BrowserConnectError, BrowserNotRestricted, open_page
 from persona.config import Config
 from persona.extract import PageCollector
 from persona.gateway import Gateway, ModelCallTimeout, job_rule_caller
@@ -50,6 +50,7 @@ CONFIG = Config(
     ingest_token="dummy-ingest",
 )
 CDP_URL = "ws://cdp.invalid/devtools/browser/made-up"
+HOSTS = [SITE_HOST, f"api.{SITE_HOST}"]
 
 
 class ApprovedAddressTest(unittest.TestCase):
@@ -419,10 +420,17 @@ class ReadingCase(unittest.TestCase):
         self.answers: list = []  # the scripted extractor: one reply text or error per call
         self.asked: list[tuple] = []  # every call the scripted extractor got
         self.callers_made = 0
+        self.hosts: object = list(HOSTS)  # the job's allowed hosts
+        self.browser_calls: list[tuple] = []  # the arguments of each call to the browser
+        self.restricted = True  # whether Kernel confirms the restricted browser
 
     @contextlib.contextmanager
-    def browser(self, api_key):
+    def browser(self, *arguments):
+        self.browser_calls.append(arguments)
+        api_key, allowed_hosts = arguments
         self.assertEqual(api_key, CONFIG.kernel_api_key)
+        if not self.restricted:
+            raise BrowserNotRestricted()
         self.events.append("browser started")
         try:
             yield CDP_URL
@@ -473,7 +481,7 @@ class ReadingCase(unittest.TestCase):
     def read(self, store=None, guard=None):
         with contextlib.redirect_stdout(self.printed), contextlib.redirect_stderr(self.printed):
             job = run_reading(
-                CONFIG, guard or self.guard, self.models, SITE, list(READ),
+                CONFIG, guard or self.guard, self.models, SITE, list(READ), self.hosts,
                 self.store if store is None else store,
                 run=self.run_worker, browser=self.browser, page=self.page, signin=self.signin,
                 make_caller=self.make_caller, today=date(2026, 12, 10),
@@ -643,6 +651,33 @@ class ReadingJobTest(ReadingCase):
             self.assertEqual(self.events, [])
             self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
 
+    def test_a_host_list_that_cannot_be_used_ends_the_job_before_the_login_is_read(self):
+        class NeverAsked:
+            def get(self, site):
+                raise AssertionError("the login store was asked")
+
+        for hosts in (None, [], ["*.com"]):
+            self.hosts = hosts
+            job = self.read(NeverAsked())
+            self.assertEqual((job.state, job.reason_code), ("failed", "hosts_not_approved"), hosts)
+            self.assertEqual(self.browser_calls, [])
+            self.assertEqual(self.events, [])  # no browser, no sign-in and no worker
+            self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+
+    def test_a_browser_kernel_did_not_confirm_ends_the_job_before_sign_in(self):
+        self.restricted = False
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "browser_not_restricted"))
+        self.assertEqual(len(self.browser_calls), 1)
+        self.assertEqual(self.events, [])  # no page, no sign-in and no worker
+        self.assertEqual(self.run_arguments, {})
+        self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+
+    def test_the_browser_is_created_with_the_key_and_exactly_the_jobs_hosts(self):
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, HOSTS)])
+
     def test_the_browser_is_deleted_when_playwright_cannot_connect(self):
         self.connects = False
         job = self.read()
@@ -656,7 +691,7 @@ class ReadingJobTest(ReadingCase):
 
         with self.assertRaises(RuntimeError):
             run_reading(
-                CONFIG, self.guard, self.models, SITE, list(READ), self.store,
+                CONFIG, self.guard, self.models, SITE, list(READ), list(HOSTS), self.store,
                 run=raising, browser=self.browser, page=self.page, signin=self.signin,
             )  # fmt: skip
         self.assertEqual(self.events[-1], "browser deleted")

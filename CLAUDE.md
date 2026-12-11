@@ -19,3 +19,7 @@
     login. It is never printed, logged, stored, put in an error or passed to a model.
     Coding agents never run `scripts/set_login.py`, never pipe input into it, and never
     read a password from the login store.
+11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
+    founder approved for that site, and only after Kernel's reply confirms the list, no
+    proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
+    Rule 3 stands.

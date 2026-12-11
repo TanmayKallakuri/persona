@@ -98,12 +98,9 @@ In this step every job is a `site_mapper` job. A site gets at most two attempts,
 
 ```
 python scripts/set_login.py --site practicesoftwaretesting
-python scripts/sign_in.py --site practicesoftwaretesting
 ```
 
-The first is run by a person in their own terminal. It asks for the username, the sign-in address, the check address and the password, and saves them in the operating system's credential store (Credential Manager on Windows). The check address is an account page that only a signed-in visitor can stay on. `--delete` removes the site's login.
-
-The second starts a Kernel browser, signs it in with the saved login, stores a trace row per step and prints the outcome. It starts no gateway and no worker and makes no model call. It makes one pass: a block, a one-time code, an unclear form or a rejected password ends it, and nothing is retried.
+It is run by a person in their own terminal. It asks for the username, the sign-in address, the check address and the password, and saves them in the operating system's credential store (Credential Manager on Windows). The check address is an account page that only a signed-in visitor can stay on. `--delete` removes the site's login.
 
 The rule: sign-in is done by code in the main process, before any worker or model call for that browser. A password is typed only on the host of the sign-in address saved with the login. It is never printed, logged, stored, put in an error or passed to a model. Coding agents never run `scripts/set_login.py`, never pipe input into it, and never read a password from the login store.
 
