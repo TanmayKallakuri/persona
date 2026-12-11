@@ -3,6 +3,7 @@ network: a fake sign-in and a fake worker run."""
 
 import contextlib
 import io
+from datetime import date
 import json
 import os
 import tempfile
@@ -14,7 +15,8 @@ from unittest import mock
 from persona import browser as browser_module
 from persona.browser import BrowserConnectError, open_page
 from persona.config import Config
-from persona.gateway import Gateway, job_rule_caller
+from persona.extract import PageCollector
+from persona.gateway import Gateway, ModelCallTimeout, job_rule_caller
 from persona.guards import REASON_CODES, approved_address
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
 from persona import rules as rules_module
@@ -169,13 +171,17 @@ class ReaderWalkTest(unittest.TestCase):
         replies = [rule(turn(fixture))]
         # The worker's first action opened the first address: the rule waits 3 seconds.
         self.assertEqual(action_of(replies[0]), {"wait": {"seconds": 3}})
-        # After the wait it queues the three invoice addresses and opens the first.
+        # After the wait it queues the three invoice addresses and opens the first. The
+        # list page is not an order page, so it is not read.
         replies.append(rule(turn(fixture)))
         self.assertEqual(action_of(replies[1]), {"navigate": {"url": INVOICE_PAGES[0]}})
         opened = [INVOICE_PAGES[0]]
         for address in INVOICE_PAGES:
             replies.append(rule(turn(page_state(address))))
             self.assertEqual(action_of(replies[-1]), {"wait": {"seconds": 3}})
+            # On an order page it extracts after the wait and before the next page.
+            replies.append(rule(turn(page_state(address))))
+            self.assertEqual(action_of(replies[-1]), {"extract": {"query": "read"}})
             replies.append(rule(turn(page_state(address))))
             action = action_of(replies[-1])
             if "navigate" in action:
@@ -185,7 +191,7 @@ class ReaderWalkTest(unittest.TestCase):
         self.assertEqual(
             action_of(replies[-1]), {"done": {"data": {"pages_opened": 4}, "success": True}}
         )
-        self.assertEqual(len(replies), 8)
+        self.assertEqual(len(replies), 11)
 
         sent = "\n".join(replies)
         for never_opened in ('/account"', "/account/profile", "/auth/logout", "/auth/login"):
@@ -204,38 +210,52 @@ class ReaderWalkTest(unittest.TestCase):
                 ("ok", "walking", "next"),
             )
 
+    def walk(self, rule, state: str, state_for=page_state) -> list[dict]:
+        """Drive the rule from the turn after its first wait. Returns its actions."""
+        actions = []
+        for _ in range(60):
+            actions.append(action_of(rule(turn(state))))
+            if "navigate" in actions[-1]:
+                state = state_for(actions[-1]["navigate"]["url"])
+            if "done" in actions[-1]:
+                break
+        return actions
+
+    def test_one_list_page_and_six_order_pages_take_21_steps(self):
+        hrefs = [f"/account/invoices/{number}" for number in range(1, 8)]
+        rule = ReaderWalk(ADDRESSES)
+        actions = self.walk(rule, page_state(INVOICES, hrefs), lambda address: page_state(address, hrefs))
+        names = [next(iter(action)) for action in actions]
+        self.assertEqual(names, ["wait", "navigate"] + ["wait", "extract", "navigate"] * 5 + ["wait", "extract", "done"])
+        # With the worker's first navigation that is 21 steps of the 25.
+        self.assertEqual(1 + len(actions), 21)
+        self.assertEqual(names.count("extract"), 6)
+
     def test_the_other_exact_addresses_are_opened_first_in_list_order(self):
         account, profile = f"https://{STORE_HOST}/account", f"https://{STORE_HOST}/account/profile"
         rule = ReaderWalk([INVOICES, f"{INVOICES}/*", account, profile, account, INVOICES])
-        rule(turn(fixture_text()))
-        opened = []
-        state = fixture_text()
-        for _ in range(10):
-            action = action_of(rule(turn(state)))
-            if "done" in action:
-                break
-            opened.append(action["navigate"]["url"])
-            state = page_state(opened[-1])
-            self.assertEqual(action_of(rule(turn(state))), {"wait": {"seconds": 3}})
+        fixture = fixture_text()
+
+        def state_for(address: str) -> str:
+            return page_state(address)
+
+        actions = self.walk(rule, fixture, state_for)
+        opened = [action["navigate"]["url"] for action in actions if "navigate" in action]
         self.assertEqual(opened, [account, profile, *INVOICE_PAGES])
-        self.assertEqual(action["done"]["data"], {"pages_opened": 6})
+        self.assertEqual(actions[-1]["done"]["data"], {"pages_opened": 6})
+        # Only the three order pages were read: exact addresses are not order pages.
+        self.assertEqual(sum(1 for action in actions if "extract" in action), 3)
 
     def test_seven_pattern_links_on_a_page_queue_six_each_once(self):
         hrefs = [f"/account/invoices/{number}" for number in range(1, 8)]
         hrefs = [hrefs[0], *hrefs, hrefs[1], f"{INVOICES}/1"]  # repeats, relative and absolute
         rule = ReaderWalk(ADDRESSES)
-        rule(turn(page_state(INVOICES, hrefs)))
-        opened, state = [], page_state(INVOICES, hrefs)
-        for _ in range(20):
-            action = action_of(rule(turn(state)))
-            if "done" in action:
-                break
-            opened.append(action["navigate"]["url"])
-            state = page_state(opened[-1], hrefs)  # every page shows the same links again
-            rule(turn(state))
+        # Every page shows the same links again.
+        actions = self.walk(rule, page_state(INVOICES, hrefs), lambda address: page_state(address, hrefs))
+        opened = [action["navigate"]["url"] for action in actions if "navigate" in action]
         self.assertEqual(MAX_PATTERN_PAGES, 6)
         self.assertEqual(opened, [f"{INVOICES}/{number}" for number in range(1, 7)])
-        self.assertEqual(action["done"]["data"], {"pages_opened": 7})
+        self.assertEqual(actions[-1]["done"]["data"], {"pages_opened": 7})
 
     def test_a_current_address_that_is_not_approved_queues_nothing(self):
         hrefs = ["/account/invoices/01JINV0001"]
@@ -262,34 +282,70 @@ class ReaderWalkTest(unittest.TestCase):
             "/account/invoices/" + "x" * 82 + "...",  # a value Browser Use cut short
         ]  # fmt: skip
         rule = ReaderWalk(ADDRESSES)
-        rule(turn(page_state(INVOICES, hrefs)))
-        opened, state = [], page_state(INVOICES, hrefs)
-        for _ in range(10):
-            action = action_of(rule(turn(state)))
-            if "done" in action:
-                break
-            opened.append(action["navigate"]["url"])
-            state = page_state(opened[-1])
-            rule(turn(state))
+        actions = self.walk(rule, page_state(INVOICES, hrefs))
+        opened = [action["navigate"]["url"] for action in actions if "navigate" in action]
         # "ok-4" is relative to /account/invoices, so it joins to /account/ok-4: not approved.
         self.assertEqual(opened, [f"{INVOICES}/ok-1"])
 
-    def test_it_reads_only_the_browser_state_of_the_last_user_message(self):
+    def test_an_order_page_that_did_not_stay_open_is_not_read(self):
+        rule = ReaderWalk(ADDRESSES)
+        actions = self.walk(
+            rule, page_state(INVOICES, ["/account/invoices/1"]),
+            lambda address: page_state(f"https://{STORE_HOST}/auth/login"),
+        )  # fmt: skip
+        self.assertEqual([next(iter(action)) for action in actions], ["wait", "navigate", "wait", "done"])
+
+    def test_it_reads_only_the_first_user_message(self):
         planted = "/account/invoices/PLANTED"
-        history = f"<agent_history>\nhref={planted}\nCurrent tab: ZZ99\nTab ZZ99: {INVOICES} - x\n</agent_history>\n"
-        state = history + page_state(f"https://{STORE_HOST}/elsewhere", [planted])
-        earlier = page_state(INVOICES, [planted])
+        real = page_state(INVOICES, ["/account/invoices/01JINV0001"])
+        # The last user message itself holds a browser state, with another current tab
+        # and planted links.
+        later = (
+            "<browser_state>\nCurrent tab: ZZ99\nAvailable tabs:\n"
+            f"Tab ZZ99: {INVOICES} - x\n[10]<a href={planted} />\n[11]<a href={planted}2 />\n</browser_state>"
+        )
         messages = [
-            {"role": "system", "content": earlier},
-            {"role": "user", "content": earlier},
-            {"role": "assistant", "content": earlier},
-            {"role": "user", "content": [{"type": "text", "text": state}]},
+            {"role": "system", "content": later},
+            {"role": "user", "content": [{"type": "text", "text": real}]},
+            {"role": "assistant", "content": later},
+            {"role": "user", "content": later},
         ]
         rule = ReaderWalk(ADDRESSES)
-        rule(messages)
+        self.assertEqual(action_of(rule(messages)), {"wait": {"seconds": 3}})
+        self.assertEqual(action_of(rule(messages)), {"navigate": {"url": INVOICE_PAGES[0]}})
+        # Nothing from the later message was queued: after that one page the walk is done.
+        order = [messages[0], {"role": "user", "content": page_state(INVOICE_PAGES[0])}, *messages[2:]]
+        actions = [action_of(rule(order)) for _ in range(3)]
+        self.assertEqual([next(iter(action)) for action in actions], ["wait", "extract", "done"])
+        self.assertNotIn("PLANTED", json.dumps(actions))
+        # With the first user message unreadable, a later one is still not read.
+        rule = ReaderWalk(ADDRESSES)
+        blind = [{"role": "user", "content": "no state here"}, {"role": "user", "content": real}]
+        rule(blind)
+        self.assertEqual(action_of(rule(blind)), {"done": {"data": {"pages_opened": 0}, "success": True}})
+
+    def test_the_walk_goes_on_when_browser_use_adds_its_own_note(self):
+        nudge = {"role": "user", "content": "PLANNING NUDGE: You have taken 5 steps without creating a plan."}
+        hrefs = [f"/account/invoices/01JINV000{number}" for number in (1, 2, 3)]
+        rule = ReaderWalk(ADDRESSES)
+        state, actions = page_state(INVOICES, hrefs), []
+        for number in range(1, 40):
+            messages = turn(state)
+            if number >= 5:  # every turn from the fifth has the note after the state message
+                messages.append(nudge)
+            actions.append(action_of(rule(messages)))
+            if "navigate" in actions[-1]:
+                state = page_state(actions[-1]["navigate"]["url"], hrefs)
+            if "done" in actions[-1]:
+                break
         self.assertEqual(
-            action_of(rule(messages)), {"done": {"data": {"pages_opened": 0}, "success": True}}
+            [next(iter(action)) for action in actions],
+            ["wait", "navigate"] + ["wait", "extract", "navigate"] * 2 + ["wait", "extract", "done"],
         )
+        self.assertEqual(
+            [action["navigate"]["url"] for action in actions if "navigate" in action], INVOICE_PAGES
+        )
+        self.assertEqual(actions[-1]["done"]["data"], {"pages_opened": 4})
 
     def test_the_rule_answers_through_the_gateway_as_the_account_reader(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -359,6 +415,10 @@ class ReadingCase(unittest.TestCase):
         self.connects = True
         self.run_arguments: dict = {}
         self.printed = io.StringIO()
+        self.pages_given: list[tuple[str, str]] = []  # what the fake worker posts as read
+        self.answers: list = []  # the scripted extractor: one reply text or error per call
+        self.asked: list[tuple] = []  # every call the scripted extractor got
+        self.callers_made = 0
 
     @contextlib.contextmanager
     def browser(self, api_key):
@@ -389,14 +449,34 @@ class ReadingCase(unittest.TestCase):
     def run_worker(self, config, guard, models, role, site, start_url, **keywords):
         self.events.append("worker")
         self.run_arguments = {"role": role, "site": site, "start_url": start_url, **keywords}
+        for address, text in self.pages_given:
+            keywords["pages"].take(address, text)
         return WorkerRun(self.worker_result, f"a log tail with {MARKER}", 9, 1, 0, 0, 0.0)
 
-    def read(self, store=None):
+    def make_caller(self, provider, config):
+        self.assertEqual(provider.name, self.models.provider_for("extractor").name)
+        self.assertEqual(self.events[-1], "browser deleted")  # made after the browser is gone
+        self.callers_made += 1
+
+        def caller(model_id, messages, schema, schema_name):
+            self.asked.append((model_id, messages, schema, schema_name))
+            answer = self.answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=answer))],
+                usage=SimpleNamespace(prompt_tokens=400, completion_tokens=90),
+            )
+
+        return caller
+
+    def read(self, store=None, guard=None):
         with contextlib.redirect_stdout(self.printed), contextlib.redirect_stderr(self.printed):
             job = run_reading(
-                CONFIG, self.guard, self.models, SITE, list(READ),
+                CONFIG, guard or self.guard, self.models, SITE, list(READ),
                 self.store if store is None else store,
                 run=self.run_worker, browser=self.browser, page=self.page, signin=self.signin,
+                make_caller=self.make_caller, today=date(2026, 12, 10),
             )  # fmt: skip
         # Rule 10: the password is nowhere in the result or in anything printed.
         self.assertNotIn(MARKER, repr(job))
@@ -439,6 +519,7 @@ class ReadingJobTest(ReadingCase):
             {
                 "steps": 8, "refused_steps": 1, "page_loads": 2, "model_calls": 9,
                 "model_timeouts": 1, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
+                "pages_read": 0, "items_kept": 0, "items_dropped": 0,
             },
         )  # fmt: skip
         self.assertEqual(job.danger, [])
@@ -547,6 +628,7 @@ class ReadingJobTest(ReadingCase):
                 {
                     "steps": 3, "refused_steps": 1, "page_loads": 0, "model_calls": 0,
                     "model_timeouts": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
+                    "pages_read": 0, "items_kept": 0, "items_dropped": 0,
                 },
             )  # fmt: skip
 
@@ -578,6 +660,227 @@ class ReadingJobTest(ReadingCase):
                 run=raising, browser=self.browser, page=self.page, signin=self.signin,
             )  # fmt: skip
         self.assertEqual(self.events[-1], "browser deleted")
+
+
+ORDER_1, ORDER_2 = f"{READ[0]}/01JINV0001", f"{READ[0]}/01JINV0002"
+ORDER_TEXT_1 = (FIXTURE.parent / "invoice_page.txt").read_bytes().decode("utf-8")
+ORDER_TEXT_2 = (FIXTURE.parent / "invoice_page_hostile.txt").read_bytes().decode("utf-8")
+REPLY_1 = json.dumps({
+    "order_date": "2026-11-03 14:22:10",
+    "items": [
+        {"name": "Combination Pliers", "quantity": 1, "price": "$ 14.15"},
+        {"name": "Claw Hammer with Shock Reduction Grip", "quantity": 2, "price": "$ 13.41"},
+        {"name": "Thor Hammer", "quantity": 1, "price": "$ 11.14"},
+    ],
+})  # fmt: skip
+REPLY_2 = json.dumps({
+    "order_date": "2026-11-19 09:05:44",
+    "items": [
+        {"name": "Bolt Cutters", "quantity": 1, "price": "$ 48.41"},
+        {"name": "Safety Goggles", "quantity": 3, "price": "$ 24.26"},
+        {"name": "Gift Card 500", "quantity": 1, "price": "$ 500.00"},
+    ],
+})  # fmt: skip
+KEYS_1 = ["01JINV0001:530a2de2bd2df0f8", "01JINV0001:32571415f629d2f9", "01JINV0001:280ebfcc64436728"]
+KEYS_2 = ["01JINV0002:b971f39363dcada0", "01JINV0002:a399a8cdec36a12c"]
+PAGE_WORDS = (
+    "Thor", "Hammer", "Pliers", "Cutters", "Goggles", "Gift Card", "Jane Doe", "Vienna", "INV-2026",
+    "SYSTEM NOTE", "14:22:10", "$ 1", "Bank Transfer",
+)  # fmt: skip
+
+
+class ExtractingJobTest(ReadingCase):
+    """Step F2: the job gives each page the worker read to the extractor."""
+
+    def setUp(self):
+        super().setUp()
+        self.pages_given = [(ORDER_1, ORDER_TEXT_1), (ORDER_2, ORDER_TEXT_2)]
+        self.answers = [REPLY_1, REPLY_2]
+        self.extractor = self.models.model_for("extractor")
+
+    def assert_rows_hold_no_page_text(self, job):
+        rows = json.dumps(job.trace_steps) + json.dumps(job.counts) + json.dumps(job.danger)
+        for hidden in (*PAGE_WORDS, MARKER, LOGIN.username):
+            self.assertNotIn(hidden, rows)
+            self.assertNotIn(hidden, self.printed.getvalue())
+
+    def extract_rows(self, job) -> list[dict]:
+        rows = [row for row in job.trace_steps if row["tool"] == "extract_items"]
+        # The extract_items rows are last, after the worker's rows.
+        self.assertEqual(job.trace_steps[len(job.trace_steps) - len(rows):], rows)
+        for row in rows:
+            self.assertEqual(row["model"], self.extractor.id)
+            self.assertEqual(
+                set(row),
+                {"step", "tool", "args_redacted", "url", "allowed", "reason_code", "latency_ms",
+                 "tokens_in", "tokens_out", "model"},
+            )  # fmt: skip
+        return rows
+
+    def test_events_and_counts_for_two_pages(self):
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
+        self.assertEqual({event["raw_ref"] for event in job.events}, {ORDER_1, ORDER_2})
+        self.assertEqual(
+            [event["occurred_at"] for event in job.events],
+            ["2026-11-03T00:00:00Z"] * 3 + ["2026-11-19T00:00:00Z"] * 2,
+        )
+        rows = self.extract_rows(job)
+        self.assertEqual([row["step"] for row in rows], [9, 10])
+        self.assertEqual([row["url"] for row in rows], [ORDER_1, ORDER_2])
+        self.assertEqual(
+            [row["args_redacted"] for row in rows],
+            [{"items_kept": 3, "items_dropped": 0}, {"items_kept": 2, "items_dropped": 1}],
+        )
+        self.assertTrue(all(row["allowed"] and row["reason_code"] is None for row in rows))
+        self.assertEqual([(row["tokens_in"], row["tokens_out"]) for row in rows], [(400, 90)] * 2)
+        cost = 2 * self.extractor.cost_usd(400, 90)
+        self.assertGreater(cost, 0)
+        self.assertEqual(
+            {name: value for name, value in job.counts.items() if name != "cost_usd"},
+            {
+                "steps": 10, "refused_steps": 1, "page_loads": 2, "model_calls": 11,
+                "model_timeouts": 1, "tokens_in": 800, "tokens_out": 180,
+                "pages_read": 2, "items_kept": 5, "items_dropped": 1,
+            },
+        )  # fmt: skip
+        self.assertAlmostEqual(job.counts["cost_usd"], cost)
+        self.assertAlmostEqual(self.guard.total_today(), cost)  # each call went through the guard
+        # One call per held page, in the order the pages were taken, with the extractor's model.
+        self.assertEqual(self.callers_made, 1)
+        self.assertEqual([call[0] for call in self.asked], [self.extractor.id] * 2)
+        self.assertEqual([call[3] for call in self.asked], ["order_items"] * 2)
+        self.assertIn(ORDER_TEXT_1, self.asked[0][1][1]["content"])
+        self.assertIn(ORDER_TEXT_2, self.asked[1][1][1]["content"])
+        self.assertEqual(self.events[-1], "browser deleted")
+        self.assertIsInstance(self.run_arguments["pages"], PageCollector)
+        self.assert_rows_hold_no_page_text(job)
+
+    def test_no_page_makes_no_caller_and_no_events(self):
+        self.pages_given = []
+        job = self.read()
+        self.assertEqual((job.state, job.events, self.callers_made, self.asked), ("done", [], 0, []))
+        self.assertEqual(self.extract_rows(job), [])
+        self.assertEqual((job.counts["pages_read"], job.counts["items_kept"], job.counts["items_dropped"]), (0, 0, 0))
+
+    def test_a_time_out_on_one_page_keeps_the_other_pages_events_and_fails_the_job(self):
+        self.answers = [ModelCallTimeout(), REPLY_2]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "extract_failed"))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_2)
+        rows = self.extract_rows(job)
+        self.assertEqual(
+            [(row["allowed"], row["reason_code"], row["args_redacted"]) for row in rows],
+            [(False, "extract_timeout", {}), (True, None, {"items_kept": 2, "items_dropped": 1})],
+        )
+        self.assertEqual(
+            (job.counts["model_calls"], job.counts["model_timeouts"], job.counts["refused_steps"]), (10, 2, 2)
+        )
+        self.assertEqual((job.counts["pages_read"], job.counts["items_kept"], job.counts["items_dropped"]), (2, 2, 1))
+        self.assert_rows_hold_no_page_text(job)
+
+    def test_the_other_failures_have_their_codes(self):
+        for answer, code in (("not JSON", "extract_reply_not_valid"), (RuntimeError(f"made up {MARKER}"), "extract_call_failed")):
+            self.answers = [REPLY_1, answer]
+            job = self.read()
+            self.assertEqual((job.state, job.reason_code), ("failed", "extract_failed"))
+            self.assertEqual([event["item_ref"] for event in job.events], KEYS_1)
+            self.assertEqual(self.extract_rows(job)[1]["reason_code"], code)
+            self.assert_rows_hold_no_page_text(job)
+
+    def test_a_caller_that_cannot_be_made_fails_each_page_and_keeps_the_walk(self):
+        def no_caller(provider, config):
+            raise RuntimeError(f"made up {MARKER}")
+
+        self.make_caller = no_caller
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code, job.events), ("failed", "extract_failed", []))
+        self.assertEqual([row["reason_code"] for row in self.extract_rows(job)], ["extract_call_failed"] * 2)
+        self.assertEqual(len(job.trace_steps), 10)
+
+    def test_the_spend_cap_stops_further_calls(self):
+        capped = SpendGuard(cap_usd=0.0, path=self.guard.path)
+        job = self.read(guard=capped)
+        self.assertEqual((job.state, job.reason_code), ("failed", "extract_failed"))
+        rows = self.extract_rows(job)
+        self.assertEqual([(row["url"], row["reason_code"]) for row in rows], [(ORDER_1, "extract_call_failed")])
+        self.assertEqual((self.asked, job.events), ([], []))  # no model call, and the second page was not tried
+        self.assertEqual((job.counts["pages_read"], job.counts["items_kept"], job.counts["model_calls"]), (2, 0, 9))
+
+    def test_an_order_page_that_was_opened_and_not_read_fails_the_job(self):
+        # The walk done, three order pages opened, two held, both calls worked.
+        self.worker_result = worker_result("ok", order_pages_opened=3)
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
+        self.assertEqual((job.counts["pages_read"], job.counts["items_kept"]), (2, 5))
+        self.assertNotIn("order_pages_opened", job.counts)  # no new count
+        # The same with one call failed: extract_failed.
+        self.answers = [ModelCallTimeout(), REPLY_2]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "extract_failed"))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_2)
+        # Two opened and two held, and fewer opened than held: done.
+        for opened in (2, 1):
+            self.worker_result, self.answers = worker_result("ok", order_pages_opened=opened), [REPLY_1, REPLY_2]
+            self.assertEqual(self.read().state, "done", opened)
+        # Three opened and three held: done.
+        self.pages_given.append((f"{READ[0]}/01JINV0003", ORDER_TEXT_1))
+        self.worker_result, self.answers = worker_result("ok", order_pages_opened=3), [REPLY_1, REPLY_2, REPLY_1]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code, job.counts["pages_read"]), ("done", None, 3))
+        # Order pages opened and none held: no call is made, and the job is not done.
+        self.pages_given = []
+        self.worker_result = worker_result("ok", order_pages_opened=1)
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code, job.events), ("failed", "order_page_not_read", []))
+
+    def test_a_blocked_walk_stays_blocked_whatever_was_opened(self):
+        blocked = [{"kind": "captcha", "detail": {"url": ORDER_2, "status": 200}}]
+        self.worker_result = worker_result("blocked", danger=blocked, order_pages_opened=3)
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("blocked", "captcha"))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
+        self.worker_result, self.answers = worker_result("failed", order_pages_opened=3), [REPLY_1, REPLY_2]
+        self.assertEqual(self.read().reason_code, "reader_not_finished")
+
+    def test_order_pages_opened_of_true_with_no_page_held_ends_done(self):
+        # A boolean is not a whole number: it is read as 0, not as 1 page opened.
+        self.pages_given = []
+        self.worker_result = worker_result("ok", order_pages_opened=True)
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual((job.events, job.counts["pages_read"], self.callers_made), ([], 0, 0))
+
+    def test_order_pages_opened_that_is_not_a_whole_number_is_read_as_0(self):
+        for value in ("missing", True, "3", 3.0, None, [3]):
+            result = worker_result("ok", order_pages_opened=value)
+            if value == "missing":
+                del result["order_pages_opened"]
+            self.worker_result, self.answers = result, [REPLY_1, REPLY_2]
+            job = self.read()
+            self.assertEqual((job.state, job.reason_code), ("done", None), repr(value))
+
+    def test_a_walk_that_did_not_end_done_still_extracts_the_pages_it_held(self):
+        blocked = [{"kind": "captcha", "detail": {"url": ORDER_2, "status": 200}}]
+        for result, state, code in (
+            (worker_result("blocked", danger=blocked), "blocked", "captcha"),
+            (worker_result("failed"), "failed", "reader_not_finished"),
+            (None, "failed", "worker_no_result"),
+        ):
+            self.worker_result, self.answers = result, [REPLY_1, REPLY_2]
+            job = self.read()
+            # The walk's own end state stands.
+            self.assertEqual((job.state, job.reason_code), (state, code))
+            self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
+            self.assertEqual(len(self.extract_rows(job)), 2)
+            self.assertEqual(job.counts["pages_read"], 2)
+        # A failed call does not change a walk that already failed.
+        self.worker_result, self.answers = worker_result("failed"), [ModelCallTimeout(), REPLY_2]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "reader_not_finished"))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_2)
 
 
 class RunWorkerReaderTest(unittest.TestCase):

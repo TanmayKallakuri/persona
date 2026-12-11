@@ -5,9 +5,13 @@ navigation, through one method, Tools.act. GuardedTools overrides it. The overri
 checks the action first, and only calls the original act when the action is allowed.
 
 Reader mode is for a signed-in browser: RunState.read_addresses holds the job's approved
-addresses. Only those addresses are opened, no button is pressed and extract is refused.
-A page counts as opened when it is confirmed: the next navigate, click or done begins
-with the browser still on it, and the page is not a block.
+addresses. Only those addresses are opened and no button is pressed. A page counts as
+opened when it is confirmed: the next navigate, click, extract or done begins with the
+browser still on it, and the block check ran and found no block.
+
+In reader mode extract does not run Browser Use's own extract. On a confirmed order page
+the guard reads the page's text with READ_PAGE_JS and posts it to the main process. The text is written
+nowhere in the worker, and the agent is told "Page read." and nothing from the page.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from persona.guards import (
     Decision,
     approved_address,
     block_kind,
+    order_page,
     check_arguments,
     check_click,
     check_landing,
@@ -39,6 +44,7 @@ from persona.guards import (
     link_address,
     text_for_trace,
 )
+from persona.page_read import MAX_FIELDS, MAX_PAGE_CHARS, MAX_ROWS, READ_PAGE_JS
 from worker.chat_model import strip_code_fence
 
 KEEP_ACTIONS = ("navigate", "scroll", "click", "extract", "wait", "done")
@@ -103,6 +109,8 @@ class RunState:
     read_addresses: list[str] | None = None  # reader mode: the approved addresses
     pages_opened: int = 0  # reader mode: approved pages that were confirmed
     landed_on: str = ""  # reader mode: the approved address that loaded and is not yet confirmed
+    confirmed_page: str = ""  # reader mode: the confirmed address the browser has not left since
+    order_pages: set = field(default_factory=set)  # reader mode: the order pages confirmed
 
 
 def write_trace_row(
@@ -213,14 +221,46 @@ class GuardedTools(Tools):
         """The run hit a block: one danger row, and the run ends blocked."""
         self._state.blocked = kind
         self._state.landed_on = ""
-        self._state.danger.append({
-            "kind": kind,
-            "detail": {
-                "url": url,
-                "status": probe.get("status", 0),
-                "title": probe.get("title", ""),
-            },
-        })  # fmt: skip
+        detail = {"url": url, "status": probe.get("status", 0), "title": probe.get("title", "")}
+        if self._state.read_addresses is not None:
+            del detail["title"]  # signed in, a page's title is page text
+        self._state.danger.append({"kind": kind, "detail": detail})
+
+    async def _read_page(self, browser_session: Any) -> object:
+        """What READ_PAGE_JS returned for the page, or None when it could not run."""
+        try:
+            cdp_session = await browser_session.get_or_create_cdp_session()
+            result = await cdp_session.cdp_client.send.Runtime.evaluate(
+                params={"expression": READ_PAGE_JS, "returnByValue": True},
+                session_id=cdp_session.session_id,
+            )
+            return result.get("result", {}).get("value")
+        except Exception:
+            return None
+
+    async def _give_page(self, browser_session: Any, page_url: str) -> dict | None:
+        """Read the page's text and post it to the main process. The text is kept nowhere
+        here. Returns three numbers for the trace row, or None when the text is empty or
+        the main process did not take it."""
+        value = await self._read_page(browser_session)
+        # The value must be an object whose text is a string. Anything else is an empty text.
+        text = value.get("text") if isinstance(value, dict) else None
+        text = text[:MAX_PAGE_CHARS] if isinstance(text, str) else ""
+        if not text:
+            return None
+
+        def whole(name: str, most: int) -> int:
+            number = value.get(name)
+            if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number <= most:
+                return 0
+            return number
+
+        try:
+            if await self._llm.post_page(page_url, text) != 200:
+                return None
+        except Exception:
+            return None
+        return {"chars": len(text), "fields": whole("fields", MAX_FIELDS), "rows": whole("rows", MAX_ROWS)}
 
     async def _settle(self, browser_session: Any) -> None:
         """Wait for the page to be ready after a button click."""
@@ -244,17 +284,16 @@ class GuardedTools(Tools):
         not_approved = Decision(
             False, "the address is not on the approved list", "address_not_approved"
         )
-        if reader and name == "extract":
-            # Signed in, page text has no way out of the worker.
-            return (
-                Decision(False, "the action 'extract' is not available", "action_not_available"),
-                {},
-                False,
-            )
         loads_page = name in ("navigate", "click")
         decision, args = check_arguments(name, params)
         if not decision.allowed:
             return decision, args, loads_page
+
+        if reader and name == "extract":
+            # Only an order page that is confirmed and has not been left since is read.
+            if page_url != state.confirmed_page or not order_page(page_url, state.read_addresses):
+                decision = not_approved
+            return decision, args, False
 
         if name == "navigate":
             decision = check_navigate(params["url"], state.site_host)
@@ -276,6 +315,8 @@ class GuardedTools(Tools):
                 "role": text_for_trace(element["role"] or element["tag"], 40),
                 "name": text_for_trace(element["name"], 120),
             }
+            if reader:
+                del args["name"]  # signed in, a link's text is page text
             decision = check_click(element, state.site_host, page_url)
             if decision.allowed and reader and not is_link(element):
                 decision = Decision(
@@ -316,7 +357,7 @@ class GuardedTools(Tools):
         step = len(state.trace) + 1
         self._link_url = ""
         blocked_now = ""
-        if state.landed_on and name in ("navigate", "click", "done"):
+        if state.landed_on and name in ("navigate", "click", "extract", "done"):
             # Reader mode: the page that loaded is confirmed, or not, as this action begins.
             landed_on, state.landed_on = state.landed_on, ""
             if page_url == landed_on:
@@ -324,8 +365,13 @@ class GuardedTools(Tools):
                 blocked_now = block_kind(probe)
                 if blocked_now:
                     self._record_block(blocked_now, page_url, probe)
-                else:
+                elif probe:
                     state.pages_opened += 1
+                    state.confirmed_page = page_url
+                    if order_page(page_url, state.read_addresses):
+                        state.order_pages.add(page_url)
+                # A block check that could not run confirms nothing: the page is not
+                # counted and cannot be read.
         try:
             if blocked_now:
                 # The action that was about to begin is not run.
@@ -364,7 +410,18 @@ class GuardedTools(Tools):
                 wait = MIN_SECONDS_BETWEEN_LOADS - (time.monotonic() - state.last_load_at)
                 if wait > 0:
                     await asyncio.sleep(wait)
-            if self._link_url:
+            if state.read_addresses is not None and name == "extract":
+                # Browser Use's own extract is not run.
+                given = await self._give_page(browser_session, page_url)
+                if given is not None:
+                    # Three numbers and nothing from the page.
+                    args = {**args, **given}
+                    result = ActionResult(extracted_content="Page read.", long_term_memory="Page read.")
+                else:
+                    allowed, code = False, "page_not_taken"
+                    message = "REFUSED, not executed: the page was not taken."
+                    result = ActionResult(extracted_content=message, long_term_memory=message)
+            elif self._link_url:
                 # A link is opened, not clicked.
                 opened = NavigateOnly(navigate=NavigateAction(url=self._link_url, new_tab=False))
                 result = await super().act(opened, browser_session, **kwargs)
@@ -375,6 +432,7 @@ class GuardedTools(Tools):
             url_after = await self._url(browser_session)
             page_changed = urldefrag(url_after).url != urldefrag(page_url).url
             if name == "navigate" or self._link_url or page_changed:
+                state.confirmed_page = ""  # the browser left the page it was on
                 state.page_loads += 1
                 state.last_load_at = time.monotonic()
                 landing = check_landing(url_after, state.site_host)

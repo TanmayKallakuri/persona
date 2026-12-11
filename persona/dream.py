@@ -39,7 +39,7 @@ CHOICE_SCHEMA = {
 
 COUNT_NAMES = (
     "steps", "refused_steps", "page_loads", "model_calls", "model_timeouts", "tokens_in",
-    "tokens_out", "cost_usd",
+    "tokens_out", "cost_usd", "pages_read", "items_kept", "items_dropped",
 )  # fmt: skip
 _JOB_KEYS = ("seq", "role", "site", "attempt", "state", "reason_code", "counts")
 
@@ -174,7 +174,27 @@ def job_line(job: dict) -> str:
             f"tokens {counts.get('tokens_in', 0)} in {counts.get('tokens_out', 0)} out, "
             f"cost ${counts.get('cost_usd', 0):.6f}"
         )
+    if any(name in counts for name in ("pages_read", "items_kept", "items_dropped")):
+        line += (
+            f", pages read {counts.get('pages_read', 0)}, items kept {counts.get('items_kept', 0)}, "
+            f"items dropped {counts.get('items_dropped', 0)}"
+        )
     return line
+
+
+def events_line(readback: dict) -> str:
+    """What the finish reply says was stored of a reading job's events: numbers only."""
+    stored = readback.get("stored")
+    stored = stored if isinstance(stored, dict) else {}
+
+    def number(name: str) -> int:
+        value = stored.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    return (
+        f"Events: received {number('received')}, inserted {number('inserted')}, "
+        f"duplicates {number('duplicates')}"
+    )
 
 
 def _abandoned(readback: dict) -> int:
@@ -252,10 +272,13 @@ def run_dream(
                 result.trace_steps,
                 result.danger,
                 result.site_record,
+                getattr(result, "events", None),
             )
             jobs_run += 1
             finished = [job for job in readback["jobs"] if job.get("job_id") == job_id]
             out(job_line(finished[0]) if finished else f"Job finished: {result.state}")
+            if candidate["role"] == READER_ROLE:
+                out(events_line(readback))
     except DreamStoreError as error:
         out(f"The dream endpoint replied {error.status}: {error.text}")
         out("Stopped. Nothing was worked around.")

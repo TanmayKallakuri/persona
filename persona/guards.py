@@ -63,6 +63,12 @@ REASON_CODES = (
     "reader_not_finished",  # the reader stopped before it finished
     "page_blocked",  # signed in: the page was a block when the next action began
     "reader_model_not_allowed",  # the reader role names something other than a job rule
+    "page_not_taken",  # signed in: the page's text was empty, or the main process refused it
+    "extract_timeout",  # the extractor did not reply in time
+    "extract_reply_not_valid",  # the extractor's reply could not be used
+    "extract_call_failed",  # the extractor call failed, or the spend cap refused it
+    "extract_failed",  # the walk finished, and an extractor call did not
+    "order_page_not_read",  # the walk finished, and an order page it opened was not read
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.
@@ -183,6 +189,19 @@ def approved_address(url: object, read_addresses: object) -> bool:
         ):
             return True
     return False
+
+
+def order_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is an order page of the list: an approved address that matches
+    a pattern entry, one ending in /*."""
+    if not isinstance(read_addresses, (list, tuple)):
+        return False
+    patterns = [
+        entry
+        for entry in read_addresses
+        if isinstance(entry, str) and entry.endswith(_PATTERN_END)
+    ]
+    return approved_address(url, read_addresses) and approved_address(url, patterns)
 
 
 def is_link(element: dict) -> bool:

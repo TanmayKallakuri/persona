@@ -49,6 +49,20 @@ class GatewayChat:
         self.tokens_out = 0
         self.last_reply = ""
 
+    async def post_page(self, url: str, text: str) -> int:
+        """Give the main process the text of a page. Returns the HTTP status, or 0 when
+        the gateway could not be reached."""
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=300) as client:
+                response = await client.post(
+                    self._url.removesuffix("/chat") + "/page",
+                    json={"url": url, "text": text},
+                    headers={TOKEN_HEADER: self._token},
+                )
+        except httpx.HTTPError:
+            return 0
+        return response.status_code
+
     @property
     def provider(self) -> str:
         return "persona-gateway"
