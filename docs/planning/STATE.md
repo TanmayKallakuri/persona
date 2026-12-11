@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 10 December 2026, 8:30 pm Pacific.
+the conversation is cut. Last updated: 10 December 2026, 9:40 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -33,7 +33,7 @@ around it: what is in flight, what waits on a person, and how the reviews are do
 
 ## Where things are
 
-- Repo: `TanmayKallakuri/persona`. Main is at `7d867b6`.
+- Repo: `TanmayKallakuri/persona`. Main is at `145a5b5`.
 - Briefs: branch `step-3-brief`, under `docs/steps/` (pull request 3, never merged on
   purpose so far). Claude Code reads a brief with
   `git show origin/step-3-brief:docs/steps/<file>`.
@@ -46,22 +46,25 @@ around it: what is in flight, what waits on a person, and how the reviews are do
 
 ## What is built
 
-The council's build order A to F is merged. From main the whole chain runs: sign-in by
-code, a rule that walks the approved account pages through Browser Use, extraction by
+The council's build order A to F is merged, and so is step G, the network block. From
+main the whole chain runs: sign-in by code inside a browser that reaches only the approved
+hosts, a rule that walks the approved account pages through Browser Use, extraction by
 DeepSeek on Tinfoil, storage with a duplicate check.
 
 - Step F2 ran live on the practice store on 10 December: 10 purchase events from six
   invoice pages, and a second dream stored none again.
-- The database holds 177 events (167 Amazon searches from the export, 10 practice-store
-  purchases), 4 dreams and 5 jobs.
+- Step G ran live on the practice store on 10 December (Pacific): six invoice pages read
+  inside the restricted browser, 13 purchase events stored.
+- The database holds 190 events (167 Amazon searches from the export, 23 practice-store
+  purchases), 5 dreams and 6 jobs. Nine migrations, the same nine in main.
 - The practice store's page says it is a demo. A check with that wording removed from the
   test pages gave the same result: 20 of 20 extractor calls exact.
 
-By the graph Phoenix was shown: 8 of 18 parts built, 4 of them proven on a practice store
-only. Not built: eBay collector, network block (in flight), page block, parallel runs,
+By the graph Phoenix was shown, now with the network block: 9 of 18 parts built, 5 of them
+proven on a practice store only. Not built: eBay collector, page block, parallel runs,
 encryption, traits, phone app, a real account, the model test, running off the laptop.
 
-## In flight: step G, the network block
+## Step G, the network block: merged
 
 Phoenix asked on the evening of 10 December to finish "collect" and "control and guard".
 The planning chat told him it will not all fit in one night and ordered it: network block,
@@ -103,9 +106,11 @@ then a real account, then eBay, then parallel runs.
   F2 dreams matched only because they ran two minutes apart inside one hour.
 - So this run shows the read works inside the restricted browser. It does not show the
   duplicate check again; that was shown in F2 and step G did not touch storage.
-- Next: Claude Code opens the code pull request with the dream's real lines. Then a
-  review of it, and a merge of it and pull request 18 on Phoenix's yes. After the merge,
-  update the spec's row for step G.
+- Merged on Phoenix's "go ahead" of 10 December, 9:26 pm Pacific: pull request 19 (code,
+  head `5097b0a`, merge `a080267`) and pull request 18 (backend, head `80952da`, merge
+  `145a5b5`). The three suites pass on merged main: 262, 71 and 17. The spec has row G in
+  the Skeleton council tab, a status line on checklist item 4 and a sentence in the main
+  tab's status paragraph.
 
 ## Waiting on Phoenix
 
@@ -114,8 +119,8 @@ then a real account, then eBay, then parallel runs.
    go-ahead for that site. A big retailer will probably stop the sign-in with a code or a
    CAPTCHA, and then the run stops.
 3. eBay: whether he has the app keys and a user token, or it still waits on eBay.
-4. Whether he reads rule 3 ("no proxies") as allowing Kernel's egress allowlist. Rule 11
-   in the step G branch says it does. He has not objected.
+4. Whether he reads rule 3 ("no proxies") as allowing Kernel's egress allowlist. Rule 11,
+   now on main, says it does. He was told and has not objected.
 5. Older, still open: key rotation (he deferred it), a founder approving the three mapped
    site records, the Python and OpenSSL versions in the repo's `.venv`
    (`python -c "import sys, ssl; print(sys.version, ssl.OPENSSL_VERSION)"`), and what the
@@ -127,7 +132,7 @@ more browsers at once (10 or 150 against 5), longer replays, proxies and audit l
 
 ## Next, in order
 
-1. **Finish step G** as above.
+1. (Done) Step G, merged.
 2. **Page block.** Not designed yet. Kernel's list is by host, so a write to an allowed
    host passes it. Thinking so far: the worker fails every request that is not GET, HEAD
    or OPTIONS, with CDP `Fetch` on each target. Open questions before a brief: does the
