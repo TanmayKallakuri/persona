@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 3:10 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 3:50 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -207,24 +207,45 @@ This answers the question that had been open for days.
   no answer. Small statements never raised the question, so what triggers it is not
   known. He asked "why is supabase failing?" on seeing red results: a red result holding
   `ROLLBACK_OK` is a test rolling itself back on purpose. Say that up front next time.
-- Code brief: `docs/steps/step-i.md`, with page template
-  `docs/steps/step-i-persona-page.html` (git blob `59bf534`). The paste was handed to
-  Phoenix. At 3:05 pm no `step-i-persona` branch was on GitHub yet.
-- Follow-up brief, written and NOT handed over yet: `docs/steps/step-ib.md`, with the
-  page `docs/steps/step-ib-persona-page.html` (git blob `f711f90`). It makes `inputs`
-  send the time zone, puts `slots` and `busiest_slot` on every subject and brand trait,
-  and swaps in the reworded page: title "Persona check view", wording about the user and
-  not to them, a footer saying users are never shown it, a card for `activity_by_time`,
-  and a "Mostly <slot>" line on subject and brand cards. Checked here in Chrome: sample
-  (6 counted, 3 subject, 1 brand cards), hostile values, a weekend slot and no data. The
-  step I page file was left untouched on purpose, so a build in progress still finds the
-  blob its brief names. Hand it over when the step I pull request shows up, or with the
-  step I paste if Claude Code has not started.
-- Live steps, on Phoenix's word, after the code is reviewed:
-  `python scripts/traits.py --user 582f389f-353a-4cdc-bd07-af3a8bfe7772 --tz America/Los_Angeles`,
-  then `python scripts/persona_page.py --user 582f389f-353a-4cdc-bd07-af3a8bfe7772`.
-  Check by count and shape only; the page stays on his laptop. Then merge the code pull
-  request and pull request 22 on his yes for each by number.
+- Code: pull request 23, `step-i-persona` at `9847ba6` (two commits: `dc8afff` for
+  `step-i.md`, `9847ba6` for the follow-up `step-ib.md`). Claude Code built both briefs
+  in one go; its report is the pull request description. REVIEWED here at 3:45 pm:
+  - Scope: 21 files, nothing under `supabase/` or `docs/`. Page copy is blob `f711f90`.
+  - Suites here: 356, 71, 27, all passing.
+  - Dry run: the branch's own `scripts/traits.py` and `scripts/persona_page.py` against a
+    made-up endpoint that keeps the database's store rules, with a made-up model
+    (`docs/planning/harness/step-i/fake_backend.py`, `drive_traits.py`, `open_page.py`).
+    Correct in every case: clean, a hostile model reply, timeout, failed call, a reply cut
+    in half, a reply that is a list, an unknown time zone, a wrong token, 0, 2 and 450
+    searches. Nothing from a search, a label or a secret was printed. The built page
+    opened in Chrome with a hostile search shown as text.
+  - Real database, rolled back (`shape_check.sql`): the real `traits_store` took the 18
+    traits the branch's code made from made-up labels over the real search ids; read gave
+    24 traits, all 18 with `slots` and a known `busiest_slot`. Events 200 and traits 0
+    after the rollback.
+  - Planted faults (`planted_faults_i.py`): 84 of 87 caught. The three misses: one was a
+    fault of mine that changes nothing; `ROLE` could be changed to `extractor` unseen
+    (same model today); and the script's tests do not check that the day's cap from the
+    config is what the guard gets. Put two small tests in the next code brief.
+  - Claude Code's catches: `ROLES` in `persona/models.py` needed the new role; the embed
+    escapes were lost from the brief's text (it wrote the right ones); a search with no
+    id would have ended the script with a traceback.
+- Risk told to Phoenix before the live run: labelling is ONE model call that must return
+  about 3,000 to 4,000 tokens inside the gateway's 75 seconds. The extractor's 24 calls
+  on this model ran at 64 to 256 tokens a second, so 12 to 60 seconds. The provider's
+  limit on reply length is not confirmed. If it fails, the script prints
+  `Labelling failed: <code>`, stores no labelled trait and exits 1; the six counted
+  traits are stored by then. The fix would be labelling in smaller calls. At 400 searches
+  one call will not fit; that needs batching before a bigger export or a second user.
+- Live step: the paste was handed to Phoenix at 3:50 pm. It runs `scripts/traits.py`
+  once (expected first lines `Counted traits: 6 from 167 searches` and
+  `Searches read for labelling: 165`), then `scripts/persona_page.py` once, and adds a
+  "Live run" section to pull request 23. Claude Code must not open `out/persona.html`.
+- After the live run: check the database by count and shape (traits by maker and kind,
+  every evidence id inside `persona_events`, no practice-store event, time windows), read
+  the Edge Function's first calls if anything was refused, then ask Phoenix for a yes to
+  merge pull request 23 and pull request 22, each by number. Then add row I to the
+  spec's build-order table.
 
 ## Where things are
 
