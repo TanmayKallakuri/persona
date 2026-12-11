@@ -138,7 +138,7 @@ The rules are in the database, not in the caller:
 - A job ends `done`, `failed` or `blocked`. `failed` and `blocked` need a `reason_code` in the same format as on trace steps.
 - The job's id is the `run_id` of everything it stores, and the user and the site come from the dream and the job, never from the caller.
 - Finishing a job that has already ended changes nothing and stores nothing.
-- `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`, `pages_read`, `items_kept`, `items_dropped`.
+- `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`, `pages_read`, `items_kept`, `items_dropped`, `writes_blocked`.
 - A job never changes the record of an approved site. The proposal is left out, `stored` says `kept_approved`, and the trace is still stored.
 - `chosen_by` is a rule name such as `rule:first_job` or a model id: lower-case letters, digits and `_ . : -`, at most 80 characters.
 - An `account_reader` job starts only on a site that is approved for a signed-in read and has approved hosts.
@@ -293,6 +293,17 @@ For `allowed_hosts`, on 11 December 2026 (UTC), in a transaction that was rolled
 - A mapper job's start reply carried neither list.
 
 After the migration was applied: no site has approved hosts, so no reader job starts until a founder approves a list. Only the service role can run `site_approve_hosts`.
+
+Over HTTP, on 11 December 2026 (UTC), from the step G run: Phoenix approved two hosts for the practice store, and one dream's reader job read six order pages inside the restricted browser and stored 13 purchase events. None was a duplicate, because the practice store rebuilds its data every hour and the invoices were new ones.
+
+For `writes_blocked`, on 11 December 2026 (UTC), in a transaction that was rolled back:
+
+- A reading job's finish kept `writes_blocked` as a number next to the older names, and dropped an unknown name.
+- A text value under `writes_blocked` was dropped.
+- Two trace steps with the tool `page_request`, not allowed, with the reason code `write_blocked`, were stored.
+- Only the service role can run `job_finish`, as before, and no event was added or removed.
+
+After the migration was applied: 190 events, 6 jobs, 5 dreams and 359 trace steps, as before.
 
 ## Deployment notes
 
