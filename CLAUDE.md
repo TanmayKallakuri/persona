@@ -23,3 +23,7 @@
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
     Rule 3 stands.
+12. While a signed-in page is read, the page block is on: a second connection from the main
+    process fails every request that is not GET, HEAD or OPTIONS. If it cannot be set, or
+    is not in place when the read ends, the job fails. It is never switched off, loosened
+    or worked around to make a site read.

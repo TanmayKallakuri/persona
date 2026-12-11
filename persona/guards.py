@@ -71,6 +71,9 @@ REASON_CODES = (
     "order_page_not_read",  # the walk finished, and an order page it opened was not read
     "hosts_not_approved",  # signed in: the job's host list cannot be used
     "browser_not_restricted",  # signed in: Kernel did not confirm the restricted browser
+    "page_block_not_set",  # signed in: the page block could not be set before the read
+    "page_block_lost",  # signed in: the page block was not in place when the read ended
+    "write_blocked",  # signed in: the page asked for something other than a read
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.
