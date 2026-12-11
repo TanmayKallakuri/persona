@@ -143,7 +143,7 @@ parallel Supabase storage. "Based on this lets keep moving."
 - Merged on Phoenix's answer in the question card, 11 December 1:36 pm Pacific: pull
   request 21 (code, head `cf9b81a`, merge `939cf3d`) and pull request 20 (backend, head
   `417daf0`, merge `4e8f63f`). The three suites pass on merged main: 293, 71 and 21. Ten
-  migrations, the same ten in main. Not yet written: the spec's row for step H.
+  migrations, the same ten in main. The spec has row H in the Skeleton council tab.
 
 ## Phoenix's decisions of 11 December, 1:30 pm Pacific
 
