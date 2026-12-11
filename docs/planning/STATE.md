@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 10 December 2026, 9:40 pm Pacific.
+the conversation is cut. Last updated: 10 December 2026, 9:50 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -30,6 +30,34 @@ around it: what is in flight, what waits on a person, and how the reviews are do
   merge any pull request".
 - Phoenix's reading preferences: plain words, no double dashes, no emojis, no unasked
   suggestions. When a fact is missing, ask him or give him a prompt to pull it.
+
+## Direction from Phoenix, 10 December, 9:34 pm Pacific
+
+"It should be on auto": the user gives the logins at onboarding, and that is the
+authorization for automatic use of each site. During dreaming the user does nothing. He
+called this the whole selling point and asked that it be taken care of.
+
+How the planning chat read it, and told him:
+
+- Already true: a dream asks nobody anything, and approvals are once per site, never per
+  dream and never from the user.
+- For a founder's own account, the founder saving a login for a site (with
+  `scripts/set_login.py`, himself) is the go-ahead for that site. No second question.
+- Not settled by a password: which pages the reader may open and which hosts the browser
+  may reach. That is the read-only guard, not consent. To make it automatic, a rule in
+  code passes them, never a model: hosts on the site's own domain, the order list and
+  order pages only, GET only, nothing that names a write. A site the rule cannot pass
+  waits for a person at Persona, not for the user. This replaces the council's rule that
+  a person approves them, so it is confirmed in that step's brief. It comes after the
+  page block.
+- Not built, and needed for "the user is not there": a stored record of which sites a
+  user connected, with the dream choosing its sites from it (today `--sites` on the
+  command line); a sign-in kept between dreams, because a fresh sign-in on a real site
+  often asks for a one-time code (Kernel's Profiles keep cookies between browsers; the
+  session would then rest at Kernel, encrypted with keys Kernel holds); and running
+  somewhere other than his laptop, where the login lives today.
+- Unchanged: the user's authorization does not bind the website. Terms, blocks, and the
+  lawyer's read before anyone but a founder's account.
 
 ## Where things are
 
