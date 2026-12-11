@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 3:05 am Pacific.
+the conversation is cut. Last updated: 11 December 2026, 3:10 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -72,7 +72,7 @@ parallel Supabase storage. "Based on this lets keep moving."
   the one place where "encryption later" cannot hold: a password is never stored in a
   plain row.
 
-## In flight: step H, the page block
+## Step H, the page block: merged
 
 - Why: on main, a made-up store whose pages write (a tracking POST and a beacon on every
   page, a DELETE and a posted form on each invoice page) had every write reach it while
@@ -129,17 +129,65 @@ parallel Supabase storage. "Based on this lets keep moving."
   public test account, which any visitor can lock with wrong attempts or change, and the
   store has a lock after failed attempts (HTTP 423) in its source. Nothing under
   `persona/` but `page_guard.py` changed since the last dream that signed in.
-- Next: one more dream, not within five minutes of the hour (the store rebuilds on the
-  hour). If it ends done, Claude Code opens the pull request. If it is rejected again, do
-  not try a third time: each wrong attempt counts toward the store's lock. Phoenix signs
-  in to the store by hand once and reads its message.
-- Then: check the dream in the database by count and shape (the job's `writes_blocked`,
-  its `page_request` rows, fields and rows per page against the earlier dreams), then a
-  merge of the pull request and pull request 20 on his yes, then the spec's row for step H.
+- The retry dream (`177f927b-0948-4823-8cbe-20a68121b8a5`, 21:30 UTC on 11 December)
+  signed in and ended done: six pages, 10 items, none dropped, 10 new events (200 in
+  all), 46 rows, none of the agent's steps refused, `writes_blocked` 14. So the earlier
+  rejection was on the store's side and passed by itself; what the store answered that
+  time is still not known. The job took 154 s against about 106 s without the block, and
+  every page came back with its fields and rows.
+- All 14 blocked requests were `POST https://prod-jfk-hypeman-60.kernel.sh:8443/session-intel/events`:
+  the Kernel browser itself sending something to Kernel. None came from the store.
+  Kernel's docs call telemetry opt-in and we never turned it on; these events are not in
+  the docs clone. What they hold is not known. They most likely went out on every earlier
+  signed-in read. Open: ask Kernel what they are.
+- Merged on Phoenix's answer in the question card, 11 December 1:36 pm Pacific: pull
+  request 21 (code, head `cf9b81a`, merge `939cf3d`) and pull request 20 (backend, head
+  `417daf0`, merge `4e8f63f`). The three suites pass on merged main: 293, 71 and 21. Ten
+  migrations, the same ten in main. Not yet written: the spec's row for step H.
+
+## Phoenix's decisions of 11 December, 1:30 pm Pacific
+
+He said competitors are catching up and asked to rush while keeping it great. His answers
+in the question card:
+
+- Build next, side by side where they do not collide: the first persona from real data,
+  a real site in the browser, and automatic site set-up.
+- First thing people see: a web page showing the persona with its evidence. The iOS app
+  comes after.
+- Working mode: Claude Code writes its report into the pull request. The planning chat
+  reads GitHub and the database itself. Phoenix only says go and check. Briefs now end
+  with "put your whole report in the pull request description".
+- Still only he can do: request "Your Orders" from Amazon's data request page (his folder
+  holds only Search History), name the real site and account and save its login himself,
+  and say whether he has eBay app keys and a user token.
+
+## In flight: step I, the first persona
+
+- Data: 167 real Amazon searches, 17 October 2025 to 7 December 2026, on 55 days. Each
+  holds the words searched and flags for clicked, added to cart, purchased, abandoned and
+  reworded, and a price on the 16 that ended in a purchase.
+- Design: counted traits are made by SQL inside the database (five of them, maker
+  `sql:behaviour_v1`). A model labels each search with a subject and a brand; code groups
+  them into subject and brand traits with the search ids as evidence. A page is written
+  from the stored traits as one file on the laptop.
+- Backend, written and NOT applied: `docs/planning/harness/step-i/migration.sql` (a
+  `practice` flag on `site_registry`, set for the three practice stores, so their events
+  stay out of every trait; `kind` and `maker` on `traits`; functions `persona_events`,
+  `traits_compute_behaviour`, `trait_inputs`, `traits_store`, `persona_read`) and its
+  rollback test `test.sql` beside it. The test was sent once and timed out: the database
+  connector asked Phoenix to confirm and got no answer in two minutes. Nothing ran.
+  Still to do after he confirms: run the test, apply, then write and deploy the Edge
+  Function `persona` (ops `compute`, `inputs`, `store`, `read`; same token check as
+  `dream`), then pull request `step-i-backend`.
+- Code brief: `docs/steps/step-i.md`. Page template: `docs/steps/step-i-persona-page.html`
+  (git blob `59bf534`), checked here in Chrome with its sample data, with a hostile label
+  and with no data. Claude Code builds against the contract with fakes; no live step yet.
+- Live steps after the backend is up: `scripts/traits.py`, then `scripts/persona_page.py`.
+  Check by count and shape only; the page stays on his laptop.
 
 ## Where things are
 
-- Repo: `TanmayKallakuri/persona`. Main is at `145a5b5`.
+- Repo: `TanmayKallakuri/persona`. Main is at `4e8f63f`.
 - Briefs: branch `step-3-brief`, under `docs/steps/` (pull request 3, never merged on
   purpose so far). Claude Code reads a brief with
   `git show origin/step-3-brief:docs/steps/<file>`.
