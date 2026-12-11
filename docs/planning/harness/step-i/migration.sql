@@ -5,7 +5,8 @@
 -- 2. A trait records its kind and what made it.
 -- 3. traits_compute_behaviour makes traits by counting, inside the database, from a
 --    user's searches. No model is involved and nothing leaves the database.
--- 4. trait_inputs gives the least a model needs to label a user's searches.
+-- 4. trait_inputs gives the least a model needs to label a user's searches, with the
+--    part of the week each search fell in.
 -- 5. traits_store stores model-made traits after checking that every evidence id is one
 --    of that user's own events.
 -- 6. persona_read gives a user's traits with the events behind each, for the page.
@@ -37,6 +38,23 @@ as $$
     and not exists (
       select 1 from public.site_registry s where s.site = e.site and s.practice
     );
+$$;
+
+-- Which part of the week a moment falls in, in the user's own time zone. The five slots
+-- cover the whole week. They are named by the clock, not by what the person is doing:
+-- when a user works is not known yet.
+create or replace function public.time_slot(p_at timestamptz, p_tz text)
+returns text
+language sql stable security invoker set search_path = ''
+as $$
+  select case
+    when extract(hour from l.ts) >= 23 or extract(hour from l.ts) < 6 then 'night'
+    when extract(isodow from l.ts) >= 6 then 'weekend_day'
+    when extract(hour from l.ts) < 9 then 'weekday_early'
+    when extract(hour from l.ts) < 17 then 'weekday_daytime'
+    else 'weekday_evening'
+  end
+  from (select p_at at time zone p_tz as ts) l;
 $$;
 
 create or replace function public.traits_compute_behaviour(p_user_id uuid, p_tz text default 'UTC')
@@ -191,25 +209,50 @@ begin
           least(1, v_n / 100.0), v_recent, v_window);
   v_made := v_made + 1;
 
+  -- 6. Which part of the week they are active in.
+  with s as (
+    select public.time_slot(e.occurred_at, p_tz) as slot
+    from public.persona_events(p_user_id) e where e.type = 'searched'
+  ), names(slot) as (
+    values ('weekday_early'), ('weekday_daytime'), ('weekday_evening'), ('weekend_day'), ('night')
+  ), counted as (
+    select names.slot, count(s.slot) as c
+    from names left join s on s.slot = names.slot group by names.slot
+  )
+  select jsonb_build_object(
+      'timezone', p_tz,
+      'searches', v_n,
+      'by_slot', (select jsonb_object_agg(counted.slot, counted.c) from counted),
+      'share_by_slot', (select jsonb_object_agg(counted.slot, round(counted.c::numeric / v_n, 3)) from counted),
+      'busiest_slot', (select counted.slot from counted order by counted.c desc, counted.slot limit 1)
+    )
+  into v_value;
+  insert into public.traits (user_id, name, kind, maker, value, confidence, evidence, time_window)
+  values (p_user_id, 'activity_by_time', 'behaviour', c_maker, v_value,
+          least(1, v_n / 100.0), v_recent, v_window);
+  v_made := v_made + 1;
+
   return jsonb_build_object('maker', c_maker, 'searches', v_n, 'traits', v_made);
 end;
 $$;
 
-create or replace function public.trait_inputs(p_user_id uuid)
+create or replace function public.trait_inputs(p_user_id uuid, p_tz text default 'UTC')
 returns jsonb
 language sql stable security invoker set search_path = ''
 as $$
   select jsonb_build_object(
     'searches',
     coalesce(
-      jsonb_agg(jsonb_build_object('id', q.id, 'keywords', q.keywords, 'month', q.month)
+      jsonb_agg(jsonb_build_object('id', q.id, 'keywords', q.keywords, 'month', q.month,
+                                   'slot', q.slot)
                 order by q.occurred_at),
       '[]'::jsonb
     )
   )
   from (
     select e.id, e.occurred_at, btrim(e.payload->>'keywords') as keywords,
-           to_char(e.occurred_at at time zone 'UTC', 'YYYY-MM') as month
+           to_char(e.occurred_at at time zone p_tz, 'YYYY-MM') as month,
+           public.time_slot(e.occurred_at, p_tz) as slot
     from public.persona_events(p_user_id) e
     where e.type = 'searched'
       and jsonb_typeof(e.payload->'keywords') = 'string'
@@ -343,11 +386,13 @@ $$;
 
 revoke all on function public.persona_events(uuid) from public, anon, authenticated;
 revoke all on function public.traits_compute_behaviour(uuid, text) from public, anon, authenticated;
-revoke all on function public.trait_inputs(uuid) from public, anon, authenticated;
+revoke all on function public.trait_inputs(uuid, text) from public, anon, authenticated;
+revoke all on function public.time_slot(timestamptz, text) from public, anon, authenticated;
 revoke all on function public.traits_store(uuid, text, jsonb) from public, anon, authenticated;
 revoke all on function public.persona_read(uuid) from public, anon, authenticated;
 grant execute on function public.persona_events(uuid) to service_role;
 grant execute on function public.traits_compute_behaviour(uuid, text) to service_role;
-grant execute on function public.trait_inputs(uuid) to service_role;
+grant execute on function public.trait_inputs(uuid, text) to service_role;
+grant execute on function public.time_slot(timestamptz, text) to service_role;
 grant execute on function public.traits_store(uuid, text, jsonb) to service_role;
 grant execute on function public.persona_read(uuid) to service_role;

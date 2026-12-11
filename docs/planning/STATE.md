@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 3:10 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 2:20 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -161,6 +161,29 @@ in the question card:
   holds only Search History), name the real site and account and save its login himself,
   and say whether he has eBay app keys and a user token.
 
+## What the persona is for (Phoenix, 11 December, 2:00 pm Pacific)
+
+This answers the question that had been open for days.
+
+- Nobody is shown the persona. "We want to make user life easy, not read another AI
+  slop." The persona is what the agent runs on, so it can do things the way the user
+  would.
+- The first job is the dreaming itself: the persona goes through each website,
+  understands how it is built, and keeps building the user's patterns. His list: the
+  spending pattern, the idle-time pattern, what they do when working and when not
+  working, what they have when working and when not, what they like to shop for.
+- How much the agent may spend by itself: decide later. Acting (ordering, paying) is a
+  second phase and is not designed. Everything built so far only reads.
+- So the page from step I is a check view for the founders, not a product surface. He was
+  told and did not ask to drop it.
+- Told to him as a limit: "working" and "not working" cannot be told from shopping data.
+  Until the persona knows when a user works (a calendar, or one answer at onboarding),
+  patterns by time are named by the clock.
+- Follow-ups this creates, after step I: each subject trait carries the part of the week
+  it happens in (the backend already gives each search its slot); the dream rebuilds the
+  traits after each site is read, so the persona grows as it dreams; and sources that
+  hold the patterns he listed (food and coffee apps, ticketing, a calendar) need naming.
+
 ## In flight: step I, the first persona
 
 - Data: 167 real Amazon searches, 17 October 2025 to 7 December 2026, on 55 days. Each
@@ -175,7 +198,11 @@ in the question card:
   stay out of every trait; `kind` and `maker` on `traits`; functions `persona_events`,
   `traits_compute_behaviour`, `trait_inputs`, `traits_store`, `persona_read`) and its
   rollback test `test.sql` beside it. The test was sent once and timed out: the database
-  connector asked Phoenix to confirm and got no answer in two minutes. Nothing ran.
+  connector asked Phoenix to confirm and got no answer in two minutes. Nothing ran. It
+  was sent a second time at 2:05 pm with the time slots added (a sixth counted trait,
+  `activity_by_time`; a `time_slot` function; `trait_inputs` takes a time zone and gives
+  each search its slot) and timed out the same way. Do not send it a third time until he
+  says he is at the screen. Do not rewrite the functions to dodge the prompt.
   Still to do after he confirms: run the test, apply, then write and deploy the Edge
   Function `persona` (ops `compute`, `inputs`, `store`, `read`; same token check as
   `dream`), then pull request `step-i-backend`.
