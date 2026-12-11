@@ -89,9 +89,23 @@ then a real account, then eBay, then parallel runs.
   `static.cloudflareinsights.com`, which the list refuses.
 - Phoenix approved the two hosts on 10 December (8:32 pm Pacific) and they are recorded
   with `site_approve_hosts`. The store is a reader site again.
-- Next: one dream on the practice store, run by Claude Code from the paste. Expected: the reader job ends done, events received 10,
-  inserted 0, duplicates 10. Then the code pull request, and a merge of it and pull
-  request 18 on his yes. After the merge, update the spec's row for step G.
+- The live dream ran on 11 December 04:33 UTC (dream `7017c99b-d74f-447a-b9d4-d135aac15618`,
+  job `8c410cc2-41ae-4417-9f81-0b407957db72`): reader job done, 32 trace rows numbered
+  1 to 32, none refused, six invoice pages read with 8 or 9 fields each, 13 items kept,
+  0 dropped, every product row one item. Events: received 13, inserted 13, duplicates 0.
+- The paste had said to expect 10 duplicates. That expectation was the planning chat's
+  mistake. The practice store wipes and reseeds its database every hour
+  (`sprint5/API/app/Console/Kernel.php`: `migrate:fresh --seed --force`, hourly, in
+  production), and invoice ids are ULIDs made new each time. The six ids read in this run
+  were all made at 04:00:22 UTC; the six read in the F2 dreams were made between 23:00:21
+  and 23:53:45 UTC the day before. No page id and no event key is shared between the two
+  runs. The event key holds the invoice id, so nothing can match across a reset. The two
+  F2 dreams matched only because they ran two minutes apart inside one hour.
+- So this run shows the read works inside the restricted browser. It does not show the
+  duplicate check again; that was shown in F2 and step G did not touch storage.
+- Next: Claude Code opens the code pull request with the dream's real lines. Then a
+  review of it, and a merge of it and pull request 18 on Phoenix's yes. After the merge,
+  update the spec's row for step G.
 
 ## Waiting on Phoenix
 
@@ -160,6 +174,11 @@ Phoenix asked to be told when iOS work starts, because he has to buy an iPhone t
   read the first user message.
 - Chrome strips headers from a blocked cross-origin fetch. Judge such a request by a
   control, not by a header.
+- The practice store rebuilds its data every hour, on the hour. A repeat read there
+  proves the duplicate check only when both dreams run inside the same clock hour. Before
+  writing an expected result for a live run, check whether the site keeps its data.
+- A ULID's first ten characters hold the time it was made. Decoding them in SQL showed
+  when the store's invoices were created, without reading any content.
 - A sparse clone of a public repo works from the shell: `git clone --depth 1
   --filter=blob:none --sparse`. Kernel's docs are at `kernel/docs`.
 - GitHub: `gh api` only. Open a pull request with
@@ -176,6 +195,10 @@ Phoenix asked to be told when iOS work starts, because he has to buy an iPhone t
 - GLM and Kimi have never been called. Only DeepSeek has run, as mapper and extractor.
 - Stored rows are plain. Anyone with the service key reads everything.
 - The first read of an order line stands, so a wrong date is not corrected later.
+- Practice-store purchases sit under Phoenix's user as if they were his: 23 rows now
+  (10 from the F2 dreams, 13 from the step G dream). Every dream after one of the store's
+  hourly resets adds a fresh set. They are demo data and must be left out of, or removed
+  before, any traits step. Removing them needs Phoenix's yes.
 - A product line with a discount badge, a rental note or two prices is dropped.
 - At most six order pages are read per job.
 - Browsers for mapping jobs have no host list.
