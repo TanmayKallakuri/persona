@@ -13,6 +13,7 @@ from persona.spend import SpendGuard
 from persona.traits import (
     LABELS_SCHEMA,
     SYSTEM_MESSAGE,
+    SLOTS,
     Labels,
     clean_label,
     label_searches,
@@ -25,8 +26,8 @@ from persona.traits import (
 NAME = re.compile(r"(interest|brand):[a-z0-9][a-z0-9 &+./'-]{0,58}")
 
 
-def search(number: int, keywords: str = "", month: str = "2026-01") -> dict:
-    return {"id": f"id-{number}", "keywords": keywords or f"words {number}", "month": month}
+def search(number: int, keywords: str = "", month: str = "2026-01", **more) -> dict:
+    return {"id": f"id-{number}", "keywords": keywords or f"words {number}", "month": month, **more}
 
 
 def entry(i, subject="desk lamps", brand=None, sensitive=False) -> dict:
@@ -64,6 +65,15 @@ class MessagesTest(unittest.TestCase):
         self.assertEqual(
             messages[1]["content"].split("\n"), ["0: desk lamp  x y", "1: " + "a" * 120]
         )
+
+    def test_no_slot_name_is_in_the_messages(self):
+        searches = [search(n, f"desk lamp {n}", slot=slot) for n, slot in enumerate(SLOTS)]
+        with_slots = messages_for(searches)
+        for message in with_slots:
+            for word in (*SLOTS, "slot", "weekday", "weekend", "night"):
+                self.assertNotIn(word, message["content"])
+        without = [{key: value for key, value in s.items() if key != "slot"} for s in searches]
+        self.assertEqual(with_slots, messages_for(without))
 
     def test_the_schema_is_strict(self):
         item = LABELS_SCHEMA["properties"]["labels"]["items"]
@@ -208,6 +218,7 @@ class TraitsFromLabelsTest(unittest.TestCase):
                         "months": 1,
                         "first_month": "2026-01",
                         "last_month": "2026-01",
+                        "slots": {},
                     },
                     "confidence": 0.2,
                     "evidence": ["id-4", "id-3", "id-2"],
@@ -289,6 +300,68 @@ class TraitsFromLabelsTest(unittest.TestCase):
         for trait in traits:
             self.assertTrue(NAME.fullmatch(trait["name"]), trait["name"])
             self.assertEqual(trait["name"].split(":")[0], trait["kind"])
+
+    def slot_value(self, slots: list, kind: str = "interest") -> dict:
+        searches = [search(n, slot=slot) if slot is not None else search(n) for n, slot in enumerate(slots)]
+        places = {n: "desk lamps" for n in range(len(slots))}
+        traits = traits_from_labels(searches, labelled(places, {n: "acme" for n in places}))
+        self.assertEqual([t["kind"] for t in traits], ["interest", "brand"])
+        return next(t["value"] for t in traits if t["kind"] == kind)
+
+    def test_the_slots_of_a_group_and_its_busiest(self):
+        value = self.slot_value(["night", "night", "weekend_day"])
+        self.assertEqual(value["slots"], {"night": 2, "weekend_day": 1})
+        self.assertEqual(value["busiest_slot"], "night")
+
+    def test_the_largest_count_is_the_busiest_slot(self):
+        value = self.slot_value(["night", "weekend_day", "weekend_day", "weekday_early"])
+        self.assertEqual(value["slots"], {"night": 1, "weekend_day": 2, "weekday_early": 1})
+        self.assertEqual(value["busiest_slot"], "weekend_day")
+
+    def test_on_a_tie_the_busiest_slot_is_the_first_name_in_the_alphabet(self):
+        value = self.slot_value(["weekend_day", "weekend_day", "night", "night"])
+        self.assertEqual(value["slots"], {"weekend_day": 2, "night": 2})
+        self.assertEqual(value["busiest_slot"], "night")
+        value = self.slot_value(["weekday_evening", "weekday_early", "weekday_daytime"])
+        self.assertEqual(value["busiest_slot"], "weekday_daytime")
+
+    def test_a_search_with_no_slot_or_another_text_there_is_counted_in_no_slot(self):
+        value = self.slot_value([None, "lunch", "5"])
+        self.assertEqual(value["slots"], {})
+        self.assertNotIn("busiest_slot", value)
+        value = self.slot_value([5, "Night", " night", ["night"], True, "working"])
+        self.assertEqual(value["slots"], {})
+        self.assertNotIn("busiest_slot", value)
+        self.assertEqual(self.slot_value([None, "lunch", "night"])["slots"], {"night": 1})
+
+    def test_only_the_five_names_are_slots(self):
+        self.assertEqual(
+            SLOTS, ("weekday_early", "weekday_daytime", "weekday_evening", "weekend_day", "night")
+        )
+        value = self.slot_value(list(SLOTS))
+        self.assertEqual(value["slots"], {slot: 1 for slot in SLOTS})
+
+    def test_a_brand_trait_carries_the_two_keys_the_same_way(self):
+        value = self.slot_value(["night", "night", "weekend_day"], "brand")
+        self.assertEqual(value["slots"], {"night": 2, "weekend_day": 1})
+        self.assertEqual(value["busiest_slot"], "night")
+        value = self.slot_value([None, "lunch", "5"], "brand")
+        self.assertEqual(value["slots"], {})
+        self.assertNotIn("busiest_slot", value)
+
+    def test_the_slots_change_nothing_else(self):
+        plain = [search(n, month=f"2026-0{1 + n % 3}") for n in range(7)]
+        slotted = [{**s, "slot": SLOTS[n % 5]} for n, s in enumerate(plain)]
+        labels = labelled({n: "desk lamps" for n in range(7)}, {0: "acme", 5: "acme"})
+        before, after = traits_from_labels(plain, labels), traits_from_labels(slotted, labels)
+        self.assertEqual(len(before), 2)
+        for one, other in zip(before, after, strict=True):
+            other = json.loads(json.dumps(other))
+            self.assertEqual(other["value"].pop("slots") != {}, True)
+            other["value"].pop("busiest_slot")
+            one = json.loads(json.dumps(one))
+            self.assertEqual(one["value"].pop("slots"), {})
+            self.assertEqual(one, other)
 
     def test_no_labels_make_no_traits(self):
         self.assertEqual(traits_from_labels([search(0)], Labels()), [])

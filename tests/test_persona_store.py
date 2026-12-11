@@ -37,7 +37,8 @@ class PersonaStoreTest(unittest.TestCase):
         calls = (
             (lambda: store.compute(USER, "America/Los_Angeles"),
              {"op": "compute", "user_id": USER, "tz": "America/Los_Angeles"}),
-            (lambda: store.inputs(USER), {"op": "inputs", "user_id": USER}),
+            (lambda: store.inputs(USER, "America/Los_Angeles"),
+             {"op": "inputs", "user_id": USER, "tz": "America/Los_Angeles"}),
             (lambda: store.store(USER, "model:model-a", traits),
              {"op": "store", "user_id": USER, "maker": "model:model-a", "traits": traits}),
             (lambda: store.read(USER), {"op": "read", "user_id": USER}),
@@ -48,6 +49,12 @@ class PersonaStoreTest(unittest.TestCase):
             self.assertEqual(
                 self.sent, [("https://backend.example/functions/v1/persona", TOKEN, body)]
             )
+
+    def test_inputs_sends_exactly_op_user_id_and_tz(self):
+        self.store().inputs("u", "America/Los_Angeles")
+        self.assertEqual(
+            self.sent[0][2], {"op": "inputs", "user_id": "u", "tz": "America/Los_Angeles"}
+        )
 
     def test_the_default_post_sends_the_token_in_the_x_ingest_token_header(self):
         seen = {}
@@ -90,7 +97,7 @@ class PersonaStoreTest(unittest.TestCase):
         for text in ("[1, 2]", "not json", '"text"', "null", ""):
             self.answer = (200, text)
             with self.assertRaises(PersonaStoreError, msg=text) as raised:
-                self.store().inputs(USER)
+                self.store().inputs(USER, "UTC")
             self.assertEqual(raised.exception.status, 200)
 
     def test_a_transport_error_raises_with_status_0_and_no_token(self):

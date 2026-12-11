@@ -66,8 +66,8 @@ class FakeStore:
         self._do("compute", user_id, tz)
         return {"maker": "sql:behaviour_v1", "searches": 167, "traits": 5}
 
-    def inputs(self, user_id):
-        self._do("inputs", user_id)
+    def inputs(self, user_id, tz):
+        self._do("inputs", user_id, tz)
         return {"searches": self.searches}
 
     def store(self, user_id, maker, traits):
@@ -127,7 +127,7 @@ class TraitsScriptTest(ScriptCase):
         )
         self.assertEqual([call[0] for call in store.calls], ["compute", "inputs", "store"])
         self.assertEqual(store.calls[0], ("compute", USER, TZ))
-        self.assertEqual(store.calls[1], ("inputs", USER))
+        self.assertEqual(store.calls[1], ("inputs", USER, TZ))
         _, user, maker, traits = store.calls[2]
         self.assertEqual((user, maker), (USER, f"model:{MODEL_ID}"))
         self.assertEqual(
@@ -140,6 +140,13 @@ class TraitsScriptTest(ScriptCase):
         self.assertEqual(self.asked, [MODEL_ID])
         # The call was priced by the spend guard.
         self.assertGreater(SpendGuard(path=self.spend_path).total_today(), 0)
+
+    def test_inputs_is_called_with_the_tz_value(self):
+        store = FakeStore()
+        code, _ = self.run_script(store, json.dumps(REPLY), ("--user", USER, "--tz", "Europe/Vienna"))
+        self.assertEqual(code, 0)
+        self.assertEqual(store.calls[0], ("compute", USER, "Europe/Vienna"))
+        self.assertEqual(store.calls[1], ("inputs", USER, "Europe/Vienna"))
 
     def test_nothing_from_the_searches_is_printed(self):
         for store, answer in (
@@ -182,11 +189,14 @@ class TraitsScriptTest(ScriptCase):
             self.assertEqual(store.calls[-1][0], fail_at)
 
     def test_a_reply_with_no_list_of_searches_is_a_backend_error(self):
-        store = FakeStore(searches="text")
-        code, printed = self.run_script(store, json.dumps(REPLY))
-        self.assertEqual(code, 1)
-        self.assertEqual(printed.splitlines()[-1], "The backend refused the call: 200")
-        self.assertEqual(self.asked, [])
+        no_id = [{"keywords": "zorblat lantern", "month": "2026-01"}]
+        for searches in ("text", ["text"], no_id):
+            store = FakeStore(searches=searches)
+            code, printed = self.run_script(store, json.dumps(REPLY))
+            self.assertEqual(code, 1)
+            self.assertEqual(printed.splitlines()[-1], "The backend refused the call: 200")
+            self.assertEqual(self.asked, [])
+            self.assertEqual([call[0] for call in store.calls], ["compute", "inputs"])
 
     def test_an_empty_trait_list_is_still_stored(self):
         store = FakeStore(searches=SEARCHES[:1])

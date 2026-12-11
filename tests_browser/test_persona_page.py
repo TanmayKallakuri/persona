@@ -1,4 +1,4 @@
-"""Step I: the persona page in a real browser, offline.
+"""Step I and its follow-up: the persona check view in a real browser, offline.
 
 Run in the main environment: python -m unittest discover -s tests_browser
 
@@ -126,7 +126,8 @@ class PersonaPageTest(PersonaPageCase):
     def test_2_the_sample_persona_draws_its_cards(self):
         page = self.open(sample_persona())
         self.assertEqual(self.errors, [])
-        self.assertEqual(self.cards(page), (5, 3, 1))
+        self.assertEqual(self.cards(page), (6, 3, 1))
+        self.assertEqual(page.title(), "Persona check view")
         self.assertEqual(page.locator(".empty").count(), 0)
         self.assertTrue(page.locator("#brand-section").is_visible())
 
@@ -140,6 +141,58 @@ class PersonaPageTest(PersonaPageCase):
         for box in ("interests", "behaviour", "sources"):
             self.assertEqual(page.locator(f"#{box} .empty").count(), 1, box)
         self.assertFalse(page.locator("#brand-section").is_visible())
+
+    def mostly_lines(self, page) -> list[str]:
+        """Every text on the page that starts with Mostly, whatever element holds it."""
+        return page.evaluate(
+            """() => Array.from(document.querySelectorAll("body *"))
+                .filter(node => node.children.length === 0 && node.tagName !== "SCRIPT")
+                .map(node => node.textContent.trim())
+                .filter(text => text.startsWith("Mostly"))"""
+        )
+
+    def test_4_a_known_busiest_slot_shows_one_more_line(self):
+        value = {"searches": 3, "share": 0.5, "months": 1, "slots": {"weekend_day": 3}}
+        page = self.open(
+            persona_of([trait("interest:desk lamps", "interest", {**value, "busiest_slot": "weekend_day"})])
+        )
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.mostly_lines(page), ["Mostly weekend"])
+        self.assertIn("Mostly weekend", page.locator("#interests .card").inner_text())
+
+    def test_5_no_busiest_slot_or_one_that_is_not_known_shows_no_such_line(self):
+        value = {"searches": 3, "share": 0.5, "months": 1, "slots": {}}
+        page = self.open(
+            persona_of(
+                [
+                    trait("interest:no slot", "interest", value),
+                    trait("interest:not a slot", "interest", {**value, "busiest_slot": "lunch"}),
+                    trait("interest:an object", "interest", {**value, "busiest_slot": {"weekend_day": 1}}),
+                ]
+            )
+        )
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.cards(page), (0, 3, 0))
+        self.assertEqual(self.mostly_lines(page), [])
+
+    def test_6_an_activity_trait_with_markup_for_a_time_zone_and_a_text_for_its_counts(self):
+        page = self.open(
+            persona_of(
+                [
+                    trait(
+                        "activity_by_time",
+                        "behaviour",
+                        {"timezone": "<img src=x onerror=window.HACKED=1>", "searches": 9, "by_slot": "text"},
+                    )
+                ]
+            )
+        )
+        self.assertIsNone(page.evaluate("window.HACKED === undefined ? null : window.HACKED"))
+        self.assertEqual(self.errors, [])
+        self.assertEqual(page.locator("img").count(), 0)
+        self.assertEqual(self.cards(page), (1, 0, 0))
+        self.assertEqual(page.locator("#behaviour .card .row").count(), 5)
+        self.assertIn("<img src=x onerror=window.HACKED=1>", page.locator("#behaviour .card").inner_text())
 
 
 if __name__ == "__main__":

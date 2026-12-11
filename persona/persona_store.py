@@ -69,9 +69,10 @@ class PersonaStore:
         """Count the behaviour traits inside the database."""
         return self._call({"op": "compute", "user_id": user_id, "tz": tz})
 
-    def inputs(self, user_id: str) -> dict:
-        """The user's searches for labelling: at most 400, oldest first."""
-        return self._call({"op": "inputs", "user_id": user_id})
+    def inputs(self, user_id: str, tz: str) -> dict:
+        """The user's searches for labelling: at most 400, oldest first. Each carries its
+        slot, the part of the week it fell in by the clock in tz."""
+        return self._call({"op": "inputs", "user_id": user_id, "tz": tz})
 
     def store(self, user_id: str, maker: str, traits: list) -> dict:
         """Replace every model-made trait of the user with the list sent."""

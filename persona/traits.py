@@ -23,6 +23,10 @@ MAX_INTERESTS = 20
 MAX_BRANDS = 10
 MAX_EVIDENCE = 200
 
+# The parts of the week a search can fall in. They are named by the clock in the user's
+# time zone: when a user works is not known.
+SLOTS = ("weekday_early", "weekday_daytime", "weekday_evening", "weekend_day", "night")
+
 MAX_KEYWORD_CHARS = 120
 MAX_SUBJECT_WORDS = 3
 MAX_BRAND_CHARS = 30
@@ -139,6 +143,14 @@ def labels_from_reply(reply: object, searches: list) -> Labels:
     return labels
 
 
+def _slots(searches: list, members: list[int]) -> dict[str, int]:
+    """How many of the group's searches fell in each slot. A search with no slot, or with
+    any other text there, is counted in none. Slots with no search are left out."""
+    found = [searches[i].get("slot") for i in members]
+    counts = {slot: sum(1 for value in found if isinstance(value, str) and value == slot) for slot in SLOTS}
+    return {slot: number for slot, number in counts.items() if number}
+
+
 def _traits(searches: list, by_search: dict[int, str], kind: str, least: int, most: int, total: int) -> list[dict]:
     groups: dict[str, list[int]] = {}
     for i in sorted(by_search):
@@ -154,17 +166,22 @@ def _traits(searches: list, by_search: dict[int, str], kind: str, least: int, mo
             {searches[i]["month"] for i in members if isinstance(searches[i].get("month"), str)}
         )
         m = len(months)
+        value = {
+            "searches": n,
+            "share": round(n / total, 3),
+            "months": m,
+            "first_month": months[0] if months else None,
+            "last_month": months[-1] if months else None,
+            "slots": _slots(searches, members),
+        }
+        if value["slots"]:
+            # The largest count. On a tie, the name that comes first in the alphabet.
+            value["busiest_slot"] = min(value["slots"], key=lambda slot: (-value["slots"][slot], slot))
         traits.append(
             {
                 "kind": kind,
                 "name": f"{kind}:{label}",
-                "value": {
-                    "searches": n,
-                    "share": round(n / total, 3),
-                    "months": m,
-                    "first_month": months[0] if months else None,
-                    "last_month": months[-1] if months else None,
-                },
+                "value": value,
                 "confidence": round(min(1, n / 10) * (0.5 + 0.5 * min(1, m / 3)), 2),
                 # The searches come oldest first, so the newest is the last of the group.
                 "evidence": [searches[i]["id"] for i in reversed(members)][:MAX_EVIDENCE],

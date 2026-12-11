@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Persona</title>
+<title>Persona check view</title>
 <style>
   :root {
     --paper: #f6f2ea; --card: #fffdf8; --ink: #1d1b18; --soft: #6b655c; --line: #e2dbcf;
@@ -71,26 +71,26 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="mark">Persona</div>
-  <h1 id="title">Your persona</h1>
+  <div class="mark">Persona · check view</div>
+  <h1 id="title">What the persona holds</h1>
   <p class="lede" id="lede"></p>
   <div class="facts" id="facts"></div>
 
   <section>
-    <h2>What you look for</h2>
-    <p class="sub">Subjects that come up again and again in your searches. Open any card to see the searches behind it.</p>
+    <h2>What they look for</h2>
+    <p class="sub">Subjects that come up again and again in the searches. Open any card to see the searches behind it.</p>
     <div class="grid" id="interests"></div>
   </section>
 
   <section id="brand-section">
-    <h2>Brands you search by name</h2>
+    <h2>Brands searched by name</h2>
     <p class="sub">Counted only when the brand's name is in the search itself.</p>
     <div class="grid" id="brands"></div>
   </section>
 
   <section>
-    <h2>How you shop</h2>
-    <p class="sub">Counted from your own activity. No model is involved in this part.</p>
+    <h2>How they shop</h2>
+    <p class="sub">Counted from the activity itself. No model is involved in this part.</p>
     <div class="grid wide" id="behaviour"></div>
   </section>
 
@@ -101,13 +101,14 @@
   </section>
 
   <footer>
+    <p>This page is for the founders, to check what the persona holds and why. Users are never shown it.</p>
     <p id="made"></p>
     <p>Left out on purpose: practice sites used for testing, and searches on sensitive subjects such as health, money trouble, religion, sexuality and politics.</p>
     <p>A confidence mark shows how much activity stands behind a trait. It is not a measure of how right the trait is.</p>
   </footer>
 </div>
 
-<script id="persona-data" type="application/json">{"user_id":"00000000-0000-0000-0000-000000000000","read_at":"2026-12-11T21:00:00+00:00","sources":[{"site":"amazon","type":"searched","collector":"export","events":167,"first":"2025-10-17","last":"2026-12-07"}],"traits":[{"name":"search_to_purchase","kind":"behaviour","maker":"sql:behaviour_v1","value":{"searches":167,"clicked":120,"added_to_cart":25,"purchased":16,"abandoned":61,"clicked_share":0.719,"added_to_cart_share":0.15,"purchased_share":0.096,"abandoned_share":0.365},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":16,"evidence":[{"id":"a","site":"amazon","type":"searched","date":"2026-12-01","label":"sample search one"},{"id":"b","site":"amazon","type":"searched","date":"2026-11-20","label":"sample search two"}]},{"name":"search_rhythm","kind":"behaviour","maker":"sql:behaviour_v1","value":{"timezone":"America/Los_Angeles","by_hour":[2,1,0,0,0,0,1,3,5,7,9,8,10,9,7,8,9,11,14,17,19,15,8,4],"by_weekday":[22,19,24,21,26,31,24],"busiest_hours":[20,19,18],"busiest_weekday":6},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":167,"evidence":[{"id":"c","site":"amazon","type":"searched","date":"2026-12-07","label":"sample search three"}]},{"name":"price_when_buying","kind":"behaviour","maker":"sql:behaviour_v1","value":{"purchases":16,"lowest":6.99,"median":24.5,"highest":129,"domain":"amazon.com"},"confidence":0.53,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":16,"evidence":[{"id":"d","site":"amazon","type":"searched","date":"2026-11-02","label":"sample search four"}]},{"name":"rewords_searches","kind":"behaviour","maker":"sql:behaviour_v1","value":{"searches":167,"reworded":48,"reworded_share":0.287},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":48,"evidence":[{"id":"e","site":"amazon","type":"searched","date":"2026-10-11","label":"sample search five"}]},{"name":"search_cadence","kind":"behaviour","maker":"sql:behaviour_v1","value":{"first":"2025-10-17","last":"2026-12-07","active_days":55,"span_days":417,"searches_per_active_day":3.04,"longest_gap_days":41,"by_month":{"2025-10":9,"2025-11":14,"2025-12":21,"2026-01":8,"2026-02":6,"2026-03":11,"2026-04":7,"2026-05":12,"2026-06":10,"2026-07":9,"2026-08":13,"2026-09":15,"2026-10":12,"2026-11":14,"2026-12":6}},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":167,"evidence":[{"id":"f","site":"amazon","type":"searched","date":"2026-12-07","label":"sample search six"}]},{"name":"interest:sample subject one","kind":"interest","maker":"model:sample-model","value":{"searches":18,"share":0.11,"months":7,"first_month":"2025-11","last_month":"2026-12"},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-11-03","to":"2026-12-01","evidence_count":18,"evidence":[{"id":"g","site":"amazon","type":"searched","date":"2026-12-01","label":"sample search seven"},{"id":"h","site":"amazon","type":"searched","date":"2026-11-14","label":"sample search eight"}]},{"name":"interest:sample subject two","kind":"interest","maker":"model:sample-model","value":{"searches":9,"share":0.055,"months":3,"first_month":"2026-06","last_month":"2026-09"},"confidence":0.9,"computed_at":"2026-12-11T21:00:00+00:00","from":"2026-06-02","to":"2026-09-20","evidence_count":9,"evidence":[{"id":"i","site":"amazon","type":"searched","date":"2026-09-20","label":"sample search nine"}]},{"name":"interest:sample subject three","kind":"interest","maker":"model:sample-model","value":{"searches":4,"share":0.024,"months":1,"first_month":"2026-03","last_month":"2026-03"},"confidence":0.27,"computed_at":"2026-12-11T21:00:00+00:00","from":"2026-03-04","to":"2026-03-19","evidence_count":4,"evidence":[{"id":"j","site":"amazon","type":"searched","date":"2026-03-19","label":"sample search ten"}]},{"name":"brand:sample brand","kind":"brand","maker":"model:sample-model","value":{"searches":5,"share":0.03,"months":4,"first_month":"2026-01","last_month":"2026-10"},"confidence":0.5,"computed_at":"2026-12-11T21:00:00+00:00","from":"2026-01-09","to":"2026-10-02","evidence_count":5,"evidence":[{"id":"k","site":"amazon","type":"searched","date":"2026-10-02","label":"sample search eleven"}]}]}</script>
+<script id="persona-data" type="application/json">{"user_id":"00000000-0000-0000-0000-000000000000","read_at":"2026-12-11T21:00:00+00:00","sources":[{"site":"amazon","type":"searched","collector":"export","events":167,"first":"2025-10-17","last":"2026-12-07"}],"traits":[{"name":"search_to_purchase","kind":"behaviour","maker":"sql:behaviour_v1","value":{"searches":167,"clicked":120,"added_to_cart":25,"purchased":16,"abandoned":61,"clicked_share":0.719,"added_to_cart_share":0.15,"purchased_share":0.096,"abandoned_share":0.365},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":16,"evidence":[{"id":"a","site":"amazon","type":"searched","date":"2026-12-01","label":"sample search one"},{"id":"b","site":"amazon","type":"searched","date":"2026-11-20","label":"sample search two"}]},{"name":"search_rhythm","kind":"behaviour","maker":"sql:behaviour_v1","value":{"timezone":"America/Los_Angeles","by_hour":[2,1,0,0,0,0,1,3,5,7,9,8,10,9,7,8,9,11,14,17,19,15,8,4],"by_weekday":[22,19,24,21,26,31,24],"busiest_hours":[20,19,18],"busiest_weekday":6},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":167,"evidence":[{"id":"c","site":"amazon","type":"searched","date":"2026-12-07","label":"sample search three"}]},{"name":"price_when_buying","kind":"behaviour","maker":"sql:behaviour_v1","value":{"purchases":16,"lowest":6.99,"median":24.5,"highest":129,"domain":"amazon.com"},"confidence":0.53,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":16,"evidence":[{"id":"d","site":"amazon","type":"searched","date":"2026-11-02","label":"sample search four"}]},{"name":"rewords_searches","kind":"behaviour","maker":"sql:behaviour_v1","value":{"searches":167,"reworded":48,"reworded_share":0.287},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":48,"evidence":[{"id":"e","site":"amazon","type":"searched","date":"2026-10-11","label":"sample search five"}]},{"name":"search_cadence","kind":"behaviour","maker":"sql:behaviour_v1","value":{"first":"2025-10-17","last":"2026-12-07","active_days":55,"span_days":417,"searches_per_active_day":3.04,"longest_gap_days":41,"by_month":{"2025-10":9,"2025-11":14,"2025-12":21,"2026-01":8,"2026-02":6,"2026-03":11,"2026-04":7,"2026-05":12,"2026-06":10,"2026-07":9,"2026-08":13,"2026-09":15,"2026-10":12,"2026-11":14,"2026-12":6}},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":167,"evidence":[{"id":"f","site":"amazon","type":"searched","date":"2026-12-07","label":"sample search six"}]},{"name":"activity_by_time","kind":"behaviour","maker":"sql:behaviour_v1","value":{"timezone":"America/Los_Angeles","searches":167,"by_slot":{"weekday_early":9,"weekday_daytime":41,"weekday_evening":58,"weekend_day":47,"night":12},"share_by_slot":{"weekday_early":0.054,"weekday_daytime":0.246,"weekday_evening":0.347,"weekend_day":0.281,"night":0.072},"busiest_slot":"weekday_evening"},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-10-17","to":"2026-12-07","evidence_count":167,"evidence":[{"id":"l","site":"amazon","type":"searched","date":"2026-12-07","label":"sample search twelve"}]},{"name":"interest:sample subject one","kind":"interest","maker":"model:sample-model","value":{"searches":18,"share":0.11,"months":7,"first_month":"2025-11","last_month":"2026-12","slots":{"weekday_evening":12,"weekend_day":6},"busiest_slot":"weekday_evening"},"confidence":1,"computed_at":"2026-12-11T21:00:00+00:00","from":"2025-11-03","to":"2026-12-01","evidence_count":18,"evidence":[{"id":"g","site":"amazon","type":"searched","date":"2026-12-01","label":"sample search seven"},{"id":"h","site":"amazon","type":"searched","date":"2026-11-14","label":"sample search eight"}]},{"name":"interest:sample subject two","kind":"interest","maker":"model:sample-model","value":{"searches":9,"share":0.055,"months":3,"first_month":"2026-06","last_month":"2026-09","slots":{"weekday_evening":6,"weekend_day":3},"busiest_slot":"weekday_evening"},"confidence":0.9,"computed_at":"2026-12-11T21:00:00+00:00","from":"2026-06-02","to":"2026-09-20","evidence_count":9,"evidence":[{"id":"i","site":"amazon","type":"searched","date":"2026-09-20","label":"sample search nine"}]},{"name":"interest:sample subject three","kind":"interest","maker":"model:sample-model","value":{"searches":4,"share":0.024,"months":1,"first_month":"2026-03","last_month":"2026-03","slots":{"weekday_evening":3,"weekend_day":1},"busiest_slot":"weekday_evening"},"confidence":0.27,"computed_at":"2026-12-11T21:00:00+00:00","from":"2026-03-04","to":"2026-03-19","evidence_count":4,"evidence":[{"id":"j","site":"amazon","type":"searched","date":"2026-03-19","label":"sample search ten"}]},{"name":"brand:sample brand","kind":"brand","maker":"model:sample-model","value":{"searches":5,"share":0.03,"months":4,"first_month":"2026-01","last_month":"2026-10","slots":{"weekday_evening":4,"weekend_day":1},"busiest_slot":"weekday_evening"},"confidence":0.5,"computed_at":"2026-12-11T21:00:00+00:00","from":"2026-01-09","to":"2026-10-02","evidence_count":5,"evidence":[{"id":"k","site":"amazon","type":"searched","date":"2026-10-02","label":"sample search eleven"}]}]}</script>
 
 <script>
 (function () {
@@ -126,6 +127,12 @@
   function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  var SLOTS = [["weekday_early", "Weekday, early", "6 to 9"], ["weekday_daytime", "Weekday, daytime", "9 to 5"],
+               ["weekday_evening", "Weekday, evening", "5 to 11"], ["weekend_day", "Weekend", "6 to 11"], ["night", "Night", "11 to 6"]];
+  function slotName(key) {
+    for (var i = 0; i < SLOTS.length; i++) if (SLOTS[i][0] === key) return SLOTS[i][1].toLowerCase();
+    return "";
+  }
   function day(text) {
     var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(text || ""));
     return m ? Number(m[3]) + " " + MONTHS[Number(m[2]) - 1] + " " + m[1] : "";
@@ -192,6 +199,7 @@
       ? month(v.first_month) + " to " + month(v.last_month) : month(v.last_month || v.first_month);
     card.appendChild(el("p", "line", plural(num(v.searches), "search") + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
     card.appendChild(bar(Math.min(1, num(v.share) * 4)));
+    if (slotName(v.busiest_slot)) card.appendChild(el("p", "more", "Mostly " + slotName(v.busiest_slot)));
     card.appendChild(evidence(trait));
     return card;
   }
@@ -211,7 +219,7 @@
     search_rhythm: function (t, card) {
       var v = t.value || {}, hours = Array.isArray(v.by_hour) ? v.by_hour : [], days = Array.isArray(v.by_weekday) ? v.by_weekday : [];
       var tops = Array.isArray(v.busiest_hours) ? v.busiest_hours : [];
-      head(card, "When you search", t, true);
+      head(card, "When they search", t, true);
       card.appendChild(el("p", "big", tops.length ? "Around " + hour(tops[0]) : ""));
       card.appendChild(el("p", "line", (v.busiest_weekday ? "Most often on a " + DAYS[v.busiest_weekday - 1] + ". " : "") + "Times are in " + (v.timezone || "UTC") + "."));
       var hourLabels = []; for (var h = 0; h < 24; h++) hourLabels.push(hour(h));
@@ -220,7 +228,7 @@
     },
     price_when_buying: function (t, card) {
       var v = t.value || {}, low = num(v.lowest), high = num(v.highest), mid = num(v.median);
-      head(card, "What you pay when you buy", t, true);
+      head(card, "What they pay when they buy", t, true);
       card.appendChild(el("p", "big", money(mid)));
       card.appendChild(el("p", "line", "is the middle price across " + plural(num(v.purchases), "purchase") + " that followed a search" + (v.domain ? " on " + v.domain : "")));
       var range = el("div", "range"), dot = el("b");
@@ -231,14 +239,27 @@
     },
     rewords_searches: function (t, card) {
       var v = t.value || {};
-      head(card, "How often you reword a search", t, true);
+      head(card, "How often a search is reworded", t, true);
       card.appendChild(el("p", "big", pct(v.reworded_share)));
       card.appendChild(el("p", "line", num(v.reworded) + " of " + num(v.searches) + " searches were a second try at the same thing"));
       card.appendChild(bar(v.reworded_share));
     },
+    activity_by_time: function (t, card) {
+      var v = t.value || {}, counts = v.by_slot && typeof v.by_slot === "object" ? v.by_slot : {};
+      var shares = v.share_by_slot && typeof v.share_by_slot === "object" ? v.share_by_slot : {};
+      head(card, "Which part of the week", t, true);
+      card.appendChild(el("p", "big", slotName(v.busiest_slot) ? slotName(v.busiest_slot).replace(/^./, function (c) { return c.toUpperCase(); }) : ""));
+      card.appendChild(el("p", "line", "is when most of it happens. Named by the clock in " + (v.timezone || "UTC") + ", not by whether they are working."));
+      SLOTS.forEach(function (slot) {
+        var row = el("div", "row");
+        row.appendChild(el("span", "", slot[1])); row.appendChild(bar(shares[slot[0]])); row.appendChild(el("span", "", num(counts[slot[0]]) + " · " + pct(shares[slot[0]])));
+        row.title = slot[2];
+        card.appendChild(row);
+      });
+    },
     search_cadence: function (t, card) {
       var v = t.value || {}, months = v.by_month && typeof v.by_month === "object" ? Object.keys(v.by_month).sort() : [];
-      head(card, "How often you come to search", t, true);
+      head(card, "How often they come to search", t, true);
       card.appendChild(el("p", "big", plural(num(v.active_days), "day")));
       card.appendChild(el("p", "line", "with a search, out of " + num(v.span_days) + ". About " + num(v.searches_per_active_day) + " searches on such a day, and the longest break was " + plural(num(v.longest_gap_days), "day") + "."));
       if (months.length > 1) {
@@ -262,11 +283,11 @@
   var lasts = sources.map(function (s) { return s.last; }).filter(Boolean).sort();
   var sites = {}; sources.forEach(function (s) { sites[s.site] = true; });
   byId("lede").textContent = "Built from " + plural(events, "event") + " across " + plural(Object.keys(sites).length, "site")
-    + (firsts.length ? ", " + day(firsts[0]) + " to " + day(lasts[lasts.length - 1]) : "") + ". Every line below opens to show the events behind it.";
+    + (firsts.length ? ", " + day(firsts[0]) + " to " + day(lasts[lasts.length - 1]) : "") + ". For the founders only: every line below opens to show the events behind it.";
   var interests = traits.filter(function (t) { return t.kind === "interest"; });
   var brands = traits.filter(function (t) { return t.kind === "brand"; });
   var behaviour = traits.filter(function (t) { return t.kind === "behaviour"; });
-  [[traits.length, "traits"], [interests.length, "subjects you return to"], [events, "events behind them"], [Object.keys(sites).length, sources.length === 1 ? "source" : "sites"]].forEach(function (f) {
+  [[traits.length, "traits"], [interests.length, "subjects returned to"], [events, "events behind them"], [Object.keys(sites).length, sources.length === 1 ? "source" : "sites"]].forEach(function (f) {
     var box = el("div", "fact"); box.appendChild(el("b", "", f[0])); box.appendChild(el("span", "", f[1])); byId("facts").appendChild(box);
   });
   fill("interests", interests.map(function (t) { return topicCard(t, "interest:"); }), "No subject has come up often enough yet to count as an interest.");
@@ -280,7 +301,7 @@
     card.querySelector("h3").appendChild(maker);
     card.appendChild(evidence(t));
     return card;
-  }), "There is not enough activity yet to describe how you shop.");
+  }), "There is not enough activity yet to describe how they shop.");
   if (sources.length) {
     var table = el("table"), headRow = el("tr");
     ["Site", "What", "How it was collected", "Events", "From", "To"].forEach(function (text) { headRow.appendChild(el("th", "", text)); });

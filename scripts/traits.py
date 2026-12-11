@@ -58,8 +58,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         counted = store.compute(args.user, args.tz)
         print(f"Counted traits: {count(counted.get('traits'))} from {count(counted.get('searches'))} searches")
-        searches = store.inputs(args.user).get("searches")
-        if not isinstance(searches, list) or not all(isinstance(s, dict) for s in searches):
+        searches = store.inputs(args.user, args.tz).get("searches")
+        if not isinstance(searches, list) or not all(
+            isinstance(s, dict) and isinstance(s.get("id"), str) for s in searches
+        ):
             raise PersonaStoreError(200, "the reply holds no list of searches")
         print(f"Searches read for labelling: {len(searches)}")
 
