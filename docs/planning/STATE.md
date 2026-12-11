@@ -87,18 +87,15 @@ then a real account, then eBay, then parallel runs.
   navigation got Kernel's `network_policy_denied`. The free Kernel plan allows the
   allowlist. The practice store's home page also asks for
   `static.cloudflareinsights.com`, which the list refuses.
-- Next: Phoenix approves the two hosts and the planning chat records them with
-  `site_approve_hosts`. Only then the paste for one dream on the practice store, because
-  until the hosts are recorded the store is not a reader site and a dream would map it
-  instead of reading it. Expected: the reader job ends done, events received 10,
+- Phoenix approved the two hosts on 10 December (8:32 pm Pacific) and they are recorded
+  with `site_approve_hosts`. The store is a reader site again.
+- Next: one dream on the practice store, run by Claude Code from the paste. Expected: the reader job ends done, events received 10,
   inserted 0, duplicates 10. Then the code pull request, and a merge of it and pull
   request 18 on his yes. After the merge, update the spec's row for step G.
 
 ## Waiting on Phoenix
 
-1. Approve the practice store's hosts for a signed-in browser:
-   `practicesoftwaretesting.com` and `api.practicesoftwaretesting.com`. Asked, not yet
-   answered. On his yes the planning chat runs `site_approve_hosts`.
+1. (Done) The practice store's hosts are approved and recorded.
 2. Which site and which of his own accounts for the first real run. Naming it is his
    go-ahead for that site. A big retailer will probably stop the sign-in with a code or a
    CAPTCHA, and then the run stops.
@@ -109,6 +106,10 @@ then a real account, then eBay, then parallel runs.
    site records, the Python and OpenSSL versions in the repo's `.venv`
    (`python -c "import sys, ssl; print(sys.version, ssl.OPENSSL_VERSION)"`), and what the
    persona is for, which decides what a trait is.
+
+Phoenix asked on 10 December whether Kernel's paid plans are better. They are not for
+this work: the browser, its price and the host list are the same on every plan. Paid adds
+more browsers at once (10 or 150 against 5), longer replays, proxies and audit log export.
 
 ## Next, in order
 
