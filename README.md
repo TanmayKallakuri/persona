@@ -112,6 +112,17 @@ The rule: sign-in is done by code in the main process, before any worker or mode
 python scripts/page_block_check.py --allow practicesoftwaretesting.com --allow api.practicesoftwaretesting.com --open https://practicesoftwaretesting.com/
 ```
 
+## Persona
+
+```
+python scripts/traits.py --user <uuid> --tz America/Los_Angeles
+python scripts/persona_page.py --user <uuid> [--out out/persona.html]
+```
+
+The first makes a user's traits from their stored searches: the database counts the behaviour traits, one call to the `trait_maker` role labels the searches, and code makes the subject and brand traits and stores them with the ids of the events behind them. The second reads the stored persona and writes one self-contained page. Both print counts only.
+
+The page is written to `out/persona.html` unless `--out` names another path. `out/` is git-ignored: the page holds personal data and never goes into git.
+
 ## Tests
 
 ```

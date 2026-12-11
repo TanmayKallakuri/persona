@@ -27,6 +27,7 @@ MODELS = {
     "roles": {
         "main": "model-a", "site_mapper": "model-a", "account_reader": "model-a",
         "extractor": "model-a",
+        "trait_maker": "model-a",
     },
 }  # fmt: skip
 

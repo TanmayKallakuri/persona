@@ -21,7 +21,7 @@ from persona.config import REPO_ROOT
 from persona.rules import JOB_RULES, RULES
 
 MODELS_PATH = REPO_ROOT / "models.toml"
-ROLES = ("main", "site_mapper", "account_reader", "extractor")
+ROLES = ("main", "site_mapper", "account_reader", "extractor", "trait_maker")
 OVERRIDE_PREFIX = "PERSONA_MODEL_"
 JOB_RULE_ROLE = "account_reader"  # the one role a rule from JOB_RULES may fill
 

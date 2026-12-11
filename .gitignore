@@ -20,3 +20,6 @@ venv/
 # Spend guard daily total
 .spend.json
 *.egg-info/
+
+# Persona pages hold personal data
+out/
