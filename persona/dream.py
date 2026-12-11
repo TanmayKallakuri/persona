@@ -40,7 +40,7 @@ CHOICE_SCHEMA = {
 
 COUNT_NAMES = (
     "steps", "refused_steps", "page_loads", "model_calls", "model_timeouts", "tokens_in",
-    "tokens_out", "cost_usd", "pages_read", "items_kept", "items_dropped",
+    "tokens_out", "cost_usd", "pages_read", "items_kept", "items_dropped", "writes_blocked",
 )  # fmt: skip
 _JOB_KEYS = ("seq", "role", "site", "attempt", "state", "reason_code", "counts")
 
@@ -185,6 +185,8 @@ def job_line(job: dict) -> str:
             f", pages read {counts.get('pages_read', 0)}, items kept {counts.get('items_kept', 0)}, "
             f"items dropped {counts.get('items_dropped', 0)}"
         )
+    if "writes_blocked" in counts:
+        line += f", writes blocked {counts['writes_blocked']}"
     return line
 
 

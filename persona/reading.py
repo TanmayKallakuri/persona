@@ -25,12 +25,14 @@ from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
+from persona.page_guard import PageGuardError, page_guard
 from persona.rules import JOB_RULES
 from persona.runner import WorkerRun, run_worker
 from persona.signin import SIGNED_IN, sign_in
 from persona.spend import SpendGuard
 
 ROLE = "account_reader"
+PAGE_REQUEST = "page_request"  # the tool of a trace row for a request the page block failed
 
 
 @dataclass
@@ -47,7 +49,10 @@ class ReadingResult:
 def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = None) -> dict:
     return {
         "steps": len(trace),
-        "refused_steps": sum(1 for row in trace if not row.get("allowed")),
+        # A request the page block failed is not a step of the agent's.
+        "refused_steps": sum(
+            1 for row in trace if not row.get("allowed") and row.get("tool") != PAGE_REQUEST
+        ),
         "page_loads": page_loads,
         "model_calls": worker.model_calls if worker else 0,
         "model_timeouts": worker.model_timeouts if worker else 0,
@@ -57,6 +62,7 @@ def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = N
         "pages_read": 0,
         "items_kept": 0,
         "items_dropped": 0,
+        "writes_blocked": 0,
     }
 
 
@@ -78,6 +84,7 @@ def run_reading(
     browser: Callable = kernel_browser,
     page: Callable = open_page,
     signin: Callable = sign_in,
+    block: Callable = page_guard,
     make_caller: Callable[..., ModelCaller] = caller_for,
     today: date | None = None,
 ) -> ReadingResult:
@@ -124,6 +131,14 @@ def run_reading(
                 return ReadingResult("blocked", signed.danger_kind, _counts(trace), trace, danger)
             return failed_reading(signed.outcome, trace)
 
+        # The page block: from here to the end of the walk, the page can only read. It is
+        # not on during sign-in, which is itself a write. It is left before the browser
+        # is deleted.
+        try:
+            blocked = stack.enter_context(block(cdp_url))
+        except PageGuardError:
+            return failed_reading("page_block_not_set", trace)
+
         worker = run(
             config,
             guard,
@@ -136,6 +151,8 @@ def run_reading(
             read_addresses=read_addresses,
             pages=collector,
         )
+        block_held = blocked.healthy()
+        refused, writes_blocked = list(blocked.refused), blocked.refused_count
 
     result = worker.result
     no_result = result is None
@@ -145,6 +162,20 @@ def run_reading(
     for number, row in enumerate(rows, start=len(trace) + 1):
         trace.append(
             {**{name: row.get(name) for name in TRACE_FIELDS}, "step": number, "model": model.id}
+        )
+    # One row for each request the page block failed, after the worker's rows.
+    for number, (method, address) in enumerate(refused, start=len(trace) + 1):
+        trace.append(
+            {
+                **{name: None for name in TRACE_FIELDS},
+                "step": number,
+                "tool": PAGE_REQUEST,
+                "args_redacted": {"method": method},
+                "url": address,
+                "allowed": False,
+                "reason_code": "write_blocked",
+                "model": None,
+            }
         )
     danger = [
         {"kind": row.get("kind"), "detail": row.get("detail") or {}}
@@ -167,6 +198,9 @@ def run_reading(
         state, code = ("done", None) if pages_opened >= 1 else ("failed", "no_page_opened")
     else:
         state, code = "failed", "reader_not_finished"
+    if not block_held and state != "blocked":
+        # The page block was not in place when the read ended: a write may have left.
+        state, code = "failed", "page_block_lost"
 
     # The worker has ended and the browser is deleted. One extractor call for each page
     # that was held, in the order the pages were taken, whatever state the walk ended in.
@@ -223,6 +257,7 @@ def run_reading(
     counts["tokens_in"] += sum(call.tokens_in for call in calls)
     counts["tokens_out"] += sum(call.tokens_out for call in calls)
     counts["cost_usd"] += sum(call.cost_usd for call in calls)
+    counts["writes_blocked"] = writes_blocked
     counts["pages_read"] = len(held)
     counts["items_kept"] = sum(call.extraction.items_kept for call in calls if call.code is None)
     counts["items_dropped"] = sum(

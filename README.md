@@ -92,6 +92,8 @@ python scripts/dream.py --user <uuid> --dream <dream id>
 
 The first starts a new dream and prints its id. The second picks a dream up again: a job left running by a process that ended is marked abandoned, and its site gets its second attempt. `--max-jobs N` sets the job ceiling (default: twice the number of sites) and `--stop-after N` ends the process after N jobs and leaves the dream open.
 
+A reading job's line now ends with `writes blocked <n>`: the requests the page block refused while the signed-in pages were read.
+
 In this step every job is a `site_mapper` job. A site gets at most two attempts, and none after a job on it ended `done` or `blocked`.
 
 ## Sign-in
@@ -103,6 +105,12 @@ python scripts/set_login.py --site practicesoftwaretesting
 It is run by a person in their own terminal. It asks for the username, the sign-in address, the check address and the password, and saves them in the operating system's credential store (Credential Manager on Windows). The check address is an account page that only a signed-in visitor can stay on. `--delete` removes the site's login.
 
 The rule: sign-in is done by code in the main process, before any worker or model call for that browser. A password is typed only on the host of the sign-in address saved with the login. It is never printed, logged, stored, put in an error or passed to a model. Coding agents never run `scripts/set_login.py`, never pipe input into it, and never read a password from the login store.
+
+`scripts/page_block_check.py` is a live check, signed out, that the page block works on Kernel: a restricted browser, the block set, and a GET, a POST and a DELETE asked from a listed page.
+
+```
+python scripts/page_block_check.py --allow practicesoftwaretesting.com --allow api.practicesoftwaretesting.com --open https://practicesoftwaretesting.com/
+```
 
 ## Tests
 

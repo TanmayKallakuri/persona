@@ -18,9 +18,11 @@ import httpx
 from persona.config import Config
 from persona.dream import (
     CHOICE_SCHEMA,
+    COUNT_NAMES,
     SLOT_SYSTEM_MESSAGE,
     ask_main_slot,
     build_candidates,
+    job_line,
     job_runner,
     run_dream,
     slot_messages,
@@ -329,7 +331,10 @@ class DreamCase(unittest.TestCase):
             "url": READ_ADDRESSES[0], "allowed": True, "reason_code": None, "latency_ms": 1,
             "tokens_in": 0, "tokens_out": 0,
         }  # fmt: skip
-        counts = {**COUNTS, "pages_read": 2, "items_kept": len(self.read_events), "items_dropped": 1}
+        counts = {
+            **COUNTS, "pages_read": 2, "items_kept": len(self.read_events), "items_dropped": 1,
+            "writes_blocked": 4,
+        }  # fmt: skip
         return ReadingResult("done", None, counts, [step], events=list(self.read_events))
 
     def dream(self, new: bool = True, caller=rule_caller, model=RULE, guard=None, **kwargs) -> int:
@@ -770,6 +775,23 @@ class ReaderEventsTest(DreamCase):
         self.backend.reader_sites = [SITE_B]
         self.read_events = [purchase(1), purchase(2), purchase(3)]
 
+    def test_a_jobs_line_ends_with_the_writes_blocked_when_the_count_is_there(self):
+        job = {
+            "seq": 1, "role": "account_reader", "site": SITE_B, "attempt": 1,
+            "chosen_by": "rule:first_job", "fallback": False, "state": "done", "reason_code": None,
+            "counts": {**COUNTS, "pages_read": 2, "items_kept": 3, "items_dropped": 1},
+        }  # fmt: skip
+        without = job_line(job)
+        self.assertTrue(without.endswith(", pages read 2, items kept 3, items dropped 1"), without)
+        self.assertNotIn("writes blocked", without)
+        for count in (0, 7):
+            job["counts"]["writes_blocked"] = count
+            self.assertEqual(job_line(job), f"{without}, writes blocked {count}")
+        # A mapping job's line has no such part, and a count that is not a number is left out.
+        self.assertNotIn("writes blocked", job_line({**job, "counts": dict(COUNTS)}))
+        job["counts"]["writes_blocked"] = "7"
+        self.assertEqual(job_line(job), without)
+
     def test_the_loop_sends_events_to_finish_job_and_prints_the_three_numbers(self):
         self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
         finish = self.backend.ops("finish_job")[0]
@@ -779,8 +801,11 @@ class ReaderEventsTest(DreamCase):
             {name: finish["counts"][name] for name in ("pages_read", "items_kept", "items_dropped")},
             {"pages_read": 2, "items_kept": 3, "items_dropped": 1},
         )
+        # The page block's count is among the names a job sends when it finishes.
+        self.assertIn("writes_blocked", COUNT_NAMES)
+        self.assertEqual(finish["counts"]["writes_blocked"], 4)
         printed = "\n".join(self.printed)
-        self.assertIn(", pages read 2, items kept 3, items dropped 1", printed)
+        self.assertIn(", pages read 2, items kept 3, items dropped 1, writes blocked 4", printed)
         self.assertIn("Events: received 3, inserted 3, duplicates 0", self.printed)
         self.assertLess(
             self.printed.index("Events: received 3, inserted 3, duplicates 0"),
