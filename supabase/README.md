@@ -123,12 +123,12 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `op` | Fields | What it does |
 | --- | --- | --- |
 | `open` | `dream_id`, `user_id`, and for a new dream `sites` and `max_jobs` | Creates the dream, or picks an existing one up again. On an existing dream a job left running is marked `abandoned` with the code `process_ended` |
-| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id`. For an `account_reader` job it also returns that site's `read_addresses` |
+| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id`. For an `account_reader` job it also returns that site's `read_addresses` and `allowed_hosts` |
 | `finish_job` | `job_id`, `state`, `reason_code`, `counts`, and optionally `trace_steps`, `danger`, `site_record`, `events` | Stores what the job produced and its end state, in one transaction |
 | `finish` | `dream_id`, `status` (`finished` or `stopped`) | Closes the dream |
 | `state` | `dream_id` | Returns the read-back and changes nothing |
 
-Every reply is the read-back: `{"dream_id", "status", "sites", "reader_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that are approved for a signed-in read. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` for an `account_reader` job, which is the one place an address is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
+Every reply is the read-back: `{"dream_id", "status", "sites", "reader_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that hold both approvals a signed-in read needs: the addresses to read and the hosts the browser may reach. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` and `allowed_hosts` for an `account_reader` job, which is the one place an address or a host is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
 
 The rules are in the database, not in the caller:
 
@@ -141,7 +141,7 @@ The rules are in the database, not in the caller:
 - `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`, `pages_read`, `items_kept`, `items_dropped`.
 - A job never changes the record of an approved site. The proposal is left out, `stored` says `kept_approved`, and the trace is still stored.
 - `chosen_by` is a rule name such as `rule:first_job` or a model id: lower-case letters, digits and `_ . : -`, at most 80 characters.
-- An `account_reader` job starts only on a site that is approved for a signed-in read.
+- An `account_reader` job starts only on a site that is approved for a signed-in read and has approved hosts.
 
 A status other than 200 carries `{"error": "..."}`. 400 is a refused call, 404 an unknown dream.
 
@@ -165,6 +165,26 @@ It is run with the service role, from the SQL editor or by the planning chat on 
 - The list holds 1 to 20 addresses, each once. The first is exact: the reader starts there.
 
 To withdraw an approval, a person sets `read_addresses` back to `[]` in the SQL editor. The site then leaves `reader_sites`.
+
+## Approving the hosts a signed-in browser may reach
+
+A signed-in browser is created with a Kernel egress allowlist, so it can reach only the hosts in `site_registry.allowed_hosts`. A person sets that list. No endpoint and no job can write it.
+
+```sql
+select public.site_approve_hosts(
+  'practicesoftwaretesting',
+  'phoenix',
+  '["practicesoftwaretesting.com", "api.practicesoftwaretesting.com"]'::jsonb
+);
+```
+
+It is run with the service role, from the SQL editor or by the planning chat on a founder's word. It stores the list with `hosts_approved_by` and `hosts_approved_at`. It does not touch the read approval.
+
+- Every entry is a lowercase host name of two or more labels: no scheme, port, path or IP address.
+- An entry may start with one `*.`, which stands for subdomains at any depth and not for the name itself. A wildcard needs two labels after it.
+- The list holds 1 to 20 hosts, each once, and must cover the host of the site's sign-in address.
+
+Kernel applies its own rules on top when the browser is created, such as refusing a wildcard over a public suffix. To withdraw an approval, a person sets `allowed_hosts` back to `[]` in the SQL editor. The site then leaves `reader_sites` and no reader job starts on it.
 
 ## What has been checked
 
@@ -262,7 +282,17 @@ For purchases read from a signed-in account, on 10 December 2026, in a transacti
 
 After the migration was applied: 167 events as before, none of them from a session.
 
-Not yet checked over HTTP: events from a reading job. The step F2 run is the first to send them.
+Over HTTP, on 10 December 2026, from the step F2 runs: one dream's reader job stored 10 purchase events from six order pages, and a second dream read the same 10 and stored none.
+
+For `allowed_hosts`, on 11 December 2026 (UTC), in a transaction that was rolled back:
+
+- Twenty-two bad lists were refused and changed nothing: a value that is not a list, an empty list, an uppercase name, a scheme, a port, a path, an IPv4 address, an IPv6 address, a CIDR, a bare `*`, `*.com`, a `*` in the middle, two wildcards, a one-label name, a trailing dot, a space, an underscore, a number, a repeat, a list without the sign-in host, a wildcard alone (it does not cover the bare host), and look-alike hosts.
+- A list of 21 hosts, a blank approver and an unknown site were refused.
+- A good list was stored with its approver and time, and the read approval was left as it was.
+- Before the approval the site was not in `reader_sites` and an `account_reader` job was refused. After it, the site was listed, the job started, and its reply carried both lists.
+- A mapper job's start reply carried neither list.
+
+After the migration was applied: no site has approved hosts, so no reader job starts until a founder approves a list. Only the service role can run `site_approve_hosts`.
 
 ## Deployment notes
 
