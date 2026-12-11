@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 10 December 2026, 7:45 pm Pacific.
+the conversation is cut. Last updated: 10 December 2026, 8:30 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -74,18 +74,25 @@ then a real account, then eBay, then parallel runs.
 - Backend: applied as `20261211030423_allowed_hosts`, pull request 18
   (`step-g-backend`, head `80952da`). Since it is applied, no reader job starts on any
   site until its hosts are approved with `site_approve_hosts`.
-- Code: branch `step-g-network`, commit `8f1a2a6`. Reviewed: suites 257, 71 and 17 pass,
-  30 planted faults caught, dry run correct with and without hosts.
-- The live egress check exited 1 because of the brief's own rule: Chrome strips every
-  header from a blocked cross-origin fetch, so the refusal header cannot be seen there.
-  Kernel did refuse (the navigation showed the header). `step-gb.md` changes the check to
-  judge the fetch against a control browser with no list, and retires
-  `scripts/sign_in.py`, which made an unrestricted signed-in browser.
-- The free Kernel plan does allow the allowlist: the live run confirmed 2 hosts.
-- Next: Claude Code builds `step-gb.md` and reruns the check. Then, on Phoenix's word and
-  after he approves the hosts, one dream on the practice store (expected: the reader job
-  ends done, events received 10, inserted 0, duplicates 10). Then the code pull request,
-  and a merge of it and pull request 18 on his yes.
+- Code: branch `step-g-network`, now at `5097b0a` (`8f1a2a6` plus the follow-up). Both
+  commits are reviewed: suites 262, 71 and 17 pass here, planted faults caught (30 of 30
+  on the first commit, 5 of 6 on the check, the sixth being script wiring that the live
+  run itself proves), and a dry run correct with and without hosts.
+- The first live egress check exited 1 because of the brief's own rule: Chrome strips
+  every header from a blocked cross-origin fetch, so the refusal header cannot be seen
+  there. `step-gb.md` changed the check to judge the fetch against a control browser with
+  no list, and retired `scripts/sign_in.py`, which made an unrestricted signed-in browser.
+- The second live egress check exited 0 on 10 December: without the list the page reached
+  the unlisted host (HTTP 200); with the list the same request got a 403 and the
+  navigation got Kernel's `network_policy_denied`. The free Kernel plan allows the
+  allowlist. The practice store's home page also asks for
+  `static.cloudflareinsights.com`, which the list refuses.
+- Next: Phoenix approves the two hosts and the planning chat records them with
+  `site_approve_hosts`. Only then the paste for one dream on the practice store, because
+  until the hosts are recorded the store is not a reader site and a dream would map it
+  instead of reading it. Expected: the reader job ends done, events received 10,
+  inserted 0, duplicates 10. Then the code pull request, and a merge of it and pull
+  request 18 on his yes. After the merge, update the spec's row for step G.
 
 ## Waiting on Phoenix
 
