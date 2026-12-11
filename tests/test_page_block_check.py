@@ -136,5 +136,24 @@ class ArgumentsTest(unittest.TestCase):
             self.assertEqual(stopped.exception.code, 2, arguments)
 
 
+class UnexpectedErrorTest(unittest.TestCase):
+    def test_an_unexpected_error_prints_its_class_name_only_and_is_exit_1(self):
+        def broken(*arguments, **keywords):
+            raise RuntimeError("made-up-secret-text")
+
+        config = mock.Mock(kernel_api_key="made-up-key")
+        out, err = Capture(), Capture()
+        with (
+            mock.patch.object(check, "load_config", return_value=config),
+            mock.patch.object(check, "kernel_browser", broken),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = check.main(["--allow", HOSTS[0], "--allow", HOSTS[1], "--open", f"https://{HOSTS[0]}/"])
+        self.assertEqual(code, 1)
+        self.assertEqual(out.getvalue(), "The check stopped on an unexpected error: RuntimeError.\n")
+        self.assertNotIn("made-up-secret-text", out.getvalue() + err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

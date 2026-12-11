@@ -25,6 +25,7 @@ from persona.page_guard import PageGuardError, address_for_trace, page_guard
 
 CHECK_PATH = "/persona-page-block-check"
 NOT_CONFIRMED = "Kernel did not confirm a restricted browser."
+UNEXPECTED = "The check stopped on an unexpected error: {}."
 # The HTTP status of a fetch to the page's own origin, or null when the call failed.
 _FETCH_JS = """async ([path, method]) => {
   try {
@@ -185,6 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except BrowserConnectError as error:
         print(error)  # a fixed text: no key, no connection URL
+        return 1
+    except Exception as error:
+        print(UNEXPECTED.format(type(error).__name__))  # the error's own text is not printed
         return 1
     for line in lines:
         print(line)
