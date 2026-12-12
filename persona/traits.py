@@ -175,6 +175,16 @@ def _slots(searches: list, members: list[int]) -> dict[str, int]:
     return {slot: number for slot, number in counts.items() if number}
 
 
+def _sittings(searches: list, members: list[int]) -> int | None:
+    """In how many sittings the group's searches fell. A sitting is a run of searches with
+    no long gap, and the backend numbers them. None when any search of the group came with
+    no number, because the count would then not be true."""
+    numbers = [searches[i].get("sitting") for i in members]
+    if not all(isinstance(number, int) and not isinstance(number, bool) for number in numbers):
+        return None
+    return len(set(numbers))
+
+
 def _traits(searches: list, by_search: dict[int, str], kind: str, least: int, most: int, total: int) -> list[dict]:
     groups: dict[str, list[int]] = {}
     for i in sorted(by_search):
@@ -198,6 +208,9 @@ def _traits(searches: list, by_search: dict[int, str], kind: str, least: int, mo
             "last_month": months[-1] if months else None,
             "slots": _slots(searches, members),
         }
+        sittings = _sittings(searches, members)
+        if sittings is not None:
+            value["sittings"] = sittings
         if value["slots"]:
             # The largest count. On a tie, the name that comes first in the alphabet.
             value["busiest_slot"] = min(value["slots"], key=lambda slot: (-value["slots"][slot], slot))

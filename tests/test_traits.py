@@ -408,6 +408,48 @@ class TraitsFromLabelsTest(unittest.TestCase):
         self.assertEqual(traits_from_labels([search(0)], Labels()), [])
 
 
+class SittingsTest(unittest.TestCase):
+    """Step K: in how many sittings a subject or a brand came up."""
+
+    def traits(self, sittings: list) -> list[dict]:
+        searches = [
+            search(n) if sitting is None else search(n, sitting=sitting)
+            for n, sitting in enumerate(sittings)
+        ]
+        return traits_from_labels(searches, labelled({n: "desk lamps" for n in range(len(searches))}))
+
+    def test_the_sittings_of_a_group_are_counted_once_each(self):
+        for sittings, count in (([4, 4, 4], 1), ([4, 9, 4, 2], 3), ([1, 2, 3], 3), ([0, 0, 7], 2)):
+            (trait,) = self.traits(sittings)
+            self.assertEqual(trait["value"]["sittings"], count, sittings)
+            self.assertEqual(trait["value"]["searches"], len(sittings), sittings)
+
+    def test_a_group_with_a_search_that_has_no_number_gets_no_count(self):
+        for sittings in ([None, None, None], [4, None, 4], [4, "4", 4], [4, 4.0, 4], [True, 4, 4], [4, [4], 4]):
+            (trait,) = self.traits(sittings)
+            self.assertNotIn("sittings", trait["value"], sittings)
+
+    def test_the_sittings_change_nothing_else(self):
+        (plain,) = self.traits([None, None, None, None])
+        (counted,) = self.traits([3, 3, 8, 8])
+        self.assertEqual(counted["value"].pop("sittings"), 2)
+        self.assertEqual(counted, plain)
+
+    def test_each_group_counts_its_own_sittings(self):
+        searches = [search(n, f"words {n}", sitting=sitting) for n, sitting in enumerate([1, 1, 1, 2, 3, 3, 4])]
+        subjects = {0: "desk lamps", 1: "desk lamps", 2: "desk lamps", 3: "floor mats", 4: "floor mats", 5: "floor mats"}
+        brands = {0: "zorblat", 3: "zorblat", 6: "zorblat"}
+        found = {t["name"]: t["value"]["sittings"] for t in traits_from_labels(searches, labelled(subjects, brands))}
+        self.assertEqual(found, {"interest:desk lamps": 1, "interest:floor mats": 2, "brand:zorblat": 3})
+
+    def test_no_sitting_number_is_in_the_messages(self):
+        searches = [search(n, f"lamp {n}", sitting=7700 + n, slot="night") for n in range(3)]
+        text = json.dumps(messages_for(searches, ["desk lamps"]))
+        for number in (7700, 7701, 7702):
+            self.assertNotIn(str(number), text)
+        self.assertNotIn("sitting", text)
+
+
 class LabelSearchesTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
