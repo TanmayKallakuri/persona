@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 9:01 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 9:22 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -223,6 +223,25 @@ Phoenix, 8:58 am: "check now". His laptop was connected again.
 - **Next unblocked work:** none in steps 3, 4 or 5 (they wait on him). The rest of step 6
   needs a live trial (Tinfoil's decisions endpoint), a rule he has not set (validity
   dates) or a second provider's account.
+
+### The control test that kept failing on GitHub: cause found, pull request 28 open (9:22 am, 12 December)
+
+- After the merge, main's workflow failed on `8db0841` in
+  `test_1_without_the_guard_the_pages_writes_arrive`, the same test as on pull request
+  27, with a write still missing after 15 seconds. So the reading given to Phoenix
+  earlier ("only late", fixed by waiting) was wrong. A re-run of main passed.
+- Across the 14 finished workflow runs so far, 4 failed, all in this test, with a
+  different write missing each time.
+- Cause, measured with a temporary experiment on GitHub's Windows runner (15 runs an
+  arm, twice): with Python's default listen backlog of 5 the control scenario lost a
+  write in 11 and 13 of 15 runs, `net::ERR_CONNECTION_REFUSED`; with 128 it lost none in
+  15 and 15. Linux queues the extra connections, so it never showed here.
+- Pull request 28 (`control-test-backlog`, head `7d82a57`, green): the test server
+  allows 128 waiting connections, the control test prints the browser's failed requests,
+  and `.github/workflows/tests.yml` skips pull requests that only change `docs/`. The
+  temporary experiment file is removed again. Waits on his yes to merge.
+- Workflow use: 20 runs in its first 12 hours, 10 of them from pushes to this planning
+  branch. Until pull request 28 merges, push here sparingly: every push runs the suites.
 
 ## Roles
 
