@@ -236,6 +236,8 @@ A sitting is a run of a user's searches on one site in which no search comes mor
 
 Checked on 12 December 2026 in a transaction that was rolled back, on the founder's real searches, by count and shape only. 167 searches fall into 68 sittings. Neighbours in time share a sitting exactly when they are 30 minutes or less apart, and no practice event has one. All 165 searches on the `inputs` page carry a number. Under the published labels the database counted 7 traits from 162 searches: 67 sittings, 2.42 searches in each, 34 of them a single search, 13 in the longest, 3.3 minutes the middle length. No counted trait had a sensitive search behind it. The three function bodies in that transaction matched this folder's file byte for byte.
 
+Applied on 12 December 2026 as migration `20261212104256`. It went in as a patch of the live function texts, so that little was retyped, and the migration itself refuses to finish unless the three bodies it leaves match this folder's file. After it: the three bodies match the file byte for byte, only the service role can run `persona_sittings`, all 165 searches on the `inputs` page carry a sitting, and no stored trait or event changed.
+
 ## Stops that outlive a dream (step J)
 
 - `site_stops` keeps one open stop per user and site. A trigger on `jobs` opens it when an `account_reader` job ends `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or `page_block_not_set`.
