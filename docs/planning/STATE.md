@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 9:22 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 9:30 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -242,6 +242,21 @@ Phoenix, 8:58 am: "check now". His laptop was connected again.
   temporary experiment file is removed again. Waits on his yes to merge.
 - Workflow use: 20 runs in its first 12 hours, 10 of them from pushes to this planning
   branch. Until pull request 28 merges, push here sparingly: every push runs the suites.
+
+### Pull request 28 merged, check-in cancelled (9:29 am, 12 December)
+
+Phoenix, 9:28 am: "Keep merging and cancel the check in and do u need anything from me ?"
+
+- Pull request 28 merged as `98e60ac`. Main's tree equals the branch's tree. From here a
+  pull request that only changes `docs/` runs no tests, so pushes to this branch are free.
+- The 10:30 am check-in (`trig_01CdPhRD1aHe7gU4HrB328UZ`) is deleted.
+- Open pull requests: only 3 (this planning branch).
+- Told him what is needed from him, in order: the Amazon "Your Orders" export into
+  `Downloads\Persona-data`; with Sidd, the sign-in promise, Kernel's built-in
+  anti-detection against rule 3, and whether a one-sitting subject counts for less; eBay
+  keys and a user token in `.env`; a Modal account; and, once the sign-in decisions are
+  made, the practice store's test login stored in Kernel by him.
+- Nothing is in flight. Main `98e60ac`, 14 migrations, persona published with 37 traits.
 
 ## Roles
 
