@@ -358,6 +358,9 @@ Phoenix, 12:53 pm: "okay so merge and tell me what to do". Pull request 29 merge
 - The laptop's `persona` folder is on `step-l` at `6dfe502`. Put it on `main` and pull.
 - Pull request 30 (step M): main merged in at `8d5acfe`, one conflict in
   `supabase/README.md` resolved by keeping both sections. 538 tests here.
+  Green on GitHub at `8d5acfe`. NOT MERGED: the session's auto mode refused the merge
+  call at 1:05 pm, so Phoenix was asked to say yes to pull request 30 by name. Do not
+  merge it any other way. Main `93ec2e8` is green.
 
 ## Roles
 
