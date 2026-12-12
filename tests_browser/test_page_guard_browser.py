@@ -153,6 +153,12 @@ class PageGuardBrowserTest(unittest.TestCase):
     def test_1_without_the_guard_the_pages_writes_arrive(self):
         self.load_page()
         self.assertIn("/page", self.server.paths("GET"))
+        # Chrome stays open after the test's connection closes, and a slow machine can
+        # deliver the last write late. Wait for it: this test failed once on GitHub's
+        # runner with one write still on its way.
+        deadline = time.monotonic() + 15
+        while self.server.writes() != WRITES and time.monotonic() < deadline:
+            time.sleep(0.1)
         self.assertEqual(self.server.writes(), WRITES)
 
     def test_2_with_the_guard_the_read_arrives_and_no_write_does(self):

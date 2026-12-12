@@ -269,5 +269,90 @@ class LeftOutTest(PersonaPageCase):
             self.assertEqual(page.locator("#leftout").text_content(), line)
 
 
+class SittingsPageTest(PersonaPageCase):
+    """Step K: sittings on the page."""
+
+    SITTINGS = {
+        "sittings": 67, "searches": 162, "searches_per_sitting": 2.42, "single_search_sittings": 34,
+        "single_search_share": 0.507, "longest_sitting_searches": 13, "median_minutes": 3.3,
+        "gap_minutes": 30,
+    }  # fmt: skip
+    TOPIC = {"searches": 12, "share": 0.5, "months": 2, "first_month": "2026-01", "last_month": "2026-02"}
+
+    def test_1_the_sittings_trait_draws_its_own_card(self):
+        page = self.open(persona_of([trait("shopping_sittings", "behaviour", dict(self.SITTINGS))]))
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.cards(page), (1, 0, 0))
+        text = " ".join(page.locator("#behaviour .card").inner_text().split())
+        for part in (
+            "How searches bunch into sittings",
+            "67 sittings",
+            "for 162 searches, about 2.42 in each. A sitting ends after 30 minutes with no search.",
+            "One search only",
+            "34 · 51%",
+            "The longest sitting had 13 searches.",
+            "A sitting with more than one search lasted 3.3 minutes in the middle case.",
+        ):
+            self.assertIn(part, text)
+        self.assertNotIn("{", text)  # not the plain list of a trait the page does not know
+
+    def test_2_one_sitting_of_one_search_reads_right_and_no_middle_case_is_left_out(self):
+        value = {**self.SITTINGS, "sittings": 1, "searches": 1, "searches_per_sitting": 1,
+                 "single_search_sittings": 1, "single_search_share": 1, "longest_sitting_searches": 1,
+                 "median_minutes": None}  # fmt: skip
+        page = self.open(persona_of([trait("shopping_sittings", "behaviour", value)]))
+        self.assertEqual(self.errors, [])
+        text = " ".join(page.locator("#behaviour .card").inner_text().split())
+        self.assertIn("1 sitting for 1 search, about 1 in each.", text)
+        self.assertIn("The longest sitting had 1 search.", text)
+        self.assertNotIn("middle case", text)
+        self.assertNotIn("null", text)
+
+    def test_3_a_subject_says_in_how_many_sittings_it_came_up(self):
+        for sittings, line in (
+            (3, "12 searches in 3 sittings over 2 months, Jan 2026 to Feb 2026"),
+            (1, "12 searches in 1 sitting over 2 months, Jan 2026 to Feb 2026"),
+            (None, "12 searches over 2 months, Jan 2026 to Feb 2026"),
+            (0, "12 searches over 2 months, Jan 2026 to Feb 2026"),
+            ("3", "12 searches over 2 months, Jan 2026 to Feb 2026"),
+        ):
+            value = dict(self.TOPIC) if sittings is None else {**self.TOPIC, "sittings": sittings}
+            page = self.open(
+                persona_of([trait("interest:desk lamps", "interest", value), trait("brand:zorblat", "brand", value)])
+            )
+            self.assertEqual(self.errors, [], sittings)
+            for box in ("interests", "brands"):
+                self.assertEqual(page.locator(f"#{box} .card p.line").inner_text(), line, sittings)
+
+    def test_4_one_search_is_one_search(self):
+        value = {**self.TOPIC, "searches": 1, "months": 1, "last_month": "2026-01", "sittings": 1}
+        page = self.open(persona_of([trait("interest:desk lamps", "interest", value)]))
+        self.assertEqual(page.locator("#interests .card p.line").inner_text(), "1 search in 1 sitting over 1 month, Jan 2026")
+
+    def test_5_hostile_values_set_nothing_and_add_no_element(self):
+        markup = "<img src=x onerror=window.HACKED=1><script>window.HACKED=1</script>"
+        hostile = {key: markup for key in self.SITTINGS}
+        page = self.open(
+            persona_of(
+                [
+                    trait("shopping_sittings", "behaviour", hostile),
+                    trait("shopping_sittings", "behaviour", {key: {"toString": markup} for key in self.SITTINGS}),
+                    trait("interest:desk lamps", "interest", {**self.TOPIC, "sittings": markup}),
+                    trait("interest:floor mats", "interest", {**self.TOPIC, "sittings": [markup]}),
+                ]
+            )
+        )
+        self.assertIsNone(page.evaluate("window.HACKED === undefined ? null : window.HACKED"))
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.cards(page), (2, 2, 0))
+        self.assertEqual(page.locator("img").count(), 0)
+        self.assertEqual(page.locator("script").count(), 2)
+        text = " ".join(page.locator("#behaviour").inner_text().split())
+        self.assertIn("0 sittings for 0 searches, about 0 in each. A sitting ends after a long gap with no search.", text)
+        self.assertNotIn("onerror", text)
+        for line in page.locator("#interests .card p.line").all_inner_texts():
+            self.assertEqual(line, "12 searches over 2 months, Jan 2026 to Feb 2026")
+
+
 if __name__ == "__main__":
     unittest.main()

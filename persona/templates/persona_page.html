@@ -197,7 +197,8 @@
     head(card, String(trait.name || "").slice(prefix.length), trait, false);
     var span = v.first_month && v.last_month && v.first_month !== v.last_month
       ? month(v.first_month) + " to " + month(v.last_month) : month(v.last_month || v.first_month);
-    card.appendChild(el("p", "line", plural(num(v.searches), "search") + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
+    var sittings = typeof v.sittings === "number" && isFinite(v.sittings) && v.sittings > 0 ? " in " + plural(v.sittings, "sitting") : "";
+    card.appendChild(el("p", "line", plural(num(v.searches), "search", "searches") + sittings + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
     card.appendChild(bar(Math.min(1, num(v.share) * 4)));
     if (slotName(v.busiest_slot)) card.appendChild(el("p", "more", "Mostly " + slotName(v.busiest_slot)));
     card.appendChild(evidence(trait));
@@ -256,6 +257,18 @@
         row.title = slot[2];
         card.appendChild(row);
       });
+    },
+    shopping_sittings: function (t, card) {
+      var v = t.value || {}, gap = num(v.gap_minutes);
+      head(card, "How searches bunch into sittings", t, true);
+      card.appendChild(el("p", "big", plural(num(v.sittings), "sitting")));
+      card.appendChild(el("p", "line", "for " + plural(num(v.searches), "search", "searches") + ", about " + num(v.searches_per_sitting) + " in each. A sitting ends after " + (gap ? gap + " minutes" : "a long gap") + " with no search."));
+      var row = el("div", "row");
+      row.appendChild(el("span", "", "One search only")); row.appendChild(bar(v.single_search_share)); row.appendChild(el("span", "", num(v.single_search_sittings) + " · " + pct(v.single_search_share)));
+      card.appendChild(row);
+      var more = "The longest sitting had " + plural(num(v.longest_sitting_searches), "search", "searches") + ".";
+      if (typeof v.median_minutes === "number") more += " A sitting with more than one search lasted " + v.median_minutes + " minutes in the middle case.";
+      card.appendChild(el("p", "more", more));
     },
     search_cadence: function (t, card) {
       var v = t.value || {}, months = v.by_month && typeof v.by_month === "object" ? Object.keys(v.by_month).sort() : [];

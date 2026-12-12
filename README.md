@@ -141,7 +141,7 @@ The first makes a user's traits from their stored searches:
 2. The `trait_maker` role labels the rest in chunks of 40, one call after another, each through the spend guard. From the second chunk on, the model is shown the subjects already in use. Each chunk's labels are stored as soon as it is done: `labelled` with a subject and a brand, `sensitive`, or `unknown`. Nothing about a sensitive search is stored but the fact that it is one.
 3. If a call fails, the run ends with `Labelling failed: <code>`. What earlier chunks stored stays, so the next run goes on from there.
 4. If the `labelled` and `sensitive` labels cover less than 80% of the searches read, nothing is published: `Not published: labels cover <n> of <n> searches`.
-5. Otherwise code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and store both kinds together, with the ids of the events behind them. A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. If anything is refused, nothing changes.
+5. Otherwise code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and store both kinds together, with the ids of the events behind them. A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. If anything is refused, nothing changes. Each subject and brand also says in how many sittings it came up, where a sitting is a run of searches with no gap longer than 30 minutes; the database counts the sittings and sends each search its number.
 
 A run that publishes prints these five lines:
 
