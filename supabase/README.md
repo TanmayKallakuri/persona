@@ -210,6 +210,21 @@ The six counted traits are `search_to_purchase`, `price_when_buying`, `search_rh
 
 The same token that writes events can now read a user's searches and traits. It should become two tokens before anyone but a founder holds one.
 
+## Labels and publishing (step J)
+
+The persona endpoint's ops are now `inputs`, `labels`, `publish` and `read`. `compute` and `store` are gone from the endpoint; traits change only through `publish`.
+
+- `event_labels` keeps what a model said about one search, per maker and label version: `labelled` with a subject and maybe a brand, `sensitive`, or `unknown`. For a sensitive or unknown search only the state is stored.
+- A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has words and no label. Searches with no words still count toward the counted traits.
+- `inputs` gives the searches 200 a page, oldest first, each with its stored label for the maker and version asked for.
+- `labels` stores at most 200 labels a call and replaces an earlier label for the same search.
+- `publish` is one transaction: it refuses unless labels of state `labelled` or `sensitive` cover at least 80% of the searches that have words; it counts the behaviour traits over the searches that are not left out; it checks that every event behind a subject or a brand carries that subject or brand as its label; and it replaces the counted and labelled traits together. If anything is refused, nothing changes.
+- `read` shows only what was published this way, with `left_out` counts. Traits stored before step J are not shown until a publish replaces them.
+
+Inside `persona_publish` and `persona_read_scoped` the setting `persona.label_scope` narrows `persona_events` for the length of the transaction. It is empty everywhere else.
+
+Checked on 12 December 2026 (UTC) in a transaction that was rolled back, on the founder's real searches with made-up labels, by count and shape only: 165 searches with words read on one page; a publish at 60% coverage refused with the stored traits untouched; 26 of 26 bad calls refused (labels of the wrong shape, an id given twice, a stranger's id, a practice-store event, 201 labels, a wrong maker or version, evidence that the labels do not support, a sensitive search as evidence, an unknown time zone, another label version); a publish with two traits gave 6 counted and 2 labelled traits from 159 searches with 5 sensitive and 3 unknown left out; no left-out search was among any trait's evidence or in what `read` returned; an empty publish cleared the labelled traits; a stranger was shown nothing; only the service role can use the new tables and functions; 200 events before and after. After the migration was applied, the six function bodies in the database match this folder's file byte for byte. The `persona` function is deployed as version 2 and has not been called over HTTP yet.
+
 ## What has been checked
 
 In the database, on 7 December 2026:

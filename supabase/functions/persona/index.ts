@@ -5,8 +5,9 @@
 // this function because it does its own check below. The database secret key never
 // leaves this function.
 //
-// The rules live in the database functions (traits_compute_behaviour, trait_inputs,
-// traits_store, persona_read). This file only checks the token and passes the call on.
+// The rules live in the database functions (trait_inputs_page, labels_store,
+// persona_publish, persona_read_scoped). This file only checks the token and passes the
+// call on. Traits change only through publish, which replaces them in one transaction.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -73,24 +74,41 @@ Deno.serve(async (req: Request) => {
   let fn: string
   let args: Record<string, unknown>
   switch (sent.op) {
-    case 'compute':
-      fn = 'traits_compute_behaviour'
-      args = { p_user_id: sent.user_id, p_tz: zone }
-      break
     case 'inputs':
-      fn = 'trait_inputs'
-      args = { p_user_id: sent.user_id, p_tz: zone }
+      fn = 'trait_inputs_page'
+      args = {
+        p_user_id: sent.user_id,
+        p_tz: zone,
+        p_maker: value('maker'),
+        p_version: value('version'),
+        p_page: sent.page === undefined ? 0 : sent.page,
+      }
       break
-    case 'store':
-      fn = 'traits_store'
-      args = { p_user_id: sent.user_id, p_maker: value('maker'), p_traits: value('traits') }
+    case 'labels':
+      fn = 'labels_store'
+      args = {
+        p_user_id: sent.user_id,
+        p_maker: value('maker'),
+        p_version: value('version'),
+        p_labels: value('labels'),
+      }
+      break
+    case 'publish':
+      fn = 'persona_publish'
+      args = {
+        p_user_id: sent.user_id,
+        p_tz: zone,
+        p_maker: value('maker'),
+        p_version: value('version'),
+        p_traits: value('traits'),
+      }
       break
     case 'read':
-      fn = 'persona_read'
+      fn = 'persona_read_scoped'
       args = { p_user_id: sent.user_id }
       break
     default:
-      return reply(400, { error: 'op must be one of compute, inputs, store, read' })
+      return reply(400, { error: 'op must be one of inputs, labels, publish, read' })
   }
 
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, databaseSecretKey(), {
