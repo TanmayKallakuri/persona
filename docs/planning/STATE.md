@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 2:28 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 2:47 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -168,6 +168,33 @@ the first step with parts that need nothing from him.
 - The page template in `persona/templates/` is now edited directly. There is no
   `docs/steps` copy for step K.
 - Not started in step 6: Tinfoil's decisions endpoint, validity dates, a second provider.
+
+### Step K: migration APPLIED at 2:43 am Pacific, 12 December; publish and merge wait on his laptop
+
+Phoenix, 2:41 am: "Sure", in answer to "Want me to apply the sittings change to the live
+database, republish your persona from your laptop, and merge pull request 27 if it comes
+back clean?"
+
+- Applied with `apply_migration` as `20261212104256_shopping_sittings` (14 migrations in
+  the database). The statement is a `do` block that patches the live function texts and
+  raises unless the three bodies match the file's md5 values. Checked after: the three
+  match, `persona_sittings` runs for the service role only, 165 of 165 searches on the
+  `inputs` page carry a sitting (68 sittings), traits still 36, events 213.
+- The repo file is renamed to the applied version on `step-k` (head `f3e5d4a`). Main has
+  13 files until pull request 27 merges.
+- **His laptop is not connected to the bridge** (checked 2:42 am). Every
+  `mcp__remote-devices__` tool but `device_list_dir` and `device_stage_files` left the
+  session, Desktop Commander included. So the trait run has not happened.
+- A check-in is scheduled in this chat for 10:30 am Pacific to try the laptop again.
+- Still to do, on his standing yes: on the laptop, `persona` checked out at `step-k`,
+  main suite, then once each `scripts/traits.py --user 582f389f-353a-4cdc-bd07-af3a8bfe7772
+  --tz America/Los_Angeles` (expect `Searches read: 165, already labelled: 165` and
+  `Published: 7 counted and`) and `scripts/persona_page.py --user <same>`; check the
+  database by count and shape (37 traits, one `shopping_sittings`, `sittings` on the
+  labelled traits, no sensitive evidence); add a "Live run" section to pull request 27;
+  merge it; laptop back on `main`; row K in the spec.
+- Safe meanwhile: main's code ignores the new `sitting` field, and a publish from main
+  would only add the seventh counted trait.
 
 ## Roles
 
