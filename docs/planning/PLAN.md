@@ -27,7 +27,7 @@ This merges two documents: the research report (`docs/planning/research/Persona 
 
 ## Order of work
 
-**Status, 12 December.** Step 2, the fixes from the review, is done: built, run live and merged as step J (pull requests 25 and 24, main at `8b77091`). Step 1, the Supabase keys, is done: the three functions use the new secret key only, pull request 26 is merged (main at `7ab05bc`), and the two legacy keys were turned off in the dashboard on 12 December. One key for each function was dropped from the step: every function is handed every key, so it would protect nothing. The dashboard says a disabled key stays valid as a JWT, so rotating the JWT secret belongs with step 7. Step 6 has a first part done: sittings, merged as step K (pull request 27, main at `8db0841`), applied and published. The rest of step 6 is not started. Steps 3 to 8 are not started.
+**Status, 12 December.** Step 2, the fixes from the review, is done: built, run live and merged as step J (pull requests 25 and 24, main at `8b77091`). Step 1, the Supabase keys, is done: the three functions use the new secret key only, pull request 26 is merged (main at `7ab05bc`), and the two legacy keys were turned off in the dashboard on 12 December. One key for each function was dropped from the step: every function is handed every key, so it would protect nothing. The dashboard says a disabled key stays valid as a JWT, so rotating the JWT secret belongs with step 7. Step 6 has a first part done: sittings, merged as step K (pull request 27, main at `8db0841`), applied and published. The rest of step 6 is not started. Step 3 has its first half built as step L (pull request 29, open): connections, the welcome sign-in and kept sessions in Kernel profiles, run live on the practice store; Kernel's own sign-in service is not started and waits on a founders' call, see Not confirmed. Step 4 has its eBay part built as step M (pull request 30, open), not yet run against eBay. Steps 5, 7 and 8 are not started.
 
 1. **Supabase keys, before 31 December.** Supabase documents its old API keys as working until the end of 2026; another of its pages says early 2027. Check which keys the three functions use and move each to its own named key. Free.
 2. **Fix what the review found.** None of this needs a product decision.
@@ -57,7 +57,7 @@ Not now: Temporal Cloud, Datadog, a hosted tracing tier, a commercial data vault
 
 ## Not confirmed
 
-- **Kernel:** the exact setting that turns the solver and proxy off on a sign-in connection; which model drives its login pages and what it sees; whether its sign-in works behind the host allowlist; whether the baseline anti-detection can be disabled. These get settled by testing on the practice store, since no vendor is contacted.
+- **Kernel:** which model drives its login pages and whether it sees what the user types; whether the baseline anti-detection can be disabled. Read from Kernel's kit on 12 December and not yet run: a sign-in connection turns the solver and proxy off with `browser.captcha_solver.enabled = false` and `browser.proxy.mode = direct`; its browser settings have no host list, so rule 11 cannot hold for the browser Kernel signs in with, which is the founders' call; and Kernel keeps the login the user typed unless `save_credentials` is false.
 - **Amazon:** every report comes from trade press or a vendor blog.
 - **Supabase:** its two pages give different cutoff dates.
 - **Knot:** out of the plan, so its open questions no longer matter.

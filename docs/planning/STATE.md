@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 10:56 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 12:03 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -278,6 +278,56 @@ Phoenix, 9:28 am: "Keep merging and cancel the check in and do u need anything f
 - Phoenix, 10:56 am: "just focus on iphone for now". Android is out of every design
   until he says otherwise. The iOS build itself (plan step 8) has not started; he asked
   to be told before it does, because he buys an iPhone then.
+
+### Steps L and M built; step L half proven live; laptop offline (12:03 pm, 12 December)
+
+Phoenix, 11:02 am: "well then keep going i need the build stop stopping at random
+conclusions and rhat is why i also like cc to be a part of the process as well but you
+decide". Read as: keep building through the plan without asking at each step, merge when
+it is proven, and decide myself how Claude Code takes part. Decision on Claude Code: it
+is a read-only second reviewer that the planning chat starts on his laptop itself
+(`claude -p`, default permissions, the diff in `out\`), so nothing passes through him.
+
+**Step L, pull request 29, branch `step-l`, head `6dfe502`: OPEN, green.**
+Plan step 3, first half: account connections and kept sessions.
+- Migration `20261212192729_account_connections` APPLIED. Function `dream` DEPLOYED from
+  the branch (ops `connection_open`, `connection_signin`). Five function bodies match the
+  file. The database now needs a signed-in connection for an account_reader job, so main's
+  dream code is behind the database until this merges.
+- Live on the practice store on commit `787f523`: welcome `signed_in`; dream
+  `5d204bc6-c05e-4307-9df2-d58505872fb2` done 153 s later with 0 sign-in rows; second dream
+  `a040aa9d-33e6-45e5-ba2c-858a61ac1a35` done at 475 s, 13 duplicates. One connection,
+  status `signed_in`. Events 226, jobs 11, dreams 10, stops 0.
+- Second commit `6dfe502` (my own review): a kept session is saved and loaded with no page
+  open. NOT RUN LIVE: the laptop went offline at about 11:40 am.
+- TO DO when the laptop is back, in this order: (1) on `step-l`, pull, run the welcome
+  (it saves the session again with a blank tab; do this BEFORE any dream, because the
+  kept profile was saved with the account page open and the new check would end a dream
+  with `page_block_not_set` and stop the site), (2) run a dream, expect done, (3) read
+  `out\review-step-l.txt` (Claude Code's review, started 11:33 am), (4) fix what it finds
+  or merge pull request 29, (5) put the laptop's `persona` back on `main` and pull.
+- Suites on `6dfe502`: 514, 44, 71. 32 of 32 planted faults caught.
+
+**Step M, pull request 30, branch `step-m`, head `5b6060b`: OPEN.**
+Plan step 4, the eBay part: `persona/collectors/ebay_orders.py` and
+`scripts/import_ebay_orders.py`. Migration `20261212195934_ebay_site` APPLIED (site row
+`ebay`, 0 events). 450 tests. NOT RUN against eBay: needs `EBAY_USER_TOKEN` in `.env`,
+put there by Phoenix. Not confirmed until that run: the token header
+`X-EBAY-API-IAF-TOKEN`, compatibility level `1193`, the token's scope. Based on main,
+independent of step L.
+
+**Kernel's sign-in service, read from the kit (0.160.0) on 12 December, nothing run:**
+- A connection turns the solver and proxy off with
+  `browser={"captcha_solver": {"enabled": False}, "proxy": {"mode": "direct"}}`. With
+  neither `stealth` nor `captcha_solver` given, stealth defaults to on.
+- A connection's browser settings have no host list. `allowed_domains` only limits where
+  a login may be typed. So rule 11 cannot hold for the browser Kernel signs in with. That
+  is a founders' call before any of it is built.
+- `save_credentials` defaults to true: Kernel keeps the login the user typed unless it
+  is set to false. `record_session` defaults to false.
+- The login returns a `hosted_url` for the user to sign in on, and a `live_view_url`.
+- Still not confirmed: whether a model sees what the user types. Kernel's overview page
+  says stored sensitive fields are not put in model context and says nothing on typed ones.
 
 ## Roles
 
