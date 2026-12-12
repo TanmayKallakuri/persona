@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 5:08 pm Pacific (clock checked with `date`; times written into this file between 4:40 pm and 5:25 pm ran up to 35 minutes fast).
+the conversation is cut. Last updated: 11 December 2026, 11:10 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -260,12 +260,34 @@ This answers the question that had been open for days.
      merged (it calls `compute`).
   5. The brief's contract uses the real op names `start_job` and `finish_job` (fixed
      after the first push; Claude Code may have read the first wording).
-- NEXT: wait for Claude Code's pull request for `step-j` (number in chat, report in the
-  pull request). Review it like step I: diff scope, page blob `7d166a3`, three suites
-  here, a dry run of the new trait script against a made-up endpoint that keeps the new
-  rules, planted faults. Then the live step on Phoenix's word (traits run, then one
-  dream on the practice store), database check by count and shape, then merge the code
-  pull request and pull request 24 on his yes by number.
+- CODE: pull request 25, `step-j` at `f6524c0` (Claude Code, three packages built in
+  parallel worktrees, workflow green on GitHub). REVIEWED at 11:05 pm Pacific, 11 Dec:
+  scope 26 files, nothing under `supabase/` or `docs/`; page blob `7d166a3`; suites here
+  413, 71, 32; the new trait script end to end against a made-up endpoint for the new
+  contract (`docs/planning/harness/step-j/drive_j.py`): clean (5 calls of 40, 40, 40,
+  40, 5, subjects line from call 2), resumed, a failed third call, a weak model, a
+  refused labels call and no searches, all correct and nothing personal printed; the
+  labels and traits it produced were replayed into the REAL `labels_store`,
+  `persona_publish` and `persona_read_scoped` in a rolled-back transaction and accepted
+  (165 labels, 6 counted and 18 labelled traits from 146 searches, 24 read back);
+  planted faults 24 of 24 caught (`planted_faults_j.py`).
+- TWO FIXES asked for in `docs/steps/step-jb.md` (handed to Phoenix at 11:10 pm):
+  1. MY brief's proxy rule was wrong. Kernel's kit 0.160.0 types the reply's `proxy` as
+     the resolved configuration (`id`, `mode`, `name`): `direct` forces no proxy,
+     `default` is the stealth proxy only with CAPTCHA solving on. Accept None, or no id
+     with mode None or `direct`, or no id with `default` when the reply shows the solver
+     off and stealth false. A failed check now names what was not confirmed.
+  2. A read whose page block is not held at the end keeps nothing in any state.
+  The same brief carries the live step: `scripts/traits.py` once, `scripts/persona_page.py`
+  once, one dream on the practice store with one job. Report goes in pull request 25.
+- Known and left as built: the `:<i>` suffix on same-name lines follows the model's
+  order; the workflow runs on Windows (pywin32 pin), double minutes on a private repo.
+- AFTER THE LIVE RUN: check the database by count and shape (labels by state, traits by
+  maker and kind, `persona_published`, stops, events, the new job's counts), read the
+  functions' first HTTP calls as proof the hand-pasted sources work, then ask Phoenix
+  for a yes to merge pull request 25 and pull request 24 by number. If the dream ends
+  with a rejected sign-in, a stop is now open on the practice store and only Phoenix
+  clears it with `scripts/clear_stop.py`.
 - Also open from the plan, step 1: check which Supabase keys the functions use (the
   functions read `SUPABASE_SECRET_KEYS.default`, else the old service role key) and move
   to named keys before 31 December.
