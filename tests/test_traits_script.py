@@ -1,6 +1,7 @@
-"""Step I: scripts/traits.py with fakes. No network, no model."""
+"""Step J: scripts/traits.py with fakes. No network, no model."""
 
 import contextlib
+import dataclasses
 import importlib.util
 import io
 import json
@@ -12,8 +13,10 @@ from unittest import mock
 
 from persona.config import Config
 from persona.gateway import ModelCallTimeout
+from persona.models import load_models
 from persona.persona_store import PersonaStoreError
 from persona.spend import SpendGuard
+from persona.traits import SUBJECTS_MESSAGE, SYSTEM_MESSAGE
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -31,63 +34,140 @@ USER = "11111111-1111-1111-1111-111111111111"
 TZ = "America/Los_Angeles"
 CONFIG = Config("made-up-key", "made-up-key", "https://backend.example/functions/v1/ingest", "made-up-token")
 MODEL_ID = "deepseek-v4-1-flash"
+MAKER = f"model:{MODEL_ID}"
+PAGE = 200
 
 # Made-up searches. None of their words, subjects or brands may be printed.
 SEARCHES = [
-    {"id": "id-0", "keywords": "zorblat lantern", "month": "2026-01"},
-    {"id": "id-1", "keywords": "zorblat lantern small", "month": "2026-01"},
-    {"id": "id-2", "keywords": "quibblex lantern", "month": "2026-02"},
-    {"id": "id-3", "keywords": "private matter", "month": "2026-02"},
-    {"id": "id-4", "keywords": "something odd", "month": "2026-03"},
+    {"id": "id-0", "keywords": "zorblat lantern", "month": "2026-01", "slot": "night", "label": None},
+    {"id": "id-1", "keywords": "zorblat lantern small", "month": "2026-01", "slot": "night", "label": None},
+    {"id": "id-2", "keywords": "quibblex lantern", "month": "2026-02", "slot": "night", "label": None},
+    {"id": "id-3", "keywords": "private matter", "month": "2026-02", "slot": "night", "label": None},
+    {"id": "id-4", "keywords": "something odd", "month": "2026-03", "slot": "night", "label": None},
 ]
-REPLY = {
-    "labels": [
-        {"i": 0, "subject": "camping lanterns", "brand": "zorblat", "sensitive": False},
-        {"i": 1, "subject": "camping lanterns", "brand": "zorblat", "sensitive": False},
-        {"i": 2, "subject": "camping lanterns", "brand": "quibblex", "sensitive": False},
-        {"i": 3, "subject": "secret subject", "brand": None, "sensitive": True},
+NEVER_PRINTED = (
+    "zorblat", "quibblex", "lantern", "camping", "private", "secret", "odd", "id-0", "desk", "lamps",
+    "night", "weekend",
+)  # fmt: skip
+
+
+def many(n: int, label=None, words: str = "zorblat lantern") -> list[dict]:
+    return [
+        {"id": f"id-{i}", "keywords": f"{words} {i}", "month": "2026-01", "slot": "weekend_day", "label": label}
+        for i in range(n)
     ]
-}
-NEVER_PRINTED = ("zorblat", "quibblex", "lantern", "camping", "private", "secret", "odd", "id-0")
+
+
+def stored(subject: str = "camping lanterns", brand: str | None = None) -> dict:
+    return {"state": "labelled", "subject": subject, "brand": brand}
+
+
+def lines_of(messages: list) -> list[tuple[int, str]]:
+    """The searches in the user message, as their numbers and words."""
+    found = []
+    for line in messages[-1]["content"].split("\n"):
+        number, _, words = line.partition(": ")
+        found.append((int(number), words))
+    return found
+
+
+def answer_by_words(call_number: int, messages: list) -> str:
+    """A reply made from the words: private is sensitive, odd is skipped, a desk search
+    is about desk lamps and every other one about camping lanterns."""
+    labels = []
+    for i, words in lines_of(messages):
+        if "odd" in words:
+            continue
+        brand = next((b for b in ("zorblat", "quibblex") if b in words.split(" ")), None)
+        labels.append(
+            {
+                "i": i,
+                "subject": "secret subject" if "private" in words else "desk lamps" if "desk" in words else "camping lanterns",
+                "brand": brand,
+                "sensitive": "private" in words,
+            }
+        )
+    return json.dumps({"labels": labels})
 
 
 class FakeStore:
-    def __init__(self, searches=SEARCHES, fail_at=None):
+    def __init__(self, searches=SEARCHES, fail_at=None, left_out=2):
         self.calls: list[tuple] = []
         self.searches = searches
         self.fail_at = fail_at
+        self.left_out = left_out
 
     def _do(self, name, *args):
         self.calls.append((name, *args))
         if name == self.fail_at:
             raise PersonaStoreError(403, "made-up-error-text")
 
-    def compute(self, user_id, tz):
-        self._do("compute", user_id, tz)
-        return {"maker": "sql:behaviour_v1", "searches": 167, "traits": 5}
+    def names(self) -> list[str]:
+        return [call[0] for call in self.calls]
 
-    def inputs(self, user_id, tz):
-        self._do("inputs", user_id, tz)
-        return {"searches": self.searches}
+    def inputs(self, user_id, tz, maker, version, page):
+        self._do("inputs", user_id, tz, maker, version, page)
+        if not isinstance(self.searches, list):
+            return {"searches": self.searches, "page": page, "pages": 1, "total": 0}
+        return {
+            "searches": self.searches[page * PAGE : (page + 1) * PAGE],
+            "page": page,
+            "pages": (len(self.searches) + PAGE - 1) // PAGE,
+            "total": len(self.searches),
+        }
 
-    def store(self, user_id, maker, traits):
-        self._do("store", user_id, maker, traits)
-        return {"maker": maker, "stored": len(traits)}
+    def labels(self, user_id, maker, version, labels):
+        self._do("labels", user_id, maker, version, labels)
+        return {"stored": len(labels)}
+
+    def publish(self, user_id, tz, maker, version, traits):
+        self._do("publish", user_id, tz, maker, version, traits)
+        return {
+            "maker": maker,
+            "counted": 6,
+            "stored": len(traits),
+            "searches": len(self.searches),
+            "left_out": self.left_out,
+        }
+
+
+class Models:
+    """The real models.toml, with the roles asked for kept."""
+
+    def __init__(self, roles: list):
+        self._models = load_models(environ={})
+        self._roles = roles
+
+    def model_for(self, role):
+        self._roles.append(("model", role))
+        return self._models.model_for(role)
+
+    def provider_for(self, role):
+        self._roles.append(("provider", role))
+        return self._models.provider_for(role)
 
 
 class ScriptCase(unittest.TestCase):
-    def run_script(self, store, answer, argv=("--user", USER, "--tz", TZ)):
-        """Run main with the store, the model caller and the spend file replaced."""
-        self.asked = []
+    def run_script(self, store, answer=answer_by_words, argv=("--user", USER, "--tz", TZ), config=CONFIG):
+        """Run main with the store, the model caller and the spend file replaced. answer
+        is a function of the call's number and messages, a text, or an error to raise."""
+        self.asked: list[tuple] = []
+        self.roles: list[tuple] = []
+        self.caps: list[float] = []
 
         def caller(model_id, messages, schema, schema_name):
-            self.asked.append(model_id)
-            if isinstance(answer, BaseException):
-                raise answer
+            self.asked.append((model_id, messages))
+            content = answer(len(self.asked), messages) if callable(answer) else answer
+            if isinstance(content, BaseException):
+                raise content
             return SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=answer))],
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
                 usage=SimpleNamespace(prompt_tokens=2000, completion_tokens=500),
             )
+
+        def guard(cap_usd):
+            self.caps.append(cap_usd)
+            return SpendGuard(cap_usd=cap_usd, path=self.spend_path)
 
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -95,12 +175,11 @@ class ScriptCase(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         out.reconfigure = err.reconfigure = lambda **_: None
         with (
-            mock.patch.object(script, "load_config", lambda: CONFIG),
+            mock.patch.object(script, "load_config", lambda: config),
+            mock.patch.object(script, "load_models", lambda: Models(self.roles)),
             mock.patch.object(script, "caller_for", lambda provider, config: caller),
             mock.patch.object(script, "PersonaStore", lambda url, token: store),
-            mock.patch.object(
-                script, "SpendGuard", lambda cap_usd: SpendGuard(cap_usd=cap_usd, path=self.spend_path)
-            ),
+            mock.patch.object(script, "SpendGuard", guard),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
@@ -110,26 +189,42 @@ class ScriptCase(unittest.TestCase):
 
 
 class TraitsScriptTest(ScriptCase):
-    def test_the_six_lines_exactly_and_the_calls_in_order(self):
+    def test_the_five_lines_exactly_and_the_calls_in_order(self):
         store = FakeStore()
-        code, printed = self.run_script(store, json.dumps(REPLY))
+        code, printed = self.run_script(store)
         self.assertEqual(code, 0)
         self.assertEqual(
             printed.splitlines(),
             [
-                "Counted traits: 5 from 167 searches",
-                "Searches read for labelling: 5",
-                "Labelled: 3, left out as sensitive: 1, not labelled: 1",
+                "Searches read: 5, already labelled: 0",
+                "Labelled now: 3 in 1 calls, sensitive: 1, not labelled: 1",
                 "Subject traits: 1, brand traits: 1",
-                "Stored: 2 labelled traits",
+                "Published: 6 counted and 2 labelled traits from 5 searches, 2 left out",
                 f"Model: {MODEL_ID}, tokens 2000 in 500 out, cost $0.001925",
             ],
         )
-        self.assertEqual([call[0] for call in store.calls], ["compute", "inputs", "store"])
-        self.assertEqual(store.calls[0], ("compute", USER, TZ))
-        self.assertEqual(store.calls[1], ("inputs", USER, TZ))
-        _, user, maker, traits = store.calls[2]
-        self.assertEqual((user, maker), (USER, f"model:{MODEL_ID}"))
+        self.assertEqual(store.names(), ["inputs", "labels", "publish"])
+        self.assertEqual(store.calls[0], ("inputs", USER, TZ, MAKER, 2, 0))
+        self.assertEqual(
+            store.calls[1],
+            (
+                "labels",
+                USER,
+                MAKER,
+                2,
+                [
+                    {"id": "id-0", "state": "labelled", "subject": "camping lanterns", "brand": "zorblat"},
+                    {"id": "id-1", "state": "labelled", "subject": "camping lanterns", "brand": "zorblat"},
+                    {"id": "id-2", "state": "labelled", "subject": "camping lanterns", "brand": "quibblex"},
+                    # Nothing about a sensitive search is stored but the fact that it is one.
+                    {"id": "id-3", "state": "sensitive", "subject": None, "brand": None},
+                    # The reply did not label this one.
+                    {"id": "id-4", "state": "unknown", "subject": None, "brand": None},
+                ],
+            ),
+        )
+        _, user, tz, maker, version, traits = store.calls[2]
+        self.assertEqual((user, tz, maker, version), (USER, TZ, MAKER, 2))
         self.assertEqual(
             [(t["name"], t["evidence"]) for t in traits],
             [
@@ -137,50 +232,268 @@ class TraitsScriptTest(ScriptCase):
                 ("brand:zorblat", ["id-1", "id-0"]),
             ],
         )
-        self.assertEqual(self.asked, [MODEL_ID])
+        self.assertEqual([model_id for model_id, _ in self.asked], [MODEL_ID])
         # The call was priced by the spend guard.
         self.assertGreater(SpendGuard(path=self.spend_path).total_today(), 0)
 
-    def test_inputs_is_called_with_the_tz_value(self):
+    def test_the_role_used_is_trait_maker(self):
+        self.run_script(FakeStore())
+        self.assertEqual(self.roles, [("model", "trait_maker"), ("provider", "trait_maker")])
+
+    def test_the_spend_guard_is_built_with_the_days_cap_from_the_config(self):
+        self.run_script(FakeStore(), config=dataclasses.replace(CONFIG, daily_cap_usd=0.75))
+        self.assertEqual(self.caps, [0.75])
+        # Every label call goes through that guard: at its cap, none is made.
         store = FakeStore()
-        code, _ = self.run_script(store, json.dumps(REPLY), ("--user", USER, "--tz", "Europe/Vienna"))
+        code, printed = self.run_script(store, config=dataclasses.replace(CONFIG, daily_cap_usd=0.0))
+        self.assertEqual((code, self.asked), (1, []))
+        self.assertEqual(printed.splitlines()[-1], "Labelling failed: label_call_failed")
+        self.assertEqual(store.names(), ["inputs"])
+
+    def test_the_tz_value_goes_to_inputs_and_to_publish(self):
+        store = FakeStore()
+        code, _ = self.run_script(store, argv=("--user", USER, "--tz", "Europe/Vienna"))
         self.assertEqual(code, 0)
-        self.assertEqual(store.calls[0], ("compute", USER, "Europe/Vienna"))
-        self.assertEqual(store.calls[1], ("inputs", USER, "Europe/Vienna"))
+        self.assertEqual(store.calls[0], ("inputs", USER, "Europe/Vienna", MAKER, 2, 0))
+        self.assertEqual(store.calls[-1][:5], ("publish", USER, "Europe/Vienna", MAKER, 2))
 
-    def test_nothing_from_the_searches_is_printed(self):
-        for store, answer in (
-            (FakeStore(), json.dumps(REPLY)),
-            (FakeStore(), "zorblat is not json"),
-            (FakeStore(fail_at="store"), json.dumps(REPLY)),
-        ):
-            _, printed = self.run_script(store, answer)
-            for word in NEVER_PRINTED:
-                self.assertNotIn(word, printed.lower())
+    def test_paging_reads_every_page(self):
+        store = FakeStore(searches=many(450, stored()))
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(store.names(), ["inputs", "inputs", "inputs", "publish"])
+        self.assertEqual([call[5] for call in store.calls[:3]], [0, 1, 2])
+        self.assertEqual(printed.splitlines()[0], "Searches read: 450, already labelled: 450")
+        self.assertEqual(self.asked, [])
+        # The one trait holds searches of every page, newest first.
+        (trait,) = store.calls[-1][5]
+        self.assertEqual(trait["value"]["searches"], 450)
+        self.assertEqual(trait["evidence"][:2], ["id-449", "id-448"])
 
-    def test_a_label_failure_prints_its_line_stores_nothing_and_exits_1(self):
-        for answer, label_code in (
+    def test_searches_that_carry_a_label_are_not_sent_to_a_model_again(self):
+        searches = [
+            {**SEARCHES[0], "label": stored("camping lanterns", "zorblat")},
+            {**SEARCHES[1], "label": None},
+            {**SEARCHES[2], "label": {"state": "unknown", "subject": None, "brand": None}},
+            {**SEARCHES[3], "label": {"state": "sensitive", "subject": None, "brand": None}},
+            {"id": "id-5", "keywords": "zorblat lantern large", "month": "2026-03", "label": None},
+            {"id": "id-6", "keywords": "zorblat lantern red", "month": "2026-03"},
+        ]
+        store = FakeStore(searches=searches)
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            printed.splitlines()[:3],
+            [
+                "Searches read: 6, already labelled: 3",
+                "Labelled now: 3 in 1 calls, sensitive: 0, not labelled: 0",
+                "Subject traits: 1, brand traits: 1",
+            ],
+        )
+        ((_, messages),) = self.asked
+        self.assertEqual(
+            lines_of(messages),
+            [(0, "zorblat lantern small"), (1, "zorblat lantern large"), (2, "zorblat lantern red")],
+        )
+        self.assertEqual([label["id"] for label in store.calls[1][4]], ["id-1", "id-5", "id-6"])
+        # The stored label and the new ones make one trait together.
+        traits = store.calls[-1][5]
+        self.assertEqual(
+            [(t["name"], t["evidence"]) for t in traits],
+            [
+                ("interest:camping lanterns", ["id-6", "id-5", "id-1", "id-0"]),
+                ("brand:zorblat", ["id-6", "id-5", "id-1", "id-0"]),
+            ],
+        )
+
+    def test_a_stored_label_that_does_not_fit_the_rule_is_made_again(self):
+        searches = many(3, {"state": "labelled", "subject": "one two three four", "brand": None})
+        searches += [{"id": "id-9", "keywords": "zorblat lantern 9", "label": {"state": "made up"}}]
+        store = FakeStore(searches=searches)
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(printed.splitlines()[0], "Searches read: 4, already labelled: 0")
+        self.assertEqual(len(store.calls[1][4]), 4)
+
+    def test_165_searches_make_5_calls_of_40_at_most(self):
+        store = FakeStore(searches=many(165))
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual([len(lines_of(messages)) for _, messages in self.asked], [40, 40, 40, 40, 5])
+        self.assertEqual(store.names(), ["inputs"] + ["labels"] * 5 + ["publish"])
+        self.assertEqual([len(call[4]) for call in store.calls[1:6]], [40, 40, 40, 40, 5])
+        # Each chunk's labels are stored before the next call is made.
+        self.assertEqual(store.calls[2][4][0]["id"], "id-40")
+        self.assertEqual(
+            printed.splitlines(),
+            [
+                "Searches read: 165, already labelled: 0",
+                "Labelled now: 165 in 5 calls, sensitive: 0, not labelled: 0",
+                "Subject traits: 1, brand traits: 1",
+                "Published: 6 counted and 2 labelled traits from 165 searches, 2 left out",
+                f"Model: {MODEL_ID}, tokens 10000 in 2500 out, cost $0.009625",
+            ],
+        )
+        self.assertAlmostEqual(SpendGuard(path=self.spend_path).total_today(), 0.009625)
+
+    def test_no_searches_make_no_call_and_an_empty_list_is_still_published(self):
+        store = FakeStore(searches=[], left_out=0)
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(store.calls, [("inputs", USER, TZ, MAKER, 2, 0), ("publish", USER, TZ, MAKER, 2, [])])
+        self.assertEqual(
+            printed.splitlines(),
+            [
+                "Searches read: 0, already labelled: 0",
+                "Labelled now: 0 in 0 calls, sensitive: 0, not labelled: 0",
+                "Subject traits: 0, brand traits: 0",
+                "Published: 6 counted and 0 labelled traits from 0 searches, 0 left out",
+                f"Model: {MODEL_ID}, tokens 0 in 0 out, cost $0.000000",
+            ],
+        )
+
+    def test_the_second_chunks_messages_hold_the_subjects_line_and_the_first_chunks_do_not(self):
+        # 30 searches about one subject, then 10 about another, then a second chunk.
+        searches = many(30) + many(60, words="desk thing")[30:]
+        store = FakeStore(searches=searches)
+        code, _ = self.run_script(store)
+        self.assertEqual(code, 0)
+        first, second = (messages for _, messages in self.asked)
+        self.assertEqual([m["role"] for m in first], ["system", "user"])
+        self.assertEqual([m["role"] for m in second], ["system", "system", "user"])
+        self.assertEqual(second[0]["content"], SYSTEM_MESSAGE)
+        self.assertEqual(
+            second[1]["content"],
+            "Subjects already used for this person. Reuse one when it fits: camping lanterns; desk lamps",
+        )
+        for _, messages in self.asked:
+            self.assertEqual(messages[0], {"role": "system", "content": SYSTEM_MESSAGE})
+            self.assertNotIn(SUBJECTS_MESSAGE, messages[0]["content"] + messages[-1]["content"])
+
+    def test_no_keyword_id_or_slot_of_another_search_is_in_the_subjects_line(self):
+        searches = many(100)
+        searches[0]["label"] = stored("garden hoses", "quibblex")
+        store = FakeStore(searches=searches)
+        code, _ = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.asked), 3)
+        for _, messages in self.asked[1:]:
+            self.assertEqual(
+                messages[1]["content"], SUBJECTS_MESSAGE + "camping lanterns; garden hoses"
+            )
+            for word in ("zorblat", "quibblex", "id-", "weekend", "2026", "0", "1"):
+                self.assertNotIn(word, messages[1]["content"])
+
+    def test_subjects_of_stored_labels_are_in_use_from_the_first_call_most_used_first(self):
+        searches = (
+            many(2, stored("  Garden   HOSES "))
+            + many(5, stored("desk lamps"))[2:]
+            + many(6, {"state": "sensitive", "subject": None, "brand": None})[5:]
+            + many(8)[6:]
+        )
+        store = FakeStore(searches=searches)
+        code, _ = self.run_script(store)
+        self.assertEqual(code, 0)
+        ((_, messages),) = self.asked
+        self.assertEqual(messages[1], {"role": "system", "content": SUBJECTS_MESSAGE + "desk lamps; garden hoses"})
+
+    def test_a_failed_third_chunk_leaves_two_labels_calls_made_and_no_publish(self):
+        for failure, label_code in (
             (ModelCallTimeout(), "label_timeout"),
-            ("not json", "label_reply_not_valid"),
-            (RuntimeError("made-up"), "label_call_failed"),
+            ("zorblat is not json", "label_reply_not_valid"),
+            (RuntimeError("made-up zorblat"), "label_call_failed"),
         ):
-            store = FakeStore()
+
+            def answer(number, messages):
+                return failure if number == 3 else answer_by_words(number, messages)
+
+            store = FakeStore(searches=many(165))
             code, printed = self.run_script(store, answer)
             self.assertEqual(code, 1)
             self.assertEqual(
                 printed.splitlines(),
-                [
-                    "Counted traits: 5 from 167 searches",
-                    "Searches read for labelling: 5",
-                    f"Labelling failed: {label_code}",
-                ],
+                ["Searches read: 165, already labelled: 0", f"Labelling failed: {label_code}"],
             )
-            self.assertEqual([call[0] for call in store.calls], ["compute", "inputs"])
+            self.assertEqual(len(self.asked), 3)
+            self.assertEqual(store.names(), ["inputs", "labels", "labels"])
+            self.assertEqual(sum(len(call[4]) for call in store.calls[1:]), 80)
+
+    def coverage_run(self, odd: int, private: int = 10):
+        """100 searches: odd of them get no label, private of them are sensitive."""
+        searches = many(100)
+        for search in searches[:odd]:
+            search["keywords"] = "something odd"
+        for search in searches[-private:]:
+            search["keywords"] = "private matter"
+        store = FakeStore(searches=searches)
+        code, printed = self.run_script(store)
+        return store, code, printed.splitlines()
+
+    def test_coverage_of_79_in_100_does_not_publish(self):
+        store, code, lines = self.coverage_run(odd=21)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            lines,
+            [
+                "Searches read: 100, already labelled: 0",
+                "Labelled now: 69 in 3 calls, sensitive: 10, not labelled: 21",
+                "Not published: labels cover 79 of 100 searches",
+            ],
+        )
+        # What was labelled is stored all the same.
+        self.assertEqual(store.names(), ["inputs", "labels", "labels", "labels"])
+
+    def test_coverage_of_80_in_100_publishes(self):
+        store, code, lines = self.coverage_run(odd=20)
+        self.assertEqual(code, 0)
+        self.assertEqual(lines[1], "Labelled now: 70 in 3 calls, sensitive: 10, not labelled: 20")
+        self.assertEqual(lines[2], "Subject traits: 1, brand traits: 1")
+        self.assertEqual(len(lines), 5)
+        self.assertEqual(store.names(), ["inputs", "labels", "labels", "labels", "publish"])
+        (interest, brand) = store.calls[-1][5]
+        self.assertEqual(interest["value"]["searches"], 70)
+
+    def test_stored_labels_count_towards_the_coverage_and_unknown_ones_do_not(self):
+        unknown = {"state": "unknown", "subject": None, "brand": None}
+        store = FakeStore(searches=many(4, stored()) + many(5, unknown)[4:])
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        store = FakeStore(searches=many(3, stored()) + many(5, unknown)[3:])
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 1)
+        self.assertEqual(printed.splitlines()[-1], "Not published: labels cover 3 of 5 searches")
+        self.assertEqual(store.names(), ["inputs"])
+
+    def test_a_left_out_object_is_printed_as_its_sum(self):
+        store = FakeStore(left_out={"sensitive": 1, "unknown": 1, "unlabelled": 3})
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            printed.splitlines()[3],
+            "Published: 6 counted and 2 labelled traits from 5 searches, 5 left out",
+        )
+
+    def test_nothing_from_the_searches_is_printed(self):
+        mixed = many(90) + many(100, words="desk thing")[90:]
+        mixed[0]["label"] = stored("garden hoses", "quibblex")
+        for store, answer in (
+            (FakeStore(), answer_by_words),
+            (FakeStore(searches=mixed), answer_by_words),
+            (FakeStore(), "zorblat is not json"),
+            (FakeStore(searches=[dict(SEARCHES[4])]), answer_by_words),
+            (FakeStore(fail_at="labels"), answer_by_words),
+            (FakeStore(fail_at="publish"), answer_by_words),
+        ):
+            _, printed = self.run_script(store, answer)
+            self.assertTrue(printed)
+            for word in NEVER_PRINTED:
+                self.assertNotIn(word, printed.lower())
 
     def test_a_backend_error_prints_its_status_and_exits_1(self):
-        for fail_at, lines_before in (("compute", 0), ("inputs", 1), ("store", 4)):
+        for fail_at, lines_before in (("inputs", 0), ("labels", 1), ("publish", 3)):
             store = FakeStore(fail_at=fail_at)
-            code, printed = self.run_script(store, json.dumps(REPLY))
+            code, printed = self.run_script(store)
             self.assertEqual(code, 1, fail_at)
             lines = printed.splitlines()
             self.assertEqual(len(lines), lines_before + 1, fail_at)
@@ -192,35 +505,11 @@ class TraitsScriptTest(ScriptCase):
         no_id = [{"keywords": "zorblat lantern", "month": "2026-01"}]
         for searches in ("text", ["text"], no_id):
             store = FakeStore(searches=searches)
-            code, printed = self.run_script(store, json.dumps(REPLY))
+            code, printed = self.run_script(store)
             self.assertEqual(code, 1)
-            self.assertEqual(printed.splitlines()[-1], "The backend refused the call: 200")
+            self.assertEqual(printed.splitlines(), ["The backend refused the call: 200"])
             self.assertEqual(self.asked, [])
-            self.assertEqual([call[0] for call in store.calls], ["compute", "inputs"])
-
-    def test_an_empty_trait_list_is_still_stored(self):
-        store = FakeStore(searches=SEARCHES[:1])
-        code, printed = self.run_script(store, json.dumps(REPLY))
-        self.assertEqual(code, 0)
-        self.assertEqual(store.calls[-1], ("store", USER, f"model:{MODEL_ID}", []))
-        self.assertIn("Subject traits: 0, brand traits: 0", printed)
-        self.assertIn("Stored: 0 labelled traits", printed)
-
-        store = FakeStore(searches=[])
-        code, printed = self.run_script(store, json.dumps(REPLY))
-        self.assertEqual(code, 0)
-        self.assertEqual(store.calls[-1], ("store", USER, f"model:{MODEL_ID}", []))
-        self.assertEqual(self.asked, [])
-        self.assertEqual(
-            printed.splitlines()[1:],
-            [
-                "Searches read for labelling: 0",
-                "Labelled: 0, left out as sensitive: 0, not labelled: 0",
-                "Subject traits: 0, brand traits: 0",
-                "Stored: 0 labelled traits",
-                f"Model: {MODEL_ID}, tokens 0 in 0 out, cost $0.000000",
-            ],
-        )
+            self.assertEqual(store.names(), ["inputs"])
 
 
 if __name__ == "__main__":

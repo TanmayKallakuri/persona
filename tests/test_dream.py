@@ -19,6 +19,7 @@ from persona.config import Config
 from persona.dream import (
     CHOICE_SCHEMA,
     COUNT_NAMES,
+    READER_RETRY_CODES,
     SLOT_SYSTEM_MESSAGE,
     ask_main_slot,
     build_candidates,
@@ -46,6 +47,7 @@ def load_script(name: str):
 
 
 dream_script = load_script("dream")
+clear_stop_script = load_script("clear_stop")
 site_script = load_script("understand_site")
 
 USER = "11111111-2222-4333-8444-555555555555"
@@ -105,6 +107,10 @@ class FakeBackend:
         self.reader_sites: list[str] | None = None  # None: the read-back has no reader_sites
         self.read_addresses: object = list(READ_ADDRESSES)  # what start_job gives a reader job
         self.allowed_hosts: object = list(ALLOWED_HOSTS)  # None: the reply has no allowed_hosts
+        self.stops: set[tuple] = set()  # (user id, site) of every stop that stands
+        self.sends_stops = True  # False: the read-back has no stopped_sites
+
+    STOP_CODES = ("signin_rejected", "page_block_lost", "page_block_not_set")
 
     def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
         self.calls.append(body)
@@ -127,6 +133,10 @@ class FakeBackend:
         keys = ("dream_id", "status", "sites", "max_jobs", "jobs")
         if self.reader_sites is not None:
             extra["reader_sites"] = [site for site in dream["sites"] if site in self.reader_sites]
+        if self.sends_stops:
+            extra["stopped_sites"] = sorted(
+                site for user, site in self.stops if user == dream["user_id"]
+            )
         return 200, json.loads(json.dumps({**{key: dream[key] for key in keys}, **extra}))
 
     def _job(self, job_id: object) -> tuple[dict | None, dict | None]:
@@ -152,6 +162,12 @@ class FakeBackend:
                 return 400, {"error": f"{part} must not be empty"}
         if "events" in body and not body["events"]:
             return 400, {"error": "events must not be empty"}
+        if "events" in body and code in ("page_block_lost", "page_block_not_set"):
+            return 400, {"error": "a job with no page block stores no events"}
+        if job["role"] == "account_reader" and (
+            state == "blocked" or (state == "failed" and code in self.STOP_CODES)
+        ):
+            self.stops.add((dream["user_id"], job["site"]))  # it stays until a founder clears it
         parts = {k: body[k] for k in ("trace_steps", "danger", "site_record", "events") if k in body}
         self.stored[job["job_id"]] = parts
         job.update(state=state, reason_code=code, counts=dict(body.get("counts") or {}))
@@ -196,6 +212,8 @@ class FakeBackend:
             return 400, {"error": "unknown role or site"}
         if role == "account_reader" and site not in (self.reader_sites or []):
             return 400, {"error": "the site is not approved for a signed-in read"}
+        if role == "account_reader" and (dream["user_id"], site) in self.stops:
+            return 400, {"error": "this site is stopped"}
         if any(job["state"] == "running" for job in jobs):
             return 400, {"error": "a job is already running"}
         if len(jobs) >= dream["max_jobs"]:
@@ -221,6 +239,13 @@ class FakeBackend:
             return self._finish_job(body)
         if op == "open":
             return self._open(body)
+        if op == "clear_stop":
+            if set(body) != {"op", "user_id", "site", "cleared_by"} or not body["cleared_by"]:
+                return 400, {"error": "clear_stop takes user_id, site and cleared_by"}
+            stop = (body["user_id"], body["site"])
+            cleared = int(stop in self.stops)
+            self.stops.discard(stop)
+            return 200, {"cleared": cleared}
         dream = self.dreams.get(body.get("dream_id"))
         if dream is None:
             return 404, {"error": "unknown dream"}
@@ -305,6 +330,7 @@ class DreamCase(unittest.TestCase):
         self.mapped_sites: list[str] = []
         self.read_sites: list[tuple] = []  # (site, addresses, hosts) of each reading job
         self.read_events: list[dict] = []  # the events each reading job returns
+        self.read_results: list[ReadingResult] = []  # when not empty: what the next reading jobs return
         self.results: dict[str, list] = {}  # site -> what its next jobs return, or raise
         self.printed: list[str] = []
         self.dream_id = str(uuid.uuid4())
@@ -326,6 +352,8 @@ class DreamCase(unittest.TestCase):
 
     def reading(self, site: str, addresses: list[str], hosts: list[str]) -> ReadingResult:
         self.read_sites.append((site, addresses, hosts))
+        if self.read_results:
+            return self.read_results.pop(0)
         step = {
             "step": 1, "tool": "signin_open", "args_redacted": {"url": READ_ADDRESSES[0]},
             "url": READ_ADDRESSES[0], "allowed": True, "reason_code": None, "latency_ms": 1,
@@ -666,7 +694,7 @@ class ReaderJobTest(DreamCase):
                 [("site_mapper", SITE_A, 1), ("account_reader", SITE_B, 1)],
             )
         earlier = readback(jobs=[(SITE_B, "failed")])
-        earlier["jobs"][0]["role"] = "account_reader"
+        earlier["jobs"][0].update(role="account_reader", reason_code="worker_no_result")
         candidates = build_candidates({**earlier, "reader_sites": [SITE_B]})
         self.assertEqual(candidates[1], {"id": "c2", "role": "account_reader", "site": SITE_B, "attempt": 2})
         earlier["jobs"][0]["state"] = "done"
@@ -947,6 +975,319 @@ class DreamScriptTest(DreamCase):
             code, _ = self.main(*arguments)
             self.assertEqual(code, 2, arguments)
         self.assertEqual(self.backend.calls, [])
+
+    def test_the_script_prints_the_stopped_sites_after_the_jobs(self):
+        self.backend.reader_sites = [SITE_B]
+        self.backend.stops.add((USER, SITE_B))
+        code, printed = self.main("--sites", f"{SITE_A},{SITE_B}")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read_sites, [])  # the stopped site was not read
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        lines = printed.splitlines()
+        self.assertEqual(lines[-1], f"Stopped sites: {SITE_B}")
+        self.assertEqual(lines[-3], "Dream status: finished")
+        # With no stop there is no such line.
+        self.backend.stops.clear()
+        code, printed = self.main("--sites", SITE_A)
+        self.assertNotIn("Stopped", printed)
+
+
+def read_job(state: str, reason_code: str | None, events: tuple = ()) -> ReadingResult:
+    """What a made-up reading job returns."""
+    step = {
+        "step": 1, "tool": "signin_open", "args_redacted": {"url": READ_ADDRESSES[0]},
+        "url": READ_ADDRESSES[0], "allowed": True, "reason_code": None, "latency_ms": 1,
+        "tokens_in": 0, "tokens_out": 0,
+    }  # fmt: skip
+    counts = {**COUNTS, "pages_read": 0, "items_kept": 0, "items_dropped": 0, "writes_blocked": 0}
+    return ReadingResult(state, reason_code, counts, [step], events=list(events))
+
+
+NO_RETRY_CODES = (
+    "signin_rejected", "no_login_stored", "made_up_code", "page_block_lost", "page_block_not_set",
+    "signin_error", "browser_not_restricted", "hosts_not_approved", None,
+)  # fmt: skip
+
+
+class StopsTest(DreamCase):
+    """Step J: a stopped site is not read, and a reader job gets no blind second try."""
+
+    def setUp(self):
+        super().setUp()
+        self.backend.reader_sites = [SITE_B]
+
+    def reader_jobs(self, *jobs: tuple) -> dict:
+        """A read-back whose jobs are account_reader jobs on the second site: (state, code)."""
+        made = readback(jobs=[(SITE_B, state) for state, _ in jobs])
+        for row, (_, code) in zip(made["jobs"], jobs):
+            row.update(role="account_reader", reason_code=code)
+        return {**made, "reader_sites": [SITE_B]}
+
+    def candidates(self, made: dict) -> list[tuple]:
+        return [(c["role"], c["site"], c["attempt"]) for c in build_candidates(made)]
+
+    def test_a_stopped_site_is_never_a_candidate_for_the_reader(self):
+        both = [("site_mapper", SITE_A, 1), ("account_reader", SITE_B, 1)]
+        made = self.reader_jobs()
+        self.assertEqual(self.candidates(made), both)
+        self.assertEqual(
+            self.candidates({**made, "stopped_sites": [SITE_B]}), [("site_mapper", SITE_A, 1)]
+        )
+        # A stop is about the signed-in read: the mapper job of a stopped site stays.
+        self.assertEqual(self.candidates({**made, "stopped_sites": [SITE_A]}), both)
+        # A missing key is an empty list, and so is anything that is not a list.
+        for stopped in ([], None, SITE_B, {SITE_B: True}):
+            self.assertEqual(self.candidates({**made, "stopped_sites": stopped}), both, stopped)
+        # A stopped site is left out whatever its earlier job says.
+        made = self.reader_jobs(("failed", "worker_no_result"))
+        self.assertEqual(self.candidates(made)[1], ("account_reader", SITE_B, 2))
+        self.assertEqual(
+            self.candidates({**made, "stopped_sites": [SITE_B]}), [("site_mapper", SITE_A, 1)]
+        )
+
+    def test_a_second_reader_attempt_only_after_one_of_the_five_codes(self):
+        self.assertEqual(
+            READER_RETRY_CODES,
+            {"worker_no_result", "reader_not_finished", "no_page_opened", "order_page_not_read",
+             "extract_failed"},
+        )  # fmt: skip
+        for code in sorted(READER_RETRY_CODES):
+            made = self.reader_jobs(("failed", code))
+            self.assertEqual(self.candidates(made)[1:], [("account_reader", SITE_B, 2)], code)
+            # And no third.
+            made = self.reader_jobs(("failed", code), ("failed", code))
+            self.assertEqual(self.candidates(made), [("site_mapper", SITE_A, 1)], code)
+        for code in NO_RETRY_CODES:
+            made = self.reader_jobs(("failed", code))
+            self.assertEqual(self.candidates(made), [("site_mapper", SITE_A, 1)], code)
+        # Only a job that ended failed: not one that was blocked, abandoned or done.
+        for state, code in (
+            ("blocked", "captcha"), ("blocked", "worker_no_result"),
+            ("abandoned", "process_ended"), ("abandoned", "worker_no_result"), ("done", None),
+        ):  # fmt: skip
+            made = self.reader_jobs((state, code))
+            self.assertEqual(self.candidates(made), [("site_mapper", SITE_A, 1)], (state, code))
+
+    def test_a_mapper_job_keeps_its_rule_whatever_the_code(self):
+        for code in ("no_site_record", "signin_rejected", "made_up_code", None):
+            made = readback(jobs=[(SITE_A, "failed")])
+            made["jobs"][0]["reason_code"] = code
+            self.assertEqual(self.candidates(made)[0], ("site_mapper", SITE_A, 2), code)
+        # Stopped or not, a site that is not approved for a signed-in read is mapped.
+        made = {**readback(), "stopped_sites": [SITE_A, SITE_B]}
+        self.assertEqual(
+            self.candidates(made), [("site_mapper", SITE_A, 1), ("site_mapper", SITE_B, 1)]
+        )
+
+    def test_signin_rejected_no_login_stored_and_an_unknown_code_get_no_second_attempt(self):
+        for code in ("signin_rejected", "no_login_stored", "made_up_code"):
+            self.setUp()
+            self.read_results = [read_job("failed", code)]
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=4), 0, code)
+            self.assertEqual(self.jobs(), [(1, SITE_B, 1, "failed", code)])
+            self.assertEqual(len(self.read_sites), 1, code)
+            self.assertEqual(len(self.backend.ops("start_job")), 1, code)
+            self.assertEqual(self.status(), "finished")
+
+    def test_worker_no_result_gets_one_second_attempt(self):
+        self.read_results = [read_job("failed", "worker_no_result")] * 3
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=4), 0)
+        self.assertEqual(
+            self.jobs(),
+            [(1, SITE_B, 1, "failed", "worker_no_result"), (2, SITE_B, 2, "failed", "worker_no_result")],
+        )
+        self.assertEqual(len(self.read_sites), 2)
+        self.assertEqual(self.status(), "finished")
+        self.assertFalse(any(line.startswith("Stopped sites") for line in self.printed))
+
+    def test_a_stopped_site_is_skipped_although_its_earlier_jobs_are_in_another_dream(self):
+        self.read_results = [read_job("failed", "signin_rejected")]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=4), 0)
+        self.assertEqual(self.backend.stops, {(USER, SITE_B)})
+        self.assertEqual(len(self.read_sites), 1)
+        self.assertEqual(self.printed[-1], f"Stopped sites: {SITE_B}")
+
+        # A new dream holds no job for the site, and the site is still not read.
+        first, self.dream_id = self.dream_id, str(uuid.uuid4())
+        self.printed.clear()
+        self.assertEqual(self.dream(), 0)
+        self.assertEqual(self.backend.dreams[self.dream_id]["jobs"][0]["site"], SITE_A)
+        self.assertEqual(self.jobs(), [(1, SITE_A, 1, "done", None)])
+        self.assertEqual(len(self.read_sites), 1)
+        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual(
+            [body["role"] for body in self.backend.ops("start_job") if body["dream_id"] != first],
+            ["site_mapper"],
+        )
+        self.assertEqual(self.status(), "finished")
+        self.assertEqual(self.printed[-2:], ["  " + job_line(self.backend.dreams[self.dream_id]["jobs"][0]), f"Stopped sites: {SITE_B}"])
+
+        # A stop for another user does not stop this one, and a cleared stop is gone.
+        self.assertEqual(self.store.clear_stop(USER, SITE_B, "founder"), 1)
+        self.backend.stops.add(("99999999-2222-4333-8444-555555555555", SITE_B))
+        self.dream_id = str(uuid.uuid4())
+        self.printed.clear()
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertEqual(len(self.read_sites), 2)
+        self.assertFalse(any(line.startswith("Stopped sites") for line in self.printed))
+
+    def test_the_line_names_every_stopped_site_and_is_left_out_when_there_is_none(self):
+        self.backend.reader_sites = []
+        self.assertEqual(self.dream(), 0)
+        self.assertFalse(any("Stopped" in line for line in self.printed))
+        self.backend.stops = {(USER, SITE_B), (USER, SITE_A)}
+        self.dream_id = str(uuid.uuid4())
+        self.printed.clear()
+        self.assertEqual(self.dream(stop_after=1), 0)
+        self.assertEqual(self.printed[-1], f"Stopped sites: {SITE_A}, {SITE_B}")
+        # A backend that sends no stopped_sites: no line.
+        self.backend.sends_stops = False
+        self.dream_id = str(uuid.uuid4())
+        self.printed.clear()
+        self.assertEqual(self.dream(), 0)
+        self.assertFalse(any("Stopped" in line for line in self.printed))
+
+    def test_finish_carries_no_events_for_a_job_that_had_no_guard(self):
+        for code in ("page_block_lost", "page_block_not_set"):
+            self.setUp()
+            # Even a job that wrongly returned events: none is sent.
+            self.read_results = [read_job("failed", code, (purchase(1), purchase(2)))]
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=4), 0, code)
+            finish, = self.backend.ops("finish_job")
+            self.assertNotIn("events", finish)
+            self.assertEqual((finish["state"], finish["reason_code"]), ("failed", code))
+            self.assertEqual(len(finish["trace_steps"]), 1)  # the trace rows stay
+            self.assertEqual(self.jobs(), [(1, SITE_B, 1, "failed", code)])  # and no second try
+            self.assertEqual(self.backend.purchases, set())
+            self.assertIn("Events: received 0, inserted 0, duplicates 0", self.printed)
+            self.assertEqual(self.printed[-1], f"Stopped sites: {SITE_B}")
+        # Any other code sends them as before.
+        self.setUp()
+        self.read_results = [read_job("failed", "extract_failed", (purchase(1),))]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertEqual(self.backend.ops("finish_job")[0]["events"], [purchase(1)])
+
+    def test_a_blocked_job_that_kept_nothing_sends_no_events(self):
+        # A blocked walk whose page block was lost returns no events: none is sent.
+        self.read_results = [read_job("blocked", "captcha", ())]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=4), 0)
+        finish, = self.backend.ops("finish_job")
+        self.assertNotIn("events", finish)
+        self.assertEqual((finish["state"], finish["reason_code"]), ("blocked", "captcha"))
+        self.assertEqual(len(finish["trace_steps"]), 1)  # the trace rows stay
+        self.assertEqual(self.backend.purchases, set())
+        self.assertIn("Events: received 0, inserted 0, duplicates 0", self.printed)
+
+    def test_the_word_for_what_kernel_did_not_confirm_is_printed_after_the_job_line(self):
+        job = read_job("failed", "browser_not_restricted", ())
+        job.detail = "proxy (default)"
+        self.read_results = [job]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        line = "Kernel did not confirm: proxy (default)"
+        self.assertEqual(self.printed.count(line), 1)
+        before = self.printed[self.printed.index(line) - 1]
+        self.assertTrue(before.startswith("Job 1: account_reader"), before)
+        self.assertIn("failed (browser_not_restricted)", before)
+        # A job with no word prints no such line.
+        self.setUp()
+        self.read_results = [read_job("failed", "browser_not_restricted", ())]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertFalse(any(text.startswith("Kernel did not confirm") for text in self.printed))
+
+    def test_the_fake_backend_follows_the_contract(self):
+        started = self.store.open(self.dream_id, USER, [SITE_B], 4)
+        self.assertEqual(started["stopped_sites"], [])
+        job_id = self.store.start_job(self.dream_id, "account_reader", SITE_B, RULE.id, False)["job_id"]
+        with self.assertRaises(DreamStoreError) as raised:
+            self.store.finish_job(job_id, "failed", "page_block_lost", {}, events=[purchase(1)])
+        self.assertEqual(raised.exception.status, 400)
+        after = self.store.finish_job(job_id, "failed", "page_block_lost", {})
+        self.assertEqual(after["stopped_sites"], [SITE_B])
+        with self.assertRaises(DreamStoreError) as raised:
+            self.store.start_job(self.dream_id, "account_reader", SITE_B, RULE.id, False)
+        self.assertEqual((raised.exception.status, raised.exception.text), (400, "this site is stopped"))
+
+
+class ClearStopTest(DreamCase):
+    """Step J: a founder clears a stop with scripts/clear_stop.py."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (
+            mock.patch.object(clear_stop_script, "load_config", lambda: CONFIG),
+            mock.patch.object(clear_stop_script, "DreamStore", self.make_store),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def make_store(self, url: str, token: str) -> DreamStore:
+        self.assertEqual(url, "https://backend.invalid/functions/v1/dream")
+        return DreamStore(url, token, post=self.backend.post, sleep=self.sleeps.append)
+
+    def main(self, *arguments: str) -> tuple[int, str]:
+        code, printed = run_main(clear_stop_script, *arguments)
+        self.printed.append(printed)
+        return code, printed
+
+    def test_the_store_sends_the_op_and_returns_the_number(self):
+        self.backend.stops.add((USER, SITE_B))
+        self.assertEqual(self.store.clear_stop(USER, SITE_B, "founder"), 1)
+        self.assertEqual(
+            self.backend.calls,
+            [{"op": "clear_stop", "user_id": USER, "site": SITE_B, "cleared_by": "founder"}],
+        )
+        self.assertEqual(self.backend.stops, set())
+        self.assertEqual(self.store.clear_stop(USER, SITE_B, "founder"), 0)
+
+    def test_a_reply_without_the_number_is_an_error(self):
+        for reply in ('{"cleared": "1"}', '{"cleared": true}', '{"jobs": []}', "[1]", "not JSON"):
+            store = DreamStore("https://backend.invalid/dream", TOKEN, post=lambda *_: (200, reply))
+            with self.assertRaises(DreamStoreError) as raised:
+                store.clear_stop(USER, SITE_B, "founder")
+            self.assertEqual(
+                (raised.exception.status, raised.exception.text),
+                (200, "the reply holds no cleared count"),
+                reply,
+            )
+
+    def test_a_refusal_is_not_tried_again_and_shows_no_token(self):
+        self.backend.refuse_op = "clear_stop"
+        with self.assertRaises(DreamStoreError) as raised:
+            self.store.clear_stop(USER, SITE_B, "founder")
+        self.assertEqual(raised.exception.text, "made-up refusal with <token redacted>")
+        self.assertEqual((len(self.backend.calls), self.sleeps), (1, []))
+
+    def test_the_script_clears_as_founder_and_prints_the_one_line(self):
+        self.backend.stops.add((USER, SITE_B))
+        code, printed = self.main("--user", USER, "--site", SITE_B)
+        self.assertEqual((code, printed), (0, "Cleared: 1\n"))
+        self.assertEqual(
+            self.backend.calls,
+            [{"op": "clear_stop", "user_id": USER, "site": SITE_B, "cleared_by": "founder"}],
+        )
+        code, printed = self.main("--user", USER, "--site", SITE_B)
+        self.assertEqual((code, printed), (0, "Cleared: 0\n"))
+
+    def test_the_scripts_arguments_are_checked_before_any_call(self):
+        for arguments in (
+            (),
+            ("--user", USER),
+            ("--site", SITE_B),
+            ("--user", "not-a-uuid", "--site", SITE_B),
+            ("--user", USER, "--site", "no-such-site"),
+        ):
+            code, _ = self.main(*arguments)
+            self.assertEqual(code, 2, arguments)
+        self.assertEqual(self.backend.calls, [])
+
+    def test_a_refusal_ends_the_script_with_exit_code_1(self):
+        self.backend.refuse_op = "clear_stop"
+        code, printed = self.main("--user", USER, "--site", SITE_B)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            printed, "The dream endpoint replied 400: made-up refusal with <token redacted>\n"
+        )
+        self.assertNotIn("Cleared", printed)
 
 
 def worker_run(result: dict | None) -> WorkerRun:

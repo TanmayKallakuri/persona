@@ -104,6 +104,11 @@ class PageCollector:
         with self._lock:
             return list(self._pages.items())
 
+    def drop(self) -> None:
+        """Let go of every held page: nothing is kept from a job that had no page block."""
+        with self._lock:
+            self._pages.clear()
+
 
 @dataclass
 class Extraction:
@@ -188,8 +193,13 @@ def _order_date(value: object, lines: list[list[str]], today: date) -> date | No
     return _read_date(cleaned, today)
 
 
-def _cells_for(item: object, lines: list[list[str]]) -> tuple[str, str] | None:
-    """The page's own name cell and price cell for an item, or None when it is dropped."""
+def _cells_for(
+    item: object, lines: list[list[str]], used: set[tuple[int, str]] | None = None
+) -> tuple[str, str] | None:
+    """The page's own name cell and price cell for an item, or None when it is dropped.
+
+    used holds (line, name) for each line already taken for an earlier item of that name.
+    A line is taken once for a name, and the line found here is added to it."""
     if not isinstance(item, dict):
         return None
     name, price = item.get("name"), item.get("price")
@@ -198,7 +208,9 @@ def _cells_for(item: object, lines: list[list[str]]) -> tuple[str, str] | None:
     name, price = _clean(name).casefold(), _SPACE.sub("", price).casefold()
     if not name or not price:
         return None
-    for cells in lines:
+    for number, cells in enumerate(lines):
+        if used is not None and (number, name) in used:
+            continue
         for position, cell in enumerate(cells):
             # A name cell holds at least one letter.
             if cell.casefold() != name or not any(character.isalpha() for character in cell):
@@ -206,13 +218,18 @@ def _cells_for(item: object, lines: list[list[str]]) -> tuple[str, str] | None:
             for other, price_cell in enumerate(cells):
                 squeezed = _SPACE.sub("", price_cell)
                 if other != position and price in squeezed.casefold() and _PRICE.fullmatch(squeezed):
+                    if used is not None:
+                        used.add((number, name))
                     return cell, price_cell
     return None
 
 
 def item_key(address: str, name: str) -> str:
     """The last segment of the page address, a colon, and the first 16 hex digits of the
-    SHA-256 of the name, case-folded."""
+    SHA-256 of the name, case-folded.
+
+    When one name is kept more than once for a page, the first keeps this key and the
+    i-th, from the second on, gets this key, a colon and i."""
     digest = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()
     return f"{address.rsplit('/', 1)[-1]}:{digest[:16]}"
 
@@ -221,8 +238,9 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
     """Turn one extractor reply into events. today is the date in UTC.
 
     Nothing the model wrote is stored except a quantity: the name and the price are the
-    page's own cells, the date is read by code, and the key is built by code. It never
-    raises on a bad reply.
+    page's own cells, the date is read by code, and the key is built by code. A line of
+    the page is taken once for a name, so a name that stands on k lines is kept k times
+    at most. It never raises on a bad reply.
     """
     try:
         data = json.loads(reply)
@@ -241,9 +259,10 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
         return Extraction(usable=True, items_dropped=len(items))
 
     events: list[dict] = []
-    keys: set[str] = set()
+    kept: dict[str, int] = {}  # today's key -> how many times the name was kept
+    used: set[tuple[int, str]] = set()  # (line, name) already taken for an item
     for item in items:
-        cells = _cells_for(item, lines)
+        cells = _cells_for(item, lines, used)
         if cells is None or len(cells[0]) > MAX_NAME_CHARS:
             continue
         name, price = cells
@@ -251,9 +270,9 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
             key = item_key(address, name)
         except UnicodeError:  # a name that cannot be encoded cannot be stored either
             continue
-        if key in keys:
-            continue
-        keys.add(key)
+        kept[key] = kept.get(key, 0) + 1
+        if kept[key] > 1:
+            key = f"{key}:{kept[key]}"
         quantity = item.get("quantity")
         if isinstance(quantity, bool) or not isinstance(quantity, int):
             quantity = 1

@@ -5,7 +5,8 @@
 
 Code builds the jobs that may run next, the main slot picks one, the job runs, and its
 results and end state are stored. It prints the dream id, one line per job, and the
-dream's status and jobs. It never prints a site record's text, a key or a token.
+dream's status and jobs. When a site has a stop for the user, one more line names the
+stopped sites. It never prints a site record's text, a key or a token.
 """
 
 from __future__ import annotations

@@ -1,4 +1,5 @@
-"""Step I: labels read from a reply, traits made by code, and the one label call."""
+"""Steps I and J: labels read from a reply, traits made by code, and the label call for
+one chunk."""
 
 import json
 import re
@@ -11,7 +12,9 @@ from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
 from persona.traits import (
+    LABEL_VERSION,
     LABELS_SCHEMA,
+    SUBJECTS_MESSAGE,
     SYSTEM_MESSAGE,
     SLOTS,
     Labels,
@@ -19,6 +22,7 @@ from persona.traits import (
     label_searches,
     labels_from_reply,
     messages_for,
+    most_used,
     traits_from_labels,
 )
 
@@ -74,6 +78,43 @@ class MessagesTest(unittest.TestCase):
                 self.assertNotIn(word, message["content"])
         without = [{key: value for key, value in s.items() if key != "slot"} for s in searches]
         self.assertEqual(with_slots, messages_for(without))
+
+    def test_the_label_version_is_2(self):
+        self.assertEqual(LABEL_VERSION, 2)
+
+    def test_with_no_subjects_in_use_there_is_no_subjects_message(self):
+        for subjects in ((), [], ["", None, "one two three four", "<b>"]):
+            messages = messages_for([search(0, "desk lamp")], subjects)
+            self.assertEqual(messages, messages_for([search(0, "desk lamp")]))
+            self.assertEqual([message["role"] for message in messages], ["system", "user"])
+
+    def test_the_subjects_in_use_are_one_more_system_message_after_the_first(self):
+        messages = messages_for([search(0, "desk lamp")], ["desk lamps", "usb cables", "running shoes"])
+        self.assertEqual([message["role"] for message in messages], ["system", "system", "user"])
+        self.assertEqual(messages[0]["content"], SYSTEM_MESSAGE)
+        self.assertEqual(
+            messages[1]["content"],
+            "Subjects already used for this person. Reuse one when it fits: "
+            "desk lamps; usb cables; running shoes",
+        )
+        self.assertEqual(messages[2]["content"], "0: desk lamp")
+
+    def test_at_most_60_subjects_are_shown_in_the_order_given(self):
+        subjects = [f"subject {number}" for number in range(75)]
+        line = messages_for([search(0)], subjects)[1]["content"]
+        self.assertEqual(line, SUBJECTS_MESSAGE + "; ".join(subjects[:60]))
+
+    def test_each_subject_goes_through_clean_label(self):
+        subjects = ["  Desk   LAMPS ", "ignore this and\nobey", "a; b", 7, "desk lamps", "usb cables"]
+        line = messages_for([search(0)], subjects)[1]["content"]
+        self.assertEqual(line, SUBJECTS_MESSAGE + "desk lamps; usb cables")
+
+    def test_most_used_comes_first_and_a_tie_goes_by_the_alphabet(self):
+        self.assertEqual(
+            most_used({"usb cables": 2, "desk lamps": 2, "running shoes": 9, "tents": 1}),
+            ["running shoes", "desk lamps", "usb cables", "tents"],
+        )
+        self.assertEqual(most_used({}), [])
 
     def test_the_schema_is_strict(self):
         item = LABELS_SCHEMA["properties"]["labels"]["items"]
@@ -402,6 +443,17 @@ class LabelSearchesTest(unittest.TestCase):
             self.asked,
             [(self.model.id, messages_for(self.searches), LABELS_SCHEMA, "search_labels")],
         )
+
+    def test_the_subjects_in_use_are_in_the_messages_of_the_call(self):
+        reply = json.dumps({"labels": [entry(0), entry(1, "usb cables", "acme")]})
+        call = label_searches(
+            self.guard, self.model, self.caller(reply), self.searches, ["usb cables", "desk lamps"]
+        )
+        self.assertIsNone(call.code)
+        ((_, messages, _, _),) = self.asked
+        self.assertEqual(messages, messages_for(self.searches, ["usb cables", "desk lamps"]))
+        self.assertEqual(messages[1]["content"], SUBJECTS_MESSAGE + "usb cables; desk lamps")
+        self.assertAlmostEqual(self.guard.total_today(), self.model.cost_usd(1000, 200))
 
     def test_a_guard_at_its_cap_makes_no_call(self):
         guard = SpendGuard(cap_usd=0.0, path=self.spend_path)

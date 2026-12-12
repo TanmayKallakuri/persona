@@ -19,34 +19,109 @@ class BrowserConnectError(RuntimeError):
 
 class BrowserNotRestricted(RuntimeError):
     """No browser restricted to the approved hosts was confirmed by Kernel. The text is
-    fixed apart from the HTTP status code: no key, no connection URL, no error body."""
+    fixed apart from the HTTP status code and the word for what was not confirmed: no key,
+    no connection URL, no error body, nothing else from Kernel's reply."""
 
-    def __init__(self, status: int | None = None) -> None:
+    def __init__(self, status: int | None = None, what: str | None = None) -> None:
         text = "Kernel did not confirm a browser restricted to the approved hosts."
+        if what is not None:
+            text += f" Not confirmed: {what}."
         if status is not None:
             text += f" HTTP {status}."
         super().__init__(text)
+        self.what = what  # one of the fixed words _not_confirmed returns, or None
 
 
-def _restricted(browser, allowed_hosts: list[str]) -> bool:
-    """Whether Kernel's reply confirms the host list, no proxy, no stealth and no solver."""
+def _field(part, name: str):
+    """A field of a part of Kernel's reply. The part is an object or a dict."""
+    if isinstance(part, dict):
+        return part.get(name)
+    return getattr(part, name, None)
+
+
+def _challenge_handling_on(browser) -> bool:
+    """Whether Kernel's reply shows challenge_handling switched on: the value true, or an
+    object whose enabled is true."""
+    handling = getattr(browser, "challenge_handling", None)
+    if handling is True:
+        return True
+    if isinstance(handling, dict):
+        return handling.get("enabled") is True
+    return getattr(handling, "enabled", None) is True
+
+
+def _proxy_not_confirmed(browser) -> str | None:
+    """None when Kernel's reply shows no proxy in use. Otherwise one fixed word for what
+    its proxy field shows: selected (an id or a name), default or other.
+
+    Kernel's kit (0.160.0) calls the field the resolved proxy configuration, so a browser
+    with no proxy can still carry one. It says direct forces no proxy, and default is
+    Kernel's stealth proxy for a browser with CAPTCHA solving on and direct egress
+    otherwise. So default counts as no proxy only when the same reply shows the solver
+    off and stealth false."""
+    proxy = getattr(browser, "proxy", None)
+    if proxy is None:
+        return None
+    if isinstance(proxy, (str, bytes, int, float, list, tuple, set)):
+        return "other"  # not a configuration at all
+    if _field(proxy, "id") is not None or _field(proxy, "name") is not None:
+        return "selected"
+    mode = _field(proxy, "mode")
+    if mode is None:
+        return None
+    if not isinstance(mode, str) or mode not in ("direct", "default"):
+        return "other"
+    if mode == "direct":
+        return None
+    solver = getattr(browser, "captcha_solver", None)
+    if _field(solver, "enabled") is False and getattr(browser, "stealth", None) is False:
+        return None
+    return "default"
+
+
+def _open_not_confirmed(browser) -> str | None:
+    """For a browser with no host list: the fixed word for what Kernel's reply does not
+    confirm, or None when it shows no stealth, no proxy and no challenge handling."""
+    if browser.stealth:
+        return "stealth"
+    if browser.proxy_id:
+        return "proxy_id"
+    proxy = _proxy_not_confirmed(browser)
+    if proxy is not None:
+        return f"proxy ({proxy})"
+    if _challenge_handling_on(browser):
+        return "challenge_handling"
+    return None
+
+
+def _not_confirmed(browser, allowed_hosts: list[str]) -> str | None:
+    """For a restricted browser: the fixed word for what Kernel's reply does not confirm,
+    or None when it confirms the host list, no proxy, no stealth, no solver and no
+    challenge handling."""
     if getattr(browser, "stealth", None) is not False:
-        return False
+        return "stealth"
     if getattr(browser, "proxy_id", None) is not None:
-        return False
+        return "proxy_id"
+    proxy = _proxy_not_confirmed(browser)
+    if proxy is not None:
+        return f"proxy ({proxy})"
+    if _challenge_handling_on(browser):
+        return "challenge_handling"
     solver = getattr(browser, "captcha_solver", None)
     if solver is None or getattr(solver, "enabled", None) is not False:
-        return False
+        return "captcha_solver"
     network = getattr(browser, "network", None)
     if network is None:
-        return False
+        return "allowed_hosts"
     hosts = getattr(network, "allowed_hosts", None)
     if not isinstance(hosts, (list, tuple)) or not all(isinstance(host, str) for host in hosts):
-        return False
+        return "allowed_hosts"
     if set(hosts) != set(allowed_hosts):
-        return False
+        return "allowed_hosts"
     private = getattr(network, "private_hosts", None)
-    return private is None or (isinstance(private, (list, tuple)) and len(private) == 0)
+    if private is None or (isinstance(private, (list, tuple)) and len(private) == 0):
+        return None
+    return "allowed_hosts"
 
 
 @contextmanager
@@ -61,8 +136,12 @@ def kernel_browser(api_key: str, allowed_hosts: list[str] | None = None) -> Iter
         # Headless, stealth off. With stealth off Kernel adds no proxy and no CAPTCHA solver.
         browser = kernel.browsers.create(headless=True, stealth=False)
         try:
-            if browser.stealth or browser.proxy_id:
-                raise RuntimeError("Kernel started the browser with stealth or a proxy. Stopping.")
+            what = _open_not_confirmed(browser)
+            if what is not None:
+                raise RuntimeError(
+                    "Kernel did not confirm a browser with no stealth, no proxy and no "
+                    f"challenge handling. Not confirmed: {what}. Stopping."
+                )
             yield browser.cdp_ws_url
         finally:
             kernel.browsers.delete_by_id(browser.session_id)
@@ -85,8 +164,9 @@ def kernel_browser(api_key: str, allowed_hosts: list[str] | None = None) -> Iter
         # The SDK's error holds Kernel's error body, so it is not shown.
         raise BrowserNotRestricted(status) from None
     try:
-        if not _restricted(browser, allowed_hosts):
-            raise BrowserNotRestricted()
+        what = _not_confirmed(browser, allowed_hosts)
+        if what is not None:
+            raise BrowserNotRestricted(what=what)
         yield browser.cdp_ws_url
     finally:
         kernel.browsers.delete_by_id(browser.session_id)

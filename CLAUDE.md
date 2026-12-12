@@ -30,3 +30,6 @@
 13. A trait is stored only with the ids of the events behind it. A model may label an
     event; it never writes a trait's numbers. Scripts that make or show a persona print
     counts only, and the page they write stays out of git.
+14. A stop on a site is cleared only by a founder running scripts/clear_stop.py.
+    Coding agents never run it. A job that ends blocked, with a rejected sign-in or
+    with a lost page block is never tried again by code.

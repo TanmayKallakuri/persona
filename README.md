@@ -90,11 +90,27 @@ python scripts/dream.py --user <uuid> --sites lambdatest-playground,practicesoft
 python scripts/dream.py --user <uuid> --dream <dream id>
 ```
 
-The first starts a new dream and prints its id. The second picks a dream up again: a job left running by a process that ended is marked abandoned, and its site gets its second attempt. `--max-jobs N` sets the job ceiling (default: twice the number of sites) and `--stop-after N` ends the process after N jobs and leaves the dream open.
+The first starts a new dream and prints its id. The second picks a dream up again: a job left running by a process that ended is marked abandoned, and the attempt rules below decide whether its site is tried again. `--max-jobs N` sets the job ceiling (default: twice the number of sites) and `--stop-after N` ends the process after N jobs and leaves the dream open.
 
 A reading job's line now ends with `writes blocked <n>`: the requests the page block refused while the signed-in pages were read.
 
-In this step every job is a `site_mapper` job. A site gets at most two attempts, and none after a job on it ended `done` or `blocked`.
+A site gets at most two attempts at a `site_mapper` job, and none after a job on it ended `done` or `blocked`. An `account_reader` job gets a second attempt only when the first ended `failed` with `worker_no_result`, `reader_not_finished`, `no_page_opened`, `order_page_not_read` or `extract_failed`. Any other code, known or not, gets none.
+
+### Stops
+
+The database records a stop for a user and a site when an `account_reader` job ends `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or `page_block_not_set`. A stopped site is never offered for an `account_reader` job, in this dream or any other, and the backend refuses to start one. When the dream's user has stopped sites, `scripts/dream.py` prints one more line: `Stopped sites: <keys>`.
+
+A stop stays until a founder clears it:
+
+```
+python scripts/clear_stop.py --user <uuid> --site <key>
+```
+
+It prints `Cleared: <n>`. It is run by a founder only. Coding agents never run it, and code never tries a stopped site again.
+
+The page block is checked at least once a second while the worker runs. If it is lost, the worker is stopped at once and the job ends `failed` with `page_block_lost`. Nothing is kept from a job that ends `page_block_lost` or `page_block_not_set`: no extractor call is made and no events are stored. The same holds for a walk that ended `blocked` while the page block was not in place: it stays `blocked` with its code, and nothing is kept. The trace rows stay.
+
+Kernel's reply carries a `proxy` field even for a browser with no proxy. It is accepted when it is empty, when its mode is `direct`, or when its mode is `default` and the same reply shows the CAPTCHA solver off and stealth false. A proxy with an id or a name, or any other mode, fails the check. When a check fails, the job ends `failed` with `browser_not_restricted` and `scripts/dream.py` prints one more line, `Kernel did not confirm: <word>`, where the word is one of `stealth`, `proxy_id`, `proxy (selected)`, `proxy (default)`, `proxy (other)`, `challenge_handling`, `captcha_solver` or `allowed_hosts`. Nothing else from the reply is shown.
 
 ## Sign-in
 
@@ -119,7 +135,27 @@ python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 ```
 
-The first makes a user's traits from their stored searches: the database counts the behaviour traits, one call to the `trait_maker` role labels the searches, and code makes the subject and brand traits and stores them with the ids of the events behind them. The second reads the stored persona and writes one self-contained page: a check view for the founders, showing what the persona holds and which events are behind each line. Users are never shown it. Both print counts only.
+The first makes a user's traits from their stored searches:
+
+1. It reads the searches, with the label each one already has. Labels are stored per model and label version, so a search labelled on an earlier run is not sent to a model again.
+2. The `trait_maker` role labels the rest in chunks of 40, one call after another, each through the spend guard. From the second chunk on, the model is shown the subjects already in use. Each chunk's labels are stored as soon as it is done: `labelled` with a subject and a brand, `sensitive`, or `unknown`. Nothing about a sensitive search is stored but the fact that it is one.
+3. If a call fails, the run ends with `Labelling failed: <code>`. What earlier chunks stored stays, so the next run goes on from there.
+4. If the `labelled` and `sensitive` labels cover less than 80% of the searches read, nothing is published: `Not published: labels cover <n> of <n> searches`.
+5. Otherwise code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and store both kinds together, with the ids of the events behind them. A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. If anything is refused, nothing changes.
+
+A run that publishes prints these five lines:
+
+```
+Searches read: <n>, already labelled: <n>
+Labelled now: <n> in <n> calls, sensitive: <n>, not labelled: <n>
+Subject traits: <n>, brand traits: <n>
+Published: <n> counted and <n> labelled traits from <n> searches, <n> left out
+Model: <model id>, tokens <n> in <n> out, cost $<x>
+```
+
+A backend error prints `The backend refused the call: <status>`. Every failure exits with 1.
+
+The second reads the stored persona and writes one self-contained page: a check view for the founders, showing what the persona holds and which events are behind each line. Its left-out line gives three numbers from the stored persona: the searches a model marked sensitive, those it could not label, and those not labelled yet. Users are never shown it. Both scripts print counts only.
 
 The page is written to `out/persona.html` unless `--out` names another path. `out/` is git-ignored: the page holds personal data and never goes into git.
 
@@ -132,6 +168,8 @@ The page is written to `out/persona.html` unless `--out` names another path. `ou
 ```
 
 `tests_browser` runs the sign-in filler in a local headless Chrome against made-up pages on made-up hosts. It answers every request itself, and is skipped when no local Chrome is found.
+
+The three suites also run on GitHub on every pull request and on every push to `main` (`.github/workflows/tests.yml`), on a Windows runner with no secret. The workflow fails if Chrome cannot be started, so `tests_browser` is not skipped there.
 
 ## Ground rules
 

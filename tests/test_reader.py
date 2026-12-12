@@ -6,7 +6,10 @@ import io
 from datetime import date
 import json
 import os
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -424,9 +427,13 @@ class ReadingCase(unittest.TestCase):
         self.hosts: object = list(HOSTS)  # the job's allowed hosts
         self.browser_calls: list[tuple] = []  # the arguments of each call to the browser
         self.restricted = True  # whether Kernel confirms the restricted browser
+        self.not_confirmed: str | None = None  # the word the browser names when it does not
         self.block_urls: list[str] = []  # the connection URL of each call to the page block
         self.block_sets = True  # whether the page block can be set
         self.block_healthy = True  # whether it is in place when the read ends
+        self.block_lost_in_walk = False  # whether it is lost while the worker runs
+        self.walking = False  # the fake worker is running
+        self.worker_stopped = False  # the fake worker was stopped because the block was lost
         self.refused: list[tuple[str, str]] = []  # what the page block kept as refused
         self.refused_count: int | None = None  # None: as many as were kept
 
@@ -436,7 +443,7 @@ class ReadingCase(unittest.TestCase):
         api_key, allowed_hosts = arguments
         self.assertEqual(api_key, CONFIG.kernel_api_key)
         if not self.restricted:
-            raise BrowserNotRestricted()
+            raise BrowserNotRestricted(what=self.not_confirmed)
         self.events.append("browser started")
         try:
             yield CDP_URL
@@ -462,9 +469,11 @@ class ReadingCase(unittest.TestCase):
         self.events.append("block entered")
 
         def healthy():
-            # Asked straight after the worker's run, while the block is still on.
+            # Asked during the worker's run and straight after it, while the block is still on.
             self.assertEqual(self.events[-1], "worker")
-            return self.block_healthy
+            if self.block_lost_in_walk:
+                return False
+            return True if self.walking else self.block_healthy
 
         count = len(self.refused) if self.refused_count is None else self.refused_count
         try:
@@ -483,6 +492,15 @@ class ReadingCase(unittest.TestCase):
         self.run_arguments = {"role": role, "site": site, "start_url": start_url, **keywords}
         for address, text in self.pages_given:
             keywords["pages"].take(address, text)
+        # The main process asks the page block while the worker runs. When it is lost, the
+        # worker is stopped: it wrote no result.
+        self.walking = True
+        try:
+            self.worker_stopped = not keywords["healthy"]()
+        finally:
+            self.walking = False
+        if self.worker_stopped:
+            return WorkerRun(None, f"a log tail with {MARKER}", 9, 1, 0, 0, 0.0, guard_lost=True)
         return WorkerRun(self.worker_result, f"a log tail with {MARKER}", 9, 1, 0, 0, 0.0)
 
     def make_caller(self, provider, config):
@@ -699,6 +717,13 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual(self.events, [])  # no page, no sign-in and no worker
         self.assertEqual(self.run_arguments, {})
         self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+        self.assertIsNone(job.detail)
+        # The word for what was not confirmed comes with the job. A job that ran has none.
+        self.setUp()
+        self.restricted, self.not_confirmed = False, "proxy (default)"
+        self.assertEqual(self.read().detail, "proxy (default)")
+        self.setUp()
+        self.assertIsNone(self.read().detail)
 
     def test_the_browser_is_created_with_the_key_and_exactly_the_jobs_hosts(self):
         job = self.read()
@@ -1038,26 +1063,76 @@ class PageBlockTest(ReadingCase):
         self.assertEqual(job.counts["writes_blocked"], 60)
         self.assertEqual(job.counts["refused_steps"], 1)
 
-    def test_a_block_that_was_lost_fails_a_walk_that_is_not_blocked(self):
+    SIGNIN_TOOLS = [
+        "signin_open", "signin_fill_username", "signin_fill_password", "signin_submit",
+        "signin_check",
+    ]  # fmt: skip
+
+    def assert_nothing_was_kept(self, job):
+        """Step J: no extractor call, no held page, no event. The trace rows stay."""
+        self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
+        self.assertEqual(job.events, [])
+        self.assertEqual((self.asked, self.callers_made), ([], 0))  # zero extractor calls
+        self.assertEqual(self.extract_rows(job), [])
+        self.assertEqual(self.run_arguments["pages"].pages(), [])  # the held pages are dropped
+        self.assertEqual(
+            (job.counts["pages_read"], job.counts["items_kept"], job.counts["items_dropped"]),
+            (0, 0, 0),
+        )
+        self.assertEqual(job.counts["tokens_in"], 0)
+        self.assertEqual([row["tool"] for row in job.trace_steps[:5]], self.SIGNIN_TOOLS)
+
+    def test_a_block_that_was_lost_keeps_nothing_from_the_read(self):
         self.block_healthy = False
         self.refused = list(self.WRITES)
-        job = self.read()  # the walk ended ok
-        self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
-        # The pages that were held are still extracted and their events are returned.
-        self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
-        self.assertEqual(len(self.extract_rows(job)), 2)
+        job = self.read()  # the walk ended ok, and the block was found lost when it ended
+        self.assert_nothing_was_kept(job)
+        self.assertFalse(self.worker_stopped)
+        # The sign-in rows, the worker's rows and the refused requests stay.
+        self.assertEqual(
+            [row["tool"] for row in job.trace_steps[5:]],
+            ["navigate", "click", "navigate", "page_request", "page_request"],
+        )
         self.assertEqual((len(self.page_rows(job)), job.counts["writes_blocked"]), (2, 2))
+        self.assertEqual((job.counts["steps"], job.counts["model_calls"]), (10, 9))
 
         for result in (worker_result("failed"), None, worker_result("ok", 0)):
             self.worker_result, self.answers = result, [REPLY_1, REPLY_2]
-            job = self.read()
-            self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
-            self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
+            self.assert_nothing_was_kept(self.read())
+        # An order page that was opened and not read does not change it.
+        self.worker_result = worker_result("ok", order_pages_opened=3)
+        self.assert_nothing_was_kept(self.read())
 
-        # A failed extractor call or an order page that was not read does not change it.
-        self.worker_result, self.answers = worker_result(), [ModelCallTimeout(), REPLY_2]
+    def test_a_guard_that_turns_unhealthy_during_the_walk_stops_the_worker(self):
+        self.block_lost_in_walk = True
+        self.refused = list(self.WRITES)
         job = self.read()
-        self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
+        self.assertTrue(self.worker_stopped)
+        self.assert_nothing_was_kept(job)
+        # The worker was given the page block's own question to ask.
+        self.assertTrue(callable(self.run_arguments["healthy"]))
+        self.assertEqual(
+            self.events,
+            ["browser started", "playwright connected", "sign-in", "playwright disconnected",
+             "block entered", "worker", "block left", "browser deleted"],
+        )  # fmt: skip
+        # The stopped worker wrote no rows. The sign-in rows and the refused requests stay.
+        self.assertEqual(
+            [row["tool"] for row in job.trace_steps], [*self.SIGNIN_TOOLS, "page_request", "page_request"]
+        )
+        self.assertEqual(job.counts["writes_blocked"], 2)
+
+    def test_a_worker_that_was_stopped_for_the_guard_fails_the_job_whatever_is_asked_later(self):
+        def stopped(config, guard, models, role, site, start_url, **keywords):
+            self.events.append("worker")
+            self.run_arguments = keywords
+            for address, text in self.pages_given:
+                keywords["pages"].take(address, text)
+            return WorkerRun(None, "a log tail", 9, 1, 0, 0, 0.0, guard_lost=True)
+
+        self.run_worker = stopped
+        job = self.read()  # the block answers healthy when the read ends
+        self.assert_nothing_was_kept(job)
 
     def test_a_blocked_walk_stays_blocked_when_the_block_was_lost(self):
         self.block_healthy = False
@@ -1069,6 +1144,34 @@ class PageBlockTest(ReadingCase):
             self.worker_result, self.answers = result, [REPLY_1, REPLY_2]
             job = self.read()
             self.assertEqual((job.state, job.reason_code), ("blocked", code))
+
+    def test_a_blocked_walk_whose_block_was_lost_keeps_nothing(self):
+        danger = [{"kind": "captcha", "detail": {"url": ORDER_2, "status": 200}}]
+        self.worker_result, self.answers = worker_result("blocked", danger=danger), [REPLY_1, REPLY_2]
+        kept = self.read()  # the block held: a blocked walk keeps what it read
+        self.assertEqual((kept.state, kept.reason_code), ("blocked", "captcha"))
+        self.assertGreater(len(kept.events), 0)
+        self.assertEqual(len(self.asked), 2)
+
+        self.setUp()
+        self.block_healthy = False
+        self.refused = list(self.WRITES)
+        self.worker_result, self.answers = worker_result("blocked", danger=danger), [REPLY_1, REPLY_2]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("blocked", "captcha"))  # state and code stay
+        self.assertEqual(job.danger, danger)
+        self.assertEqual(job.events, [])
+        self.assertEqual((self.asked, self.callers_made), ([], 0))  # zero extractor calls
+        self.assertEqual(self.extract_rows(job), [])
+        self.assertEqual(self.run_arguments["pages"].pages(), [])  # the held pages are dropped
+        self.assertEqual(
+            (job.counts["pages_read"], job.counts["items_kept"], job.counts["items_dropped"]),
+            (0, 0, 0),
+        )
+        self.assertEqual(job.counts["tokens_in"], 0)
+        # The trace rows stay: the sign-in, the worker's and the refused requests.
+        self.assertEqual([row["tool"] for row in job.trace_steps[:5]], self.SIGNIN_TOOLS)
+        self.assertEqual((len(self.page_rows(job)), job.counts["writes_blocked"]), (2, 2))
 
     def test_a_worker_run_that_raises_still_leaves_the_block_and_deletes_the_browser(self):
         def raising(*arguments, **keywords):
@@ -1116,6 +1219,206 @@ class PageBlockTest(ReadingCase):
         self.setUp()
         self.worker_result = None
         self.assertEqual(self.read().counts["writes_blocked"], 0)  # worker_no_result
+
+
+class FakeKernel:
+    """Stands in for the Kernel client: create answers with the given reply."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.created: list[dict] = []
+        self.deleted: list[str] = []
+        self.browsers = SimpleNamespace(create=self.create, delete_by_id=self.deleted.append)
+
+    def __call__(self, api_key):
+        return self
+
+    def create(self, **keywords):
+        self.created.append(keywords)
+        return self.answer
+
+
+class KernelReplyTest(ReadingCase):
+    """Step J: a reply from Kernel that shows challenge handling or a proxy stops the job."""
+
+    def kernel_reply(self, **changes):
+        fields = {
+            "session_id": "made-up-session",
+            "cdp_ws_url": CDP_URL,
+            "stealth": False,
+            "proxy_id": None,
+            "captcha_solver": SimpleNamespace(enabled=False),
+            "network": SimpleNamespace(allowed_hosts=list(HOSTS), private_hosts=[]),
+        }
+        fields.update(changes)
+        return SimpleNamespace(**fields)
+
+    def read_with(self, answer):
+        fake = FakeKernel(answer)
+        self.browser = browser_module.kernel_browser  # the real one, on the fake client
+        with mock.patch.object(browser_module, "Kernel", fake):
+            job = self.read()
+        return job, fake
+
+    def test_a_reply_with_challenge_handling_on_and_one_with_a_proxy_both_stop_the_job(self):
+        for name, changes in (
+            ("challenge_handling true", {"challenge_handling": True}),
+            ("challenge_handling enabled", {"challenge_handling": SimpleNamespace(enabled=True)}),
+            ("challenge_handling enabled, as a dict", {"challenge_handling": {"enabled": True}}),
+            ("a proxy", {"proxy": SimpleNamespace(id="made-up-proxy", mode="default", name=None)}),
+            ("a proxy, as a dict", {"proxy": {"mode": "managed"}}),
+            ("a proxy on default with the solver on", {
+                "proxy": {"mode": "default"}, "captcha_solver": SimpleNamespace(enabled=True),
+            }),
+        ):
+            self.setUp()
+            job, fake = self.read_with(self.kernel_reply(**changes))
+            self.assertEqual((job.state, job.reason_code), ("failed", "browser_not_restricted"), name)
+            words = {"a proxy": "proxy (selected)", "a proxy, as a dict": "proxy (other)"}
+            word = words.get(name, "proxy (default)" if "proxy" in name else "challenge_handling")
+            self.assertEqual(job.detail, word, name)
+            self.assertEqual(self.events, [], name)  # no page, no sign-in and no worker
+            self.assertEqual(self.run_arguments, {}, name)
+            self.assertEqual((job.events, job.trace_steps, self.asked), ([], [], []), name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)  # the browser is deleted
+
+    def test_a_reply_with_both_switched_off_lets_the_job_run(self):
+        for changes in (
+            {},
+            {"challenge_handling": None, "proxy": None},
+            {"challenge_handling": False},
+            {"challenge_handling": SimpleNamespace(enabled=False)},
+            {"challenge_handling": {"enabled": False}},
+            # Kernel's resolved proxy configuration for a browser with no proxy.
+            {"proxy": SimpleNamespace(id=None, mode=None, name=None)},
+            {"proxy": SimpleNamespace(id=None, mode="direct", name=None)},
+            {"proxy": SimpleNamespace(id=None, mode="default", name=None)},
+            {"proxy": {"mode": "direct"}},
+            {"proxy": {"mode": "default"}},
+        ):
+            self.setUp()
+            job, fake = self.read_with(self.kernel_reply(**changes))
+            self.assertEqual((job.state, job.reason_code), ("done", None), changes)
+            self.assertIsNone(job.detail, changes)
+            self.assertEqual(fake.deleted, ["made-up-session"], changes)
+
+
+SLEEPING_WORKER = "import time\ntime.sleep(120)\n"
+QUICK_WORKER = (
+    "import json, os, time\n"
+    "time.sleep(1.6)\n"
+    'with open(os.environ["PERSONA_RESULT_PATH"], "w", encoding="utf-8") as handle:\n'
+    '    json.dump({"status": "ok", "pages_opened": 1}, handle)\n'
+)
+
+
+class GuardedWorkerTest(unittest.TestCase):
+    """Step J: while the worker runs, the main process asks the page block, and stops the
+    worker when the block is lost. A made-up worker script, no browser and no model."""
+
+    def run_worker(self, script_text: str, healthy, timeout: int | None = None):
+        from persona import runner
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        guard = SpendGuard(cap_usd=1.0, path=Path(folder.name) / "spend.json")
+        script = Path(folder.name) / "made_up_worker.py"
+        script.write_text(script_text, encoding="utf-8")
+        self.started: list[subprocess.Popen] = []
+        real_popen = subprocess.Popen
+
+        def popen(*arguments, **keywords):
+            self.started.append(real_popen(*arguments, **keywords))
+            return self.started[-1]
+
+        def never(*arguments, **keywords):
+            raise AssertionError("not to be called")
+
+        patches = [
+            mock.patch.object(runner, "kernel_browser", never),
+            mock.patch.object(runner, "caller_for", never),
+            mock.patch.object(runner, "worker_python", lambda: Path(sys.executable)),
+            mock.patch.object(runner, "WORKER_SCRIPT", script),
+            mock.patch.object(runner.subprocess, "run", never),
+            mock.patch.object(runner.subprocess, "Popen", popen),
+        ]
+        if timeout is not None:
+            patches.append(mock.patch.object(runner, "WORKER_TIMEOUT_SECONDS", timeout))
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            begun = time.monotonic()
+            try:
+                return runner.run_worker(
+                    CONFIG, guard, load_models(environ={}), "account_reader", SITE, READ[0],
+                    cdp_url=CDP_URL, role_caller=job_rule_caller(ReaderWalk(READ)),
+                    read_addresses=list(READ), healthy=healthy,
+                )  # fmt: skip
+            finally:
+                self.seconds = time.monotonic() - begun
+
+    def assert_the_worker_was_stopped(self):
+        self.assertEqual(len(self.started), 1)
+        # It ended, and not by itself: the script would have slept for two minutes.
+        self.assertIsNotNone(self.started[0].returncode)
+        self.assertNotEqual(self.started[0].returncode, 0)
+        self.assertLess(self.seconds, 60)
+
+    def test_the_worker_is_stopped_at_once_when_the_guard_turns_unhealthy(self):
+        answers = [True, True, False]
+        asked: list[float] = []
+
+        def healthy():
+            asked.append(time.monotonic())
+            return answers[len(asked) - 1]
+
+        run = self.run_worker(SLEEPING_WORKER, healthy)
+        self.assertTrue(run.guard_lost)
+        self.assertIsNone(run.result)
+        self.assertEqual(len(asked), 3)  # not asked again once it was lost
+        self.assert_the_worker_was_stopped()
+        self.assertIn("The worker was stopped because the page block was lost.", run.log_tail)
+        self.assertNotIn("cdp.invalid", run.log_tail)
+
+    def test_a_guard_that_is_unhealthy_from_the_start_stops_the_worker_at_the_first_question(self):
+        asked: list[int] = []
+        run = self.run_worker(SLEEPING_WORKER, lambda: bool(asked.append(1)))
+        self.assertTrue(run.guard_lost)
+        self.assertEqual(len(asked), 1)
+        self.assert_the_worker_was_stopped()
+
+    def test_a_healthy_guard_is_asked_at_least_once_a_second_and_the_worker_ends_by_itself(self):
+        from persona import runner
+
+        self.assertLessEqual(runner.GUARD_CHECK_SECONDS, 1)
+        asked: list[float] = []
+
+        def healthy():
+            asked.append(time.monotonic())
+            return True
+
+        run = self.run_worker(QUICK_WORKER, healthy)
+        self.assertFalse(run.guard_lost)
+        self.assertEqual(run.result, {"status": "ok", "pages_opened": 1})
+        self.assertEqual(self.started[0].returncode, 0)
+        # The worker ran for 1.6 seconds or more: asked at the start and in every wait.
+        self.assertGreaterEqual(len(asked), 3)
+        self.assertNotIn("was stopped", run.log_tail)
+
+    def test_the_time_limit_still_stops_a_worker_whose_guard_stays_healthy(self):
+        run = self.run_worker(SLEEPING_WORKER, lambda: True, timeout=1)
+        self.assertFalse(run.guard_lost)
+        self.assertIsNone(run.result)
+        self.assert_the_worker_was_stopped()
+        self.assertIn("The worker was stopped after 1 seconds.", run.log_tail)
+
+    def test_a_question_that_raises_stops_the_worker_and_is_raised(self):
+        def healthy():
+            raise RuntimeError("made-up failure")
+
+        with self.assertRaises(RuntimeError):
+            self.run_worker(SLEEPING_WORKER, healthy)
+        self.assert_the_worker_was_stopped()
 
 
 class RunWorkerReaderTest(unittest.TestCase):
