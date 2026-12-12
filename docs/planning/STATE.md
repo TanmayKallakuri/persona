@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 2:15 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 2:11 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -104,7 +104,7 @@ right now". Read as the Supabase keys, the last thing named before it.
 - **Dropped from the plan:** one key for each function. `SUPABASE_SECRET_KEYS` gives
   every function every key, so it would protect nothing.
 - **Left:** his yes to merge pull request 26; turning the two legacy keys off in the
-  dashboard (Settings, API Keys; it can be turned back on). Asked at 2:15 am whether to
+  dashboard (Settings, API Keys; it can be turned back on). Asked in the reply to his 2:01 am message whether to
   do the switch through his Chrome.
 - His laptop's checkout is on `main` at `8b77091`. `supabase/.temp/` there is the CLI's
   scratch folder, untracked until pull request 26 merges.
