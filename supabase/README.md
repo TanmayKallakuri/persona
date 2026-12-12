@@ -264,6 +264,9 @@ Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with ma
 Not built: a consent version, an expiry and a way to revoke a connection. They belong with the work that comes before any outsider's data.
 
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: with no connection the site was listed as waiting and a reader job was refused; `connection_open` made one connection and returned the same one again; a failed welcome left it `new` and stored its trace row; `signed_in` moved the site from waiting to reader sites; the job carried the connection's id and the reply named its profile; a job that ended `session_not_signed_in` set `needs_sign_in`, moved the site back to waiting, opened no stop and left no second job to start; a job that ended `done` kept `signed_in`; `no_kept_session` set `needs_sign_in`; `signin_rejected` opened a stop and a new `connection_open` was refused; `captcha` stored one danger row and opened a stop; an unapproved site and an outcome that is no reason code were both refused. After the migration was applied, the five function bodies match this folder's file byte for byte, the two new functions run for the service role only, the table has row level security on with no policy, and there are 0 connections, 213 events, 9 jobs, 8 dreams and 0 stops as before.
+## eBay (step M)
+
+Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.
 
 ## What has been checked
 

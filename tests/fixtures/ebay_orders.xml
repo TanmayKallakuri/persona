@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents">
+  <Timestamp>2026-12-12T20:00:00.000Z</Timestamp>
+  <Ack>Success</Ack>
+  <Version>1193</Version>
+  <Build>MADE-UP</Build>
+  <PaginationResult><TotalNumberOfPages>1</TotalNumberOfPages><TotalNumberOfEntries>6</TotalNumberOfEntries></PaginationResult>
+  <HasMoreOrders>false</HasMoreOrders>
+  <OrderArray>
+    <Order>
+      <OrderID>11-11111-11111</OrderID>
+      <OrderStatus>Completed</OrderStatus>
+      <AmountPaid currencyID="USD">24.90</AmountPaid>
+      <CreatedTime>2026-11-03T14:22:10.000Z</CreatedTime>
+      <SellerEmail>seller-madeup@example.com</SellerEmail>
+      <ShippingAddress>
+        <Name>Jane Madeup</Name><Street1>12 Nowhere Lane</Street1><CityName>Madeupville</CityName>
+        <PostalCode>99999</PostalCode><Phone>555 0100</Phone>
+      </ShippingAddress>
+      <Total currencyID="USD">24.90</Total>
+      <TransactionArray>
+        <Transaction>
+          <Buyer><Email>jane-madeup@example.com</Email><UserFirstName>Jane</UserFirstName></Buyer>
+          <CreatedDate>2026-11-03T14:22:10.000Z</CreatedDate>
+          <Item><ItemID>1100</ItemID><Title>Made-up Desk Lamp, Brass</Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionID>2200</TransactionID>
+          <TransactionPrice currencyID="USD">14.15</TransactionPrice>
+          <OrderLineItemID>1100-2200</OrderLineItemID>
+        </Transaction>
+        <Transaction>
+          <CreatedDate>2026-11-03T14:22:10.000Z</CreatedDate>
+          <Item><ItemID>1101</ItemID><Title>Made-up USB Cable</Title></Item>
+          <QuantityPurchased>2</QuantityPurchased>
+          <TransactionID>2201</TransactionID>
+          <TransactionPrice currencyID="USD">3.5</TransactionPrice>
+          <OrderLineItemID>1101-2201</OrderLineItemID>
+        </Transaction>
+      </TransactionArray>
+      <BuyerUserID>buyer-madeup-77</BuyerUserID>
+      <PaidTime>2026-11-03T14:23:00.000Z</PaidTime>
+      <SellerUserID>seller-madeup-88</SellerUserID>
+    </Order>
+    <Order>
+      <OrderID>22-22222-22222</OrderID>
+      <OrderStatus>Cancelled</OrderStatus>
+      <CreatedTime>2026-11-05T09:00:00.000Z</CreatedTime>
+      <TransactionArray>
+        <Transaction>
+          <Item><ItemID>1200</ItemID><Title>Made-up Cancelled Thing</Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionPrice currencyID="USD">9.99</TransactionPrice>
+          <OrderLineItemID>1200-2300</OrderLineItemID>
+        </Transaction>
+      </TransactionArray>
+    </Order>
+    <Order>
+      <OrderID>33-33333-33333</OrderID>
+      <OrderStatus>Completed</OrderStatus>
+      <CreatedTime>2026-11-19T09:05:44Z</CreatedTime>
+      <TransactionArray>
+        <Transaction>
+          <Item><ItemID>1300</ItemID><Title>Made-up No Currency</Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionPrice>5.00</TransactionPrice>
+          <OrderLineItemID>1300-2400</OrderLineItemID>
+        </Transaction>
+        <Transaction>
+          <Item><ItemID>1301</ItemID><Title>Made-up Zero Quantity</Title></Item>
+          <QuantityPurchased>0</QuantityPurchased>
+          <TransactionPrice currencyID="USD">5.00</TransactionPrice>
+          <OrderLineItemID>1301-2401</OrderLineItemID>
+        </Transaction>
+        <Transaction>
+          <Item><ItemID>1302</ItemID><Title>   </Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionPrice currencyID="USD">5.00</TransactionPrice>
+          <OrderLineItemID>1302-2402</OrderLineItemID>
+        </Transaction>
+        <Transaction>
+          <Item><ItemID>1303</ItemID><Title>Made-up No Line Id</Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionPrice currencyID="USD">5.00</TransactionPrice>
+        </Transaction>
+        <Transaction>
+          <Item><ItemID>1100</ItemID><Title>Made-up Desk Lamp, Brass</Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionPrice currencyID="USD">14.15</TransactionPrice>
+          <OrderLineItemID>1100-2200</OrderLineItemID>
+        </Transaction>
+        <Transaction>
+          <Item><ItemID>1304</ItemID><Title>Made-up Good Line In Pounds</Title></Item>
+          <QuantityPurchased>3</QuantityPurchased>
+          <TransactionPrice currencyID="GBP">10.005</TransactionPrice>
+          <OrderLineItemID>1304-2404</OrderLineItemID>
+        </Transaction>
+      </TransactionArray>
+    </Order>
+    <Order>
+      <OrderID>44-44444-44444</OrderID>
+      <OrderStatus>Completed</OrderStatus>
+      <CreatedTime>2026-13-40T09:05:44.000Z</CreatedTime>
+      <TransactionArray>
+        <Transaction>
+          <Item><ItemID>1400</ItemID><Title>Made-up Bad Time</Title></Item>
+          <QuantityPurchased>1</QuantityPurchased>
+          <TransactionPrice currencyID="USD">1.00</TransactionPrice>
+          <OrderLineItemID>1400-2500</OrderLineItemID>
+        </Transaction>
+      </TransactionArray>
+    </Order>
+    <Order>
+      <OrderID>55-55555-55555</OrderID>
+      <OrderStatus>Active</OrderStatus>
+      <CreatedTime>2026-12-01T09:05:44.000Z</CreatedTime>
+    </Order>
+    <Order>
+      <OrderStatus>Completed</OrderStatus>
+      <CreatedTime>2026-12-02T09:05:44.000Z</CreatedTime>
+    </Order>
+  </OrderArray>
+  <OrdersPerPage>100</OrdersPerPage>
+  <PageNumber>1</PageNumber>
+  <ReturnedOrderCountActual>6</ReturnedOrderCountActual>
+</GetOrdersResponse>
