@@ -3,3 +3,4 @@ tests/fixtures/invoice_page.txt -text
 tests/fixtures/invoice_page_hostile.txt -text
 tests/fixtures/invoice_page.html -text
 tests/fixtures/invoice_page_hostile.html -text
+persona/templates/persona_page.html -text
