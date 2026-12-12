@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 4:25 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 4:40 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -228,7 +228,18 @@ This answers the question that had been open for days.
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
 
-## In flight: step I, the first persona
+## Step I, the first persona: MERGED at 4:32 pm Pacific, 11 December
+
+- Phoenix quoted the merge question and wrote "yeahh go ahead merge it". Pull request 23
+  merged as `ccc47e5` (head `9847ba6`), pull request 22 as `4863337` (head `fb7ef16`).
+  Main is at `4863337`. On merged main: suites 356, 71, 27 pass; 11 migration files, the
+  same 11 as in the database; `supabase/functions/persona/index.ts` equals the deployed
+  source; the page template is blob `f711f90`. Row I is in the spec's build-order table
+  (council tab rev 37) and the main tab says step I is merged (rev 63, blocks
+  `m4d640kgwec.32248` and `.32765`). Only pull request 3 (this branch) is open.
+- Carried into the next code brief: label in batches; pin the role name in a test;
+  test that the daily cap from the config reaches the spend guard.
+- The notes below are the record of how the step went.
 
 - Data: 167 real Amazon searches, 17 October 2025 to 7 December 2026, on 55 days. Each
   holds the words searched and flags for clicked, added to cart, purchased, abandoned and
@@ -308,7 +319,7 @@ This answers the question that had been open for days.
 
 ## Where things are
 
-- Repo: `TanmayKallakuri/persona`. Main is at `4e8f63f`.
+- Repo: `TanmayKallakuri/persona`. Main is at `4863337`.
 - Briefs: branch `step-3-brief`, under `docs/steps/` (pull request 3, never merged on
   purpose so far). Claude Code reads a brief with
   `git show origin/step-3-brief:docs/steps/<file>`.
