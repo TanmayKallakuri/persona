@@ -228,6 +228,37 @@ This answers the question that had been open for days.
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
 
+## In flight: step J (go-ahead from Phoenix, 5:11 pm Pacific, 11 December)
+
+- His words: "now trhat the plan is clear and the architercture go ahead wih tthe build
+  and when u need to buy anything lewt me know I will buy and set it up but we have to
+  be quick on the build in the cc prompt go for parallel agent work or subagent work if
+  either is faster". So: build in the plan's order; tell him when something must be
+  bought (he buys and sets it up); Claude Code prompts ask for parallel agents.
+- Brief: `docs/steps/step-j.md` (three packages: A stops and guards, B stored labels and
+  one publish, C the repo checks itself). New page: `docs/steps/step-j-persona-page.html`
+  (git blob `7d166a3`), checked in Chrome with sample, missing, hostile and empty data.
+  The paste was handed to Phoenix at 5:20 pm. Nothing has to be bought for this step.
+- BACKEND STILL TO DO by the planning chat, both contracts are written in the brief:
+  1. `dream`: table of stops per user and site; a stop recorded when an account_reader
+     job ends blocked, or failed with signin_rejected, page_block_lost or
+     page_block_not_set; `start` refused for a stopped site; `finish` refused when it
+     carries events with one of the two guard codes; `stopped_sites` in every state
+     reply; op `clear_stop`. Read `job_start`, `job_finish` and `dream_state` first
+     (triggers on `jobs` may be the smallest change).
+  2. `persona`: table of labels per event, maker and version (state labelled, sensitive
+     or unknown; nothing but the state stored for a sensitive search); ops `inputs`
+     (pages of 200, with the stored label), `labels`, `publish` (one transaction:
+     coverage floor of 80%, counted traits over searches not left out, evidence checked
+     against the labels, both makers replaced together) and `read` with `left_out`;
+     `compute` and `store` removed once the new code is merged.
+  Each as a migration tested in a rolled-back transaction, then applied, then the Edge
+  Function, then a `step-j-backend` pull request. Tell Phoenix a red ROLLBACK_OK result
+  is the test rolling itself back.
+- Also open from the plan, step 1: check which Supabase keys the functions use (the
+  functions read `SUPABASE_SECRET_KEYS.default`, else the old service role key) and move
+  to named keys before 31 December.
+
 ## Rule from Phoenix, 5:09 pm Pacific, 11 December: no vendor contact
 
 - His words: "we are ot contacting anyone we jusyt buy the services rhey provide". So
