@@ -93,22 +93,30 @@ def run_welcome(
         out(f"No login is saved for {site}. A founder saves one with scripts/set_login.py.")
         return 1
 
+    # Once the sign-in has ended, what it ended with is recorded whatever happens next:
+    # a result that is lost loses its stop, and the login would be typed again.
+    outcome: str | None = None
+    kept = False  # Kernel confirmed the save
     steps: list[dict] = []
     try:
         with browser(config.kernel_api_key, hosts) as restricted:
+            left = False
             try:
                 with page(restricted.cdp_url) as signin_page:
                     signed = signin(signin_page, login, host_of(SITES[site]))
-                    left = signed.outcome == SIGNED_IN and _left_the_site(signin_page)
-                outcome, steps = signed.outcome, signed.steps
+                    outcome, steps = signed.outcome, signed.steps
+                    left = outcome == SIGNED_IN and _left_the_site(signin_page)
             except BrowserConnectError:
-                outcome, left = "signin_error", False
+                if outcome is None:
+                    outcome = "signin_error"
+                left = False
             # Playwright has disconnected: the save restarts the browser.
             if outcome == SIGNED_IN:
                 try:
                     if not left:
                         raise SessionNotKept()  # a session is never saved with a page open
                     restricted.keep(profile_name)
+                    kept = True
                 except SessionNotKept:
                     outcome = "session_not_kept"
     except BrowserNotRestricted as error:
@@ -118,6 +126,12 @@ def run_welcome(
             out(f"Kernel did not confirm: {what}")  # a fixed word, nothing from the reply
         out("Stopped. Nothing was opened.")
         return 1
+    except Exception:
+        # The disconnect or the browser's exit failed.
+        if outcome is None:
+            raise  # the sign-in never ended, so there is nothing to record
+        if outcome == SIGNED_IN and not kept:
+            outcome = "session_not_kept"  # not known to be kept, so not called kept
 
     try:
         recorded = store.connection_signin(connection_id, new_run_id(), outcome, steps)

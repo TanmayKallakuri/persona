@@ -689,10 +689,29 @@ class SessionCheckTest(unittest.TestCase):
             self.assertEqual((result.outcome, result.danger_kind), (kind, kind))
 
     def test_an_address_off_the_site_is_not_opened(self):
-        for address in (f"{OTHER}/account/invoices", ORDERS_URL.replace("https://", "http://"), ""):
+        # It is the site's set-up that is wrong, not the session: the outcome must not be
+        # the one that sends the user to sign in again.
+        for address in (f"{OTHER}/account/invoices", ORDERS_URL.replace("https://", "http://"), "",
+                        ORDERS_URL.replace(HOST, f"www.{HOST}")):  # fmt: skip
             page, result = self.check(screen(ORDERS_URL), address)
-            self.assertEqual(result.outcome, NOT_SIGNED_IN, address)
+            self.assertEqual((result.outcome, result.danger_kind), ("address_not_approved", ""), address)
             self.assertEqual(page.opened, [], address)
+
+    def test_a_401_is_signed_out_and_any_other_error_from_the_site_is_not(self):
+        _, result = self.check(screen(ORDERS_URL, status=401))
+        self.assertEqual(result.outcome, NOT_SIGNED_IN)
+        for status in (400, 404, 410, 500, 502, 503):
+            _, result = self.check(screen(ORDERS_URL, status=status))
+            self.assertEqual((result.outcome, result.error_class), ("session_error", ""), status)
+        for status in (200, 204, 304, 0):
+            _, result = self.check(screen(ORDERS_URL, status=status))
+            self.assertEqual(result.outcome, SIGNED_IN, status)
+
+    def test_the_rows_argument_address_has_no_query_and_no_fragment(self):
+        page = FakePage({ORDERS_URL: screen(ORDERS_URL)})
+        result = check_session(page, ORDERS_URL + "?session=abc123#part", HOST)
+        self.assertEqual(result.steps[0]["args_redacted"], {"url": ORDERS_URL})
+        self.assertNotIn("abc123", json.dumps(result.steps))
 
     def test_an_error_from_the_page_keeps_only_its_class_name(self):
         class Raising(FakePage):

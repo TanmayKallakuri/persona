@@ -93,7 +93,7 @@ class _Trace:
 
     def begin(self, tool: str, address: str | None = None) -> None:
         self._tool = tool
-        self._args = {} if address is None else {"url": text_for_trace(address, ADDRESS_CHARS)}
+        self._args = {} if address is None else {"url": _without_query(address)}
         self._started = time.monotonic()
 
     def end(self, reason_code: str | None = None) -> None:
@@ -116,11 +116,20 @@ class _Trace:
         self._tool = ""
 
 
-def _address_for_trace(page) -> str:
-    """The page's address without its query and fragment, which can carry a session token."""
+def _without_query(address) -> str:
+    """The address without its query and fragment, which can carry a session token."""
     try:
-        parts = urlsplit(page.url)
-        return text_for_trace(f"{parts.scheme}://{parts.netloc}{parts.path}", ADDRESS_CHARS)
+        parts = urlsplit(address)
+        start = f"{parts.scheme}://{parts.netloc}" if parts.scheme or parts.netloc else ""
+        return text_for_trace(f"{start}{parts.path}", ADDRESS_CHARS)
+    except Exception:
+        return ""
+
+
+def _address_for_trace(page) -> str:
+    """The page's address without its query and fragment."""
+    try:
+        return _without_query(page.url)
     except Exception:
         return ""
 
@@ -203,6 +212,11 @@ def _stayed_open(page, address: str, site_host: str) -> bool:
     )
 
 
+def on_site(address: str, site_host: str) -> bool:
+    """Whether the address is an https address on the site's own host."""
+    return _on_host(address, site_host)
+
+
 def web_page_open(page) -> bool:
     """Whether any tab of the page's browser shows a web page: an http or https address.
     A new browser's blank tab does not count."""
@@ -221,17 +235,29 @@ def web_page_open(page) -> bool:
 def check_session(page, address: str, site_host: str) -> SignInResult:
     """Open one approved address and say whether the browser's kept session is signed in.
     Nothing is typed and nothing is pressed. The outcome is SIGNED_IN, NOT_SIGNED_IN, a
-    danger kind, or session_error with the class name of the page's error."""
+    danger kind, address_not_approved when the address is not on the site, or
+    session_error: the site answered with an error, or the page raised one (then with the
+    error's class name).
+
+    Signed in means the address stayed open: same host, same path, no password field. So
+    the address has to be one the site shows only to a signed-in user. A site that shows
+    a signed-out visitor the same address with no sign-in form is read as signed in."""
     trace = _Trace(page)
     error_class = ""
     try:
         trace.begin("session_check", address)
         if not _on_host(address, site_host):
-            raise _Stop(NOT_SIGNED_IN)  # the address is not on the site: not opened
+            # Not opened. This is the site's set-up, not the session: the connection is
+            # not sent back to the user to sign in again.
+            raise _Stop("address_not_approved")
         response = page.goto(address)
         status = response.status if response is not None else 0
         if status in (403, 429):
             raise _Stop(f"http_{status}")
+        if status == 401:
+            raise _Stop(NOT_SIGNED_IN)
+        if status >= 400:
+            raise _Stop("session_error")  # the site's own error says nothing about the session
         _settle(page)
         if _captcha_visible(page):
             raise _Stop("captcha")

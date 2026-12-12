@@ -43,7 +43,7 @@ from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
 from persona.rules import JOB_RULES
 from persona.runner import WorkerRun, run_worker
-from persona.signin import SIGNED_IN, check_session, web_page_open
+from persona.signin import SIGNED_IN, check_session, on_site, web_page_open
 from persona.spend import SpendGuard
 
 ROLE = "account_reader"
@@ -121,8 +121,14 @@ def run_reading(
     if not allowed_hosts_ok(allowed_hosts):
         return failed_reading("hosts_not_approved")
 
-    # The check opens the first address, so it has to be an address and not a pattern.
-    if not read_addresses or not approved_address(read_addresses[0], read_addresses):
+    # The check opens the first address, so it has to be an address and not a pattern,
+    # and it has to be on the site's own host. If it is not, the site is set up wrong: no
+    # browser is started and the connection is not sent back to the user.
+    if (
+        not read_addresses
+        or not approved_address(read_addresses[0], read_addresses)
+        or not on_site(read_addresses[0], host_of(SITES[site]))
+    ):
         return failed_reading("address_not_approved")
 
     collector = PageCollector(read_addresses)

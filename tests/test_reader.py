@@ -746,7 +746,8 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
 
     def test_a_first_address_that_is_a_pattern_ends_the_job_before_the_browser(self):
-        for addresses in ([READ[1], READ[0]], [], [f"http://{SITE_HOST}/account/invoices"]):
+        other_host = [f"https://www.{SITE_HOST}/account/invoices", f"https://www.{SITE_HOST}/account/invoices/*"]
+        for addresses in ([READ[1], READ[0]], [], [f"http://{SITE_HOST}/account/invoices"], other_host):
             job = self.read(addresses=addresses)
             self.assertEqual((job.state, job.reason_code), ("failed", "address_not_approved"), addresses)
             self.assertEqual((self.browser_calls, self.events), ([], []))

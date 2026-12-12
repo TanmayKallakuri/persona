@@ -453,6 +453,9 @@ class KeptSessionBrowserTest(KernelBrowserTest):
             ("no name", {"profile": SimpleNamespace(id="x", name=None)}),
             ("written back when the browser ends", {"profile_save_changes": True}),
             ("written back, as a word", {"profile_save_changes": "true"}),
+            ("no word about writing back", {"profile_save_changes": None}),
+            ("not written back, as a word", {"profile_save_changes": "false"}),
+            ("not written back, as a number", {"profile_save_changes": 0}),
         ):
             fake = self.use(with_profile(**changes))
             with self.assertRaises(BrowserNotRestricted) as raised:
@@ -460,11 +463,46 @@ class KeptSessionBrowserTest(KernelBrowserTest):
                     self.fail("the browser was yielded")
             self.assertEqual(raised.exception.what, "profile", name)
             self.assertEqual(fake.deleted, ["made-up-session"], name)  # it is still deleted
-        # The profile as a dict, and no word about writing back, are confirmed.
-        for changes in ({"profile": {"id": "x", "name": PROFILE}}, {"profile_save_changes": None}):
-            self.use(with_profile(**changes))
-            with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
-                self.assertEqual(cdp_url, CDP_URL)
+        # A reply that leaves the field out altogether confirms nothing either.
+        left_out = with_profile()
+        del left_out.profile_save_changes
+        self.use(left_out)
+        with self.assertRaises(BrowserNotRestricted) as raised:
+            with kernel_browser(KEY, list(HOSTS), PROFILE):
+                self.fail("the browser was yielded")
+        self.assertEqual(raised.exception.what, "profile")
+        # The profile as a dict is read like an object.
+        self.use(with_profile(profile={"id": "x", "name": PROFILE}))
+        with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
+            self.assertEqual(cdp_url, CDP_URL)
+
+    def test_an_error_from_the_delete_does_not_replace_what_happened_inside(self):
+        for name, answer, make in (
+            ("a reading browser", with_profile(), lambda: kernel_browser(KEY, list(HOSTS), PROFILE)),
+            ("a restricted browser", reply(), lambda: kernel_browser(KEY, list(HOSTS))),
+            ("a mapping browser", reply(network=None), lambda: kernel_browser(KEY)),
+            ("the welcome's browser", reply(), lambda: signin_browser(KEY, list(HOSTS))),
+        ):
+            fake = self.use(answer)
+            fake.browsers.delete_by_id = self.failing_delete(fake)
+            with make():
+                pass  # leaving the block deletes the browser, and the delete fails
+            self.assertEqual(fake.calls[-1], "delete", name)
+        # What the block raised is what leaves it, not the delete's error.
+        fake = self.use(reply())
+        fake.browsers.delete_by_id = self.failing_delete(fake)
+        with self.assertRaises(KeyError):
+            with signin_browser(KEY, list(HOSTS)):
+                raise KeyError("what happened inside")
+        self.assertEqual(fake.calls, ["create", "delete"])
+
+    @staticmethod
+    def failing_delete(fake):
+        def delete(session_id):
+            fake.calls.append("delete")
+            raise kernel_error(503)
+
+        return delete
 
     def test_a_browser_asked_for_without_a_profile_must_not_show_one(self):
         self.use(with_profile())
