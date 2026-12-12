@@ -20,9 +20,9 @@ chat applies the backend while you build.
 - The database records a stop for a user and a site when an `account_reader` job ends
   `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or
   `page_block_not_set`. A stop stays until a founder clears it.
-- `start` of an `account_reader` job for a stopped site is refused: status 400,
+- `start_job` of an `account_reader` job for a stopped site is refused: status 400,
   `{"error": "this site is stopped"}`.
-- `finish` that carries events together with the code `page_block_lost` or
+- `finish_job` that carries events together with the code `page_block_lost` or
   `page_block_not_set` is refused: status 400.
 - New op `clear_stop`: `{"op": "clear_stop", "user_id", "site", "cleared_by"}` gives
   `{"cleared": n}`.
@@ -75,7 +75,7 @@ Files: `persona/dream.py`, `persona/reading.py`, `persona/runner.py`, `persona/e
    once, the way a timeout stops it. The job ends `failed` with `page_block_lost`.
 3. **Nothing is kept from a job with no guard.** When a job ends `page_block_lost` or
    `page_block_not_set`: no extractor call is made, the held pages are dropped, the job
-   returns no events, and `finish` is sent with no events. The trace rows stay.
+   returns no events, and `finish_job` is sent with no events. The trace rows stay.
 4. **Same-name lines.** A name that stands on k lines of the page may be kept k times at
    most. The first keeps today's key. The i-th, from the second on, gets `<key>:<i>`.
    An item the model lists more often than the page shows it is still dropped.
@@ -91,7 +91,7 @@ Files: `persona/dream.py`, `persona/reading.py`, `persona/runner.py`, `persona/e
    line when the list is not empty: `Stopped sites: <keys>`.
 
 Tests: each rule above, and these in particular. A guard that turns unhealthy during the
-walk: the worker is stopped, zero extractor calls, zero events, `finish` carries none. The
+walk: the worker is stopped, zero extractor calls, zero events, `finish_job` carries none. The
 existing test that expects events after a lost guard is replaced. `signin_rejected`,
 `no_login_stored` and an unknown code get no second attempt; `worker_no_result` gets one.
 A stopped site is skipped although its earlier jobs are in another dream. Two lines with

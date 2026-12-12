@@ -239,31 +239,33 @@ This answers the question that had been open for days.
   one publish, C the repo checks itself). New page: `docs/steps/step-j-persona-page.html`
   (git blob `7d166a3`), checked in Chrome with sample, missing, hostile and empty data.
   The paste was handed to Phoenix at 5:20 pm. Nothing has to be bought for this step.
-- BACKEND PART 1 DONE at 5:45 pm Pacific: migration `event_labels_and_publish`, version
-  `20261212012154` (12 in the database), rollback test passed ("refused 26 of 26 |
-  problems: none", test at `docs/planning/harness/step-j/labels_test.sql`), applied,
-  function bodies match the file byte for byte, events 200, old 35 traits untouched and
-  hidden from `read` until the first publish. Edge Function `persona` is version 2 with
-  the ops `inputs`, `labels`, `publish`, `read`. It was pasted by hand from
-  `/tmp/jb/persona_index.ts`; the paste was not machine-compared with the file, so the
-  first HTTP call is the real check. Branch `step-j-backend` holds both, no pull request
-  yet (open it after part 2). BACKEND PART 2 (the stops, contract 1) is NOT started.
-- BACKEND STILL TO DO by the planning chat, both contracts are written in the brief:
-  1. `dream`: table of stops per user and site; a stop recorded when an account_reader
-     job ends blocked, or failed with signin_rejected, page_block_lost or
-     page_block_not_set; `start` refused for a stopped site; `finish` refused when it
-     carries events with one of the two guard codes; `stopped_sites` in every state
-     reply; op `clear_stop`. Read `job_start`, `job_finish` and `dream_state` first
-     (triggers on `jobs` may be the smallest change).
-  2. `persona`: table of labels per event, maker and version (state labelled, sensitive
-     or unknown; nothing but the state stored for a sensitive search); ops `inputs`
-     (pages of 200, with the stored label), `labels`, `publish` (one transaction:
-     coverage floor of 80%, counted traits over searches not left out, evidence checked
-     against the labels, both makers replaced together) and `read` with `left_out`;
-     `compute` and `store` removed once the new code is merged.
-  Each as a migration tested in a rolled-back transaction, then applied, then the Edge
-  Function, then a `step-j-backend` pull request. Tell Phoenix a red ROLLBACK_OK result
-  is the test rolling itself back.
+- BACKEND DONE at 5:26 pm Pacific (clock checked), pull request 24 (`step-j-backend`,
+  head `b5165e3`), open, not merged:
+  1. Migration `event_labels_and_publish`, version `20261212012154`: tables
+     `event_labels` and `persona_published`; functions `persona_searches`,
+     `persona_events` (narrowed by the transaction setting `persona.label_scope`),
+     `trait_inputs_page`, `labels_store`, `persona_publish`, `persona_read_scoped`.
+     Rollback test: "refused 26 of 26 | problems: none"
+     (`docs/planning/harness/step-j/labels_test.sql`).
+  2. Migration `site_stops`, version `20261212012548`: table `site_stops`, trigger
+     `jobs_stop_guard` on `jobs`, `dream_state` now wraps `dream_state_base` and adds
+     `stopped_sites`, `site_stop_clear`. Rollback test: "refused=4 of 4 | problems: none".
+  3. 13 migrations in the database. Function bodies match the files byte for byte.
+     200 events, 35 old traits (hidden from `read` until the first publish), 0 labels,
+     0 stops, 8 jobs, 7 dreams.
+  4. Edge Functions: `persona` version 2 (ops `inputs`, `labels`, `publish`, `read`) and
+     `dream` redeployed with `clear_stop`. Both were pasted by hand from the files in
+     `/tmp/jb/`; the paste was not machine-compared, so the first HTTP calls are the
+     real check. The trait script on main now fails with a 400 until step J's code is
+     merged (it calls `compute`).
+  5. The brief's contract uses the real op names `start_job` and `finish_job` (fixed
+     after the first push; Claude Code may have read the first wording).
+- NEXT: wait for Claude Code's pull request for `step-j` (number in chat, report in the
+  pull request). Review it like step I: diff scope, page blob `7d166a3`, three suites
+  here, a dry run of the new trait script against a made-up endpoint that keeps the new
+  rules, planted faults. Then the live step on Phoenix's word (traits run, then one
+  dream on the practice store), database check by count and shape, then merge the code
+  pull request and pull request 24 on his yes by number.
 - Also open from the plan, step 1: check which Supabase keys the functions use (the
   functions read `SUPABASE_SECRET_KEYS.default`, else the old service role key) and move
   to named keys before 31 December.
