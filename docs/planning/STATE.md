@@ -217,7 +217,7 @@ Phoenix, 8:58 am: "check now". His laptop was connected again.
 - Spec: row K in the build-order table, a "Step K is merged" paragraph on the main tab,
   the plan tab's status line. `docs/planning/PLAN.md` has the same status.
 - The check-in scheduled for 10:30 am (`trig_01CdPhRD1aHe7gU4HrB328UZ`) is no longer
-  needed. Deleting a scheduled task needs his word; asked in the 9:05 am reply.
+  needed. Deleting a scheduled task needs his word; asked in the reply to his 8:58 am message.
 - **Open for the founders:** whether a subject seen in one sitting should count for less.
   No score uses sittings.
 - **Next unblocked work:** none in steps 3, 4 or 5 (they wait on him). The rest of step 6
