@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 5:05 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 5:25 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -227,6 +227,31 @@ This answers the question that had been open for days.
 - After the report: the next code brief (labelling in batches, the two missing tests,
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
+
+## NEXT, asked by Phoenix at 4:52 pm Pacific, 11 December: one combined plan
+
+- His words: "after the reasearch report comes in cmbine everything from that and trrhe
+  md i shared so the plan is clear". So: when the report writer finishes
+  (`/home/claude/reports/Persona buy or build services.md`; all six researchers were back
+  by 5:20 pm and the writer was started then), send him the report file with a short
+  summary, then write ONE plan that merges the research report and the outside review
+  below: what to fix now, what to adopt or buy at each stage, what is his and Sidd's to
+  decide, in order. Put it in the spec doc as a new tab (read the docs guide's
+  `topic.tabs` first) and keep a copy at `docs/planning/PLAN.md` on this branch.
+- Findings from the researchers that change the plan (from their hand-backs, not yet
+  cross-checked): Kernel's managed sign-in has challenge handling and a managed proxy on
+  by default (rule 3) and its browsers carry anti-detection defaults; the Kernel free
+  plan gives 3 sign-in connections and 3 vaults; an SMS or email code always needs the
+  user, so "gives the login once" works only if the first sign-in happens with the user
+  present and a Kernel profile keeps the session; a normal iOS app cannot pull logins
+  from the iPhone's password manager in bulk; Amazon reportedly blocked Meta's agent in
+  September 2026 for storing logins and reading order history (secondary sources);
+  Supabase's old `anon` and `service_role` keys reportedly stop working at the end of
+  2026; Browser Use 1.0 is a rewrite that defaults to its own model gateway and a
+  stealth browser, so stay on 0.13.14; Knot is sales-gated with no public price; eBay
+  has a buyer-orders API with a 90-day lookback; Tinfoil has a decisions endpoint that
+  could replace the big labelling call; no memory product should replace the counted
+  traits.
 
 ## Outside engineering review, brought by Phoenix at 4:45 pm Pacific, 11 December
 
