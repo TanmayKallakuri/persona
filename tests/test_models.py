@@ -62,6 +62,20 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual((provider.name, provider.private, provider.api_key_setting), ("rule", True, None))
         self.assertEqual(models.provider_for("site_mapper").name, "tinfoil")
 
+    def test_the_trait_maker_is_a_role_and_is_private_only(self):
+        models = load_models(environ={})
+        self.assertIn("trait_maker", ROLES)
+        self.assertIn("trait_maker", models.private_only_roles)
+        self.assertEqual(models.model_for("trait_maker").id, "deepseek-v4-1-flash")
+        self.assertTrue(models.provider_for("trait_maker").private)
+        with self.assertRaises(ModelsError):
+            build_models(
+                changed(
+                    private_only_roles=["account_reader", "extractor", "trait_maker"],
+                    roles__trait_maker="model-open",
+                )
+            )
+
     def test_the_provider_facts_are_in_code(self):
         self.assertEqual(
             PROVIDERS["tinfoil"], Provider("tinfoil", private=True, api_key_setting="tinfoil_api_key")

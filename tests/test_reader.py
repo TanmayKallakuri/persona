@@ -1219,6 +1219,7 @@ class ModelsAcceptTheRuleTest(unittest.TestCase):
             "roles": {
                 "main": "rule:first_job", "site_mapper": "model-a",
                 "account_reader": "rule:reader_walk", "extractor": "model-a",
+                "trait_maker": "model-a",
             },
         }  # fmt: skip
         models = build_models(data, environ={})
@@ -1235,6 +1236,7 @@ class ModelsAcceptTheRuleTest(unittest.TestCase):
             "roles": {
                 "main": "rule:reader_walk", "site_mapper": "model-a",
                 "account_reader": "rule:reader_walk", "extractor": "model-a",
+                "trait_maker": "model-a",
             },
         }  # fmt: skip
         with self.assertRaises(ModelsError) as raised:

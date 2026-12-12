@@ -27,3 +27,6 @@
     process fails every request that is not GET, HEAD or OPTIONS. If it cannot be set, or
     is not in place when the read ends, the job fails. It is never switched off, loosened
     or worked around to make a site read.
+13. A trait is stored only with the ids of the events behind it. A model may label an
+    event; it never writes a trait's numbers. Scripts that make or show a persona print
+    counts only, and the page they write stays out of git.

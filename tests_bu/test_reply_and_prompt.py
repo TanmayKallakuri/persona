@@ -44,6 +44,7 @@ MODELS = {
     "roles": {
         "main": "model-a", "site_mapper": "model-a", "account_reader": "model-a",
         "extractor": "model-a",
+        "trait_maker": "model-a",
     },
 }  # fmt: skip
 CDP_URL = "ws://127.0.0.1:9/devtools/browser/made-up"
