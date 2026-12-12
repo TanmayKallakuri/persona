@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 12:58 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 3:13 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -361,6 +361,41 @@ Phoenix, 12:53 pm: "okay so merge and tell me what to do". Pull request 29 merge
   Green on GitHub at `8d5acfe`. NOT MERGED: the session's auto mode refused the merge
   call at 1:05 pm, so Phoenix was asked to say yes to pull request 30 by name. Do not
   merge it any other way. Main `93ec2e8` is green.
+
+### Both merged, a stop on the practice store, review fixes open (3:13 pm, 12 December)
+
+Phoenix, 2:58 pm: "set the laptop setting to be always awake on power if not already,
+then go ahead and merge". Then, 3:03 pm, after eBay showed his keyset as disabled:
+"can we skip ebay for now ?".
+
+- **Laptop power: nothing changed.** On power it was already set never to sleep and never
+  to hibernate. On battery it sleeps after 2 minutes, and it was on battery (32%) when it
+  dropped off twice. It is on power now.
+- **Pull request 30 MERGED** on his yes: main is `4ef5e0b`, equal to the tested branch,
+  green. The laptop's `persona` is on `main` at `4ef5e0b`, 538 tests pass there.
+- **eBay is PARKED (his call).** His production keyset is disabled until he either gives
+  eBay an address for its account-deletion notices or claims an exemption. The exemption's
+  reason is that the app keeps no eBay data, which is not true of an app that stores his
+  orders, so I told him not to claim it. The reader stays in main, unused.
+- **The practice store is STOPPED for his user since 3:00 pm.** I ran the welcome on main
+  as the pending live step. He had not said "check now"; I went on his standing word to
+  keep the build moving. It ended `signin_rejected`: 2.7 s after the form was sent the
+  page was still on `/auth/login` with a password field. The code cannot tell a refused
+  login from a slow answer. Nothing was retried. Only he clears a stop:
+  `python scripts/clear_stop.py --user 582f389f-353a-4cdc-bd07-af3a8bfe7772 --site practicesoftwaretesting`.
+  The connection is still `signed_in` with the profile saved at 11:29 am (account page
+  open). After the stop is cleared the next step is a welcome, then a dream. Before any
+  welcome, check for a running welcome and a recent record. Never two.
+- **Claude Code's review of step L finished at 2:57 pm: "fix first".** One must-fix and
+  four should-fix. All fixed on branch `step-lb`, **pull request 31, OPEN**, head
+  `a7c9255`. Migration `20261212230607_stale_job_keeps_a_fresh_sign_in` APPLIED. Suites
+  545, 44, 71; 12 of 12 planted faults caught. Not run live. Needs his yes to merge.
+  Left as a written limit: the session check trusts that the first approved address is
+  shown only to a signed-in user.
+- The second commit of step L and all of pull request 31 are NOT RUN LIVE. The strict
+  profile check is the one to watch: if Kernel's reply leaves the write-back field out,
+  the job ends `browser_not_restricted` with the word `profile`.
+- Nothing is scheduled.
 
 ## Roles
 
