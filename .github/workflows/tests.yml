@@ -1,0 +1,71 @@
+# The three suites, in the two environments the README describes.
+# No secret is used, and no test calls a model, Kernel or Supabase.
+#
+# The runner is Windows: requirements-bu.lock is the frozen list of the Windows worker
+# environment (it pins pywin32, which has no Linux build), and the commands below are
+# the README's own.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  main:
+    name: Main environment (tests, tests_browser)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install the main environment
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install -e .
+      - name: tests
+        run: .venv/Scripts/python -m unittest discover -s tests
+      # tests_browser skips itself when Chrome cannot be started. Here that must fail.
+      - name: Check that the local Chrome starts
+        run: >
+          .venv/Scripts/python -c "from playwright.sync_api import sync_playwright;
+          p = sync_playwright().start();
+          b = p.chromium.launch(headless=True, channel='chrome');
+          print('Chrome', b.version);
+          b.close();
+          p.stop()"
+      - name: tests_browser
+        run: .venv/Scripts/python -m unittest discover -s tests_browser
+
+  worker:
+    name: Worker environment (tests_bu)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install the worker environment
+        run: |
+          python -m venv .venv-bu
+          .venv-bu/Scripts/python -m pip install -r requirements-bu.lock
+      - name: tests_bu
+        run: .venv-bu/Scripts/python -m unittest discover -s tests_bu
