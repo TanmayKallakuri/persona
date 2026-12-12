@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 2:00 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 2:15 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -78,6 +78,36 @@ merge pull requests 25 and 24.
 - **Open:** plan step 1 (Supabase keys before 31 December; ask before changing anything
   live), then steps 3 to 8. The founders' six open decisions are unanswered. Pull
   request 3 (docs) is open with no instruction to merge.
+
+### Plan step 1, the Supabase keys: code done at 2:10 am Pacific, 12 December; one switch left
+
+Phoenix, 2:01 am: "Go ahead and fix that and show me graphically how things are looking
+right now". Read as the Supabase keys, the last thing named before it.
+
+- **Found.** Supabase's migration guide: the legacy `anon` and `service_role` keys keep
+  working until the end of 2026. The project has a publishable key named `default`. In
+  the gateway's logs (`edge_logs`, fields `request.sb.apikey.apikey.prefix` and
+  `.hash`), all 12 database calls of the step J live run used a new secret key, one key.
+  Check the kind of key only, never print the prefix.
+- **Changed.** Branch `supabase-keys`, pull request 26 (head `f86c6b9`, open): the three
+  functions lose the fallback to `SUPABASE_SERVICE_ROLE_KEY`; `.gitignore` gets
+  `supabase/.temp/`; `supabase/README.md` gets a section "API keys".
+- **Deployed** from that branch's files with the Supabase CLI on his laptop
+  (`supabase functions deploy <name> --project-ref ruvbwscqoueqjmecnrmo --no-verify-jwt
+  --use-api`; CLI 2.90.0, already signed in), after checking that each file's git blob id
+  there equals the commit's. No more hand-pasting of function sources. Versions:
+  persona 3, dream 3, ingest 4, all with JWT checking off.
+- **Checked.** persona `read` 200 (36 traits from 162 events); dream `state` 200
+  (finished, 1 job, 0 stops); ingest with an empty trace list and no run id: 400 with
+  the database's own message, nothing written. Logs after the deploy: 3 database calls,
+  all with the new secret key.
+- **Dropped from the plan:** one key for each function. `SUPABASE_SECRET_KEYS` gives
+  every function every key, so it would protect nothing.
+- **Left:** his yes to merge pull request 26; turning the two legacy keys off in the
+  dashboard (Settings, API Keys; it can be turned back on). Asked at 2:15 am whether to
+  do the switch through his Chrome.
+- His laptop's checkout is on `main` at `8b77091`. `supabase/.temp/` there is the CLI's
+  scratch folder, untracked until pull request 26 merges.
 
 ## Roles
 

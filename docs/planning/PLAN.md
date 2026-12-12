@@ -25,7 +25,7 @@ This merges two documents: the research report (`docs/planning/research/Persona 
 
 ## Order of work
 
-**Status, 12 December.** Step 2, the fixes from the review, is done: built, run live and merged as step J (pull requests 25 and 24, main at `8b77091`). Step 1, the Supabase keys, is not started and is due before 31 December. Steps 3 to 8 are not started.
+**Status, 12 December.** Step 2, the fixes from the review, is done: built, run live and merged as step J (pull requests 25 and 24, main at `8b77091`). Step 1, the Supabase keys: the three functions already use the new secret key (seen in the gateway's logs), the fallback to the legacy key is removed and deployed (pull request 26, open), and the two legacy keys still have to be turned off in the dashboard. One key for each function is dropped from the step: every function is handed every key, so it would protect nothing. Steps 3 to 8 are not started.
 
 1. **Supabase keys, before 31 December.** Supabase documents its old API keys as working until the end of 2026; another of its pages says early 2027. Check which keys the three functions use and move each to its own named key. Free.
 2. **Fix what the review found.** None of this needs a product decision.
