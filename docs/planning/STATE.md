@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 2:11 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 2:55 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -108,6 +108,63 @@ right now". Read as the Supabase keys, the last thing named before it.
   do the switch through his Chrome.
 - His laptop's checkout is on `main` at `8b77091`. `supabase/.temp/` there is the CLI's
   scratch folder, untracked until pull request 26 merges.
+
+### Plan step 1 closed, 2:30 am Pacific, 12 December
+
+Phoenix, 2:13 am: "Keep working", in answer to "Want me to merge pull request 26 into
+main, and turn off the two legacy API keys in your Supabase dashboard through Chrome on
+your laptop?" Read as yes to both, and as a go to carry on down the plan.
+
+- Gateway logs, last 24 hours: 23 database calls, all with the new secret key, none with
+  a legacy key.
+- Pull request 26 merged as `7ab05bc`. Main's tree equals the branch's tree.
+- Legacy keys turned off through Claude in Chrome on his laptop (Settings, API Keys,
+  "View legacy API keys", "Disable JWT-based API keys", type `disable`). The first
+  dialog warned about connected apps: the org's OAuth apps list held one app, Claude.
+  The connector works with the keys off. `get_publishable_keys` shows the legacy key as
+  disabled. All three functions answered as before from his laptop. Re-enable is a
+  button on the same page.
+- Not done: the dashboard says a disabled key stays valid as a JWT. Rotating the JWT
+  secret is separate and untouched.
+- Seen in the dashboard: a banner that legacy keys are retired "in early 2027" (the
+  guide says end of 2026), and a maintenance window on 15 December, about 6:15 am on
+  the dashboard's clock.
+- His laptop: `persona` on `main` at `7ab05bc`, clean.
+
+### Step K, sittings: BUILT, not applied, not published (2:55 am Pacific, 12 December)
+
+Chosen because plan steps 3, 4 and 5 wait on him (decisions and a login stored in
+Kernel; his Amazon "Your Orders" export and eBay keys, since `Downloads\Persona-data`
+holds only `Search History.zip` and `FileDescriptions.csv`; a Modal account). Step 6 is
+the first step with parts that need nothing from him.
+
+- Branch `step-k`, pull request 27 (head `48b742f`), from the planning chat. One pull
+  request for code and backend now.
+- A sitting: a run of searches on one site with no gap over 30 minutes.
+  `persona_sittings(user)`; `trait_inputs_page` gives each search its `sitting`;
+  `traits_compute_behaviour` counts a seventh trait `shopping_sittings` and puts `basis`
+  on `price_when_buying`. Code adds `sittings` to each subject and brand. The check page
+  shows both and loses the "searchs" typo. No score or threshold change.
+- Migration file `supabase/migrations/20261212110000_shopping_sittings.sql`: NOT applied.
+  It was made by patching the live function texts mechanically (`/tmp/k/`). When applied,
+  rename the file to the applied version, then check `md5(prosrc)`:
+  `persona_sittings` `c4f159319e7f86b7cb4a17097139343d`, `trait_inputs_page`
+  `8a6c0585361c5878bddee01112e359f6`, `traits_compute_behaviour`
+  `7937802b17ecff15aa6c33ed51f60a32`.
+- Rolled-back test on the live database, typed as `replace()` on
+  `pg_get_functiondef` so little is retyped: `ROLLBACK_OK rows=167 sittings=68 page=165
+  page_sittings=68 counted 7 traits from 162 searches, value sittings 67,
+  searches_per_sitting 2.42, single 34, longest 13, median_minutes 3.3, problems: none`,
+  and the three md5 values above.
+- Suites 426, 37, 71. Planted faults 11 of 11 (`/tmp/mut/run_k.py`).
+- His data, by count: of the 20 subjects, 9 came up in three or more sittings and 4 came
+  from a single sitting. Whether that should change a score is the founders' call.
+- To finish on his word: apply the migration, rename the file, run
+  `scripts/traits.py` and `scripts/persona_page.py` on his laptop (labels are stored, so
+  no model call is expected: `already labelled: 165`), check the database, merge 27.
+- The page template in `persona/templates/` is now edited directly. There is no
+  `docs/steps` copy for step K.
+- Not started in step 6: Tinfoil's decisions endpoint, validity dates, a second provider.
 
 ## Roles
 
