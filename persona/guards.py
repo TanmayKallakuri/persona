@@ -74,6 +74,10 @@ REASON_CODES = (
     "page_block_not_set",  # signed in: the page block could not be set before the read
     "page_block_lost",  # signed in: the page block was not in place when the read ended
     "write_blocked",  # signed in: the page asked for something other than a read
+    "session_not_signed_in",  # the kept session is no longer signed in: the site waits for the user
+    "no_kept_session",  # no kept session can be loaded for the job's connection
+    "session_error",  # the check of the kept session raised an error
+    "session_not_kept",  # welcome: signed in, and Kernel did not confirm the session was kept
 )
 
 # A visible CAPTCHA frame is a block only when the page shows less other text than this.

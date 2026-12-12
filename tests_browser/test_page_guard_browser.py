@@ -12,10 +12,12 @@ import socket
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import sync_playwright
 
+from persona.browser import open_page
 from persona.page_guard import PageGuardError, page_guard
 
 # Every write the test page makes: the path it asks for and its method.
@@ -181,6 +183,27 @@ class PageGuardBrowserTest(unittest.TestCase):
         for path, method in WRITES.items():
             self.assertIn((method, self.address(path)), refused, path)
         self.assertEqual(count, len(refused))
+        self.assertGreaterEqual(count, len(WRITES))
+        self.assertTrue(healthy)
+
+    def test_5_the_jobs_own_page_helper_opens_a_page_while_the_guard_is_on(self):
+        """Step L: the page block is set before the kept session is checked, so the check's
+        connection opens its page with the block already in place."""
+
+        def read() -> tuple[int, str]:
+            with open_page(self.cdp_url) as page:
+                response = page.goto(f"http://127.0.0.1:{self.port}/page")
+                page.wait_for_timeout(2500)
+                return response.status, page.locator("h1").inner_text()
+
+        with page_guard(self.cdp_url) as guard:
+            # The job's main thread runs no Playwright of its own when it opens the page.
+            # This test's thread does (it launched Chrome), so the helper runs on another.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                status, heading = pool.submit(read).result(timeout=120)
+            healthy, count = guard.healthy(), guard.refused_count
+        self.assertEqual((status, heading), (200, "Account"))  # the read went through
+        self.assertEqual(self.server.writes(), {})  # and no write did
         self.assertGreaterEqual(count, len(WRITES))
         self.assertTrue(healthy)
 

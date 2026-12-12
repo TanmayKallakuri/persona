@@ -332,8 +332,8 @@ class AllowedHostsTest(unittest.TestCase):
 
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 43)
-        self.assertEqual(len(set(REASON_CODES)), 43)
+        self.assertEqual(len(REASON_CODES), 47)
+        self.assertEqual(len(set(REASON_CODES)), 47)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -372,7 +372,7 @@ class ReasonCodesTest(unittest.TestCase):
         self.assertTrue(all(not decision.allowed for decision in decisions))
         self.assertLessEqual(codes, set(REASON_CODES))
         # Every code the pure guards own was produced above. The rest belong to the worker,
-        # to sign-in and to the signed-in reader.
+        # to sign-in, to the signed-in reader and to the kept session.
         worker_codes = {
             "element_not_found", "reply_not_valid", "check_failed", "limit_steps",
             "limit_page_loads",
@@ -388,10 +388,17 @@ class ReasonCodesTest(unittest.TestCase):
             "order_page_not_read", "hosts_not_approved", "browser_not_restricted",
             "page_block_not_set", "page_block_lost", "write_blocked",
         }  # fmt: skip
+        session_codes = (
+            "session_not_signed_in", "no_kept_session", "session_error", "session_not_kept",
+        )  # fmt: skip
         self.assertEqual(
-            REASON_CODES[-3:], ("page_block_not_set", "page_block_lost", "write_blocked")
+            REASON_CODES[-7:-4], ("page_block_not_set", "page_block_lost", "write_blocked")
         )
-        self.assertEqual(codes, set(REASON_CODES) - worker_codes - signin_codes - reader_codes)
+        self.assertEqual(REASON_CODES[-4:], session_codes)
+        self.assertEqual(
+            codes,
+            set(REASON_CODES) - worker_codes - signin_codes - reader_codes - set(session_codes),
+        )
 
 
 if __name__ == "__main__":

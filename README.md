@@ -94,6 +94,8 @@ The first starts a new dream and prints its id. The second picks a dream up agai
 
 A reading job's line now ends with `writes blocked <n>`: the requests the page block refused while the signed-in pages were read.
 
+A dream never signs in. A site that is approved for a signed-in read gets an `account_reader` job only when the dream's user has a signed-in connection to it, made by the welcome (see Sign-in). The job loads the connection's kept session into a restricted browser, sets the page block, and opens the first approved address to check that the session is still signed in. If it is not, the job ends `failed` with `session_not_signed_in`, the connection goes to `needs_sign_in`, and nothing signs in again until the user does. If Kernel holds no kept session for the connection, the job ends `failed` with `no_kept_session`. If the browser starts with a tab that already shows a web page, that page loaded before the page block was set: the job ends `failed` with `page_block_not_set`, nothing is read and the site is stopped. An approved site with no signed-in connection gets no job of either role, and `scripts/dream.py` prints one more line: `Waiting for a sign-in at the welcome: <keys>`.
+
 A site gets at most two attempts at a `site_mapper` job, and none after a job on it ended `done` or `blocked`. An `account_reader` job gets a second attempt only when the first ended `failed` with `worker_no_result`, `reader_not_finished`, `no_page_opened`, `order_page_not_read` or `extract_failed`. Any other code, known or not, gets none.
 
 ### Stops
@@ -110,7 +112,7 @@ It prints `Cleared: <n>`. It is run by a founder only. Coding agents never run i
 
 The page block is checked at least once a second while the worker runs. If it is lost, the worker is stopped at once and the job ends `failed` with `page_block_lost`. Nothing is kept from a job that ends `page_block_lost` or `page_block_not_set`: no extractor call is made and no events are stored. The same holds for a walk that ended `blocked` while the page block was not in place: it stays `blocked` with its code, and nothing is kept. The trace rows stay.
 
-Kernel's reply carries a `proxy` field even for a browser with no proxy. It is accepted when it is empty, when its mode is `direct`, or when its mode is `default` and the same reply shows the CAPTCHA solver off and stealth false. A proxy with an id or a name, or any other mode, fails the check. When a check fails, the job ends `failed` with `browser_not_restricted` and `scripts/dream.py` prints one more line, `Kernel did not confirm: <word>`, where the word is one of `stealth`, `proxy_id`, `proxy (selected)`, `proxy (default)`, `proxy (other)`, `challenge_handling`, `captcha_solver` or `allowed_hosts`. Nothing else from the reply is shown.
+Kernel's reply carries a `proxy` field even for a browser with no proxy. It is accepted when it is empty, when its mode is `direct`, or when its mode is `default` and the same reply shows the CAPTCHA solver off and stealth false. A proxy with an id or a name, or any other mode, fails the check. When a check fails, the job ends `failed` with `browser_not_restricted` and `scripts/dream.py` prints one more line, `Kernel did not confirm: <word>`, where the word is one of `stealth`, `proxy_id`, `proxy (selected)`, `proxy (default)`, `proxy (other)`, `challenge_handling`, `captcha_solver`, `allowed_hosts` or `profile`. Nothing else from the reply is shown. `profile` means the reply did not show the connection's profile loaded, or showed it written back when the browser ends.
 
 ## Sign-in
 
@@ -120,7 +122,17 @@ python scripts/set_login.py --site practicesoftwaretesting
 
 It is run by a person in their own terminal. It asks for the username, the sign-in address, the check address and the password, and saves them in the operating system's credential store (Credential Manager on Windows). The check address is an account page that only a signed-in visitor can stay on. `--delete` removes the site's login.
 
-The rule: sign-in is done by code in the main process, before any worker or model call for that browser. A password is typed only on the host of the sign-in address saved with the login. It is never printed, logged, stored, put in an error or passed to a model. Coding agents never run `scripts/set_login.py`, never pipe input into it, and never read a password from the login store.
+The user signs in once, at the welcome. On a founder's laptop the welcome is a script that stands in for the screen in the app:
+
+```
+python scripts/welcome.py --user <uuid> --site practicesoftwaretesting
+```
+
+It makes the user's connection to the site, signs in once by code in a restricted browser with the saved login, moves the tab to a blank page, and keeps the signed-in session in the connection's Kernel profile. A session is never saved with a page of the site open: if the tab cannot be moved, the outcome is `session_not_kept`. It prints two lines: `Welcome sign-in: <site>, <outcome>, steps <n>` and `Connection status: <status>`. One pass, no second try. When the site blocks the sign-in or rejects the login, the site is stopped for the user, one more line says so, and the welcome is refused for that site until a founder clears the stop. A sign-in that asks for a one-time code ends `unexpected_mfa` and stops the site: the script has no way to take a code.
+
+The rule: sign-in is done only by the welcome, by code in the main process, with no worker, no gateway and no model. A password is typed only on the host of the sign-in address saved with the login. It is never printed, logged, stored, put in an error or passed to a model. Coding agents never run `scripts/set_login.py`, never pipe input into it, and never read a password from the login store. A kept session lives only in its connection's Kernel profile: it is loaded only into a restricted browser, it is written only by the welcome, and it is never downloaded or printed.
+
+The laptop's saved login is still found by its site key alone, so one laptop serves one user's logins. It is read only by the welcome script.
 
 `scripts/page_block_check.py` is a live check, signed out, that the page block works on Kernel: a restricted browser, the block set, and a GET, a POST and a DELETE asked from a listed page.
 

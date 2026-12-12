@@ -1,0 +1,132 @@
+"""Step L: the welcome sign-in for one site. It is the one time a login is typed.
+
+On a founder's laptop it stands in for the screen in the app where the user signs in. The
+login comes from the laptop's login store. It is typed once, by code, in a restricted
+browser, with no worker, no gateway and no model. When the site shows the user signed in,
+the browser's session is kept in the connection's Kernel profile, and dreams read with
+that kept session from then on. A dream never signs in.
+
+One pass, never repeated by code. When the site blocks the sign-in or rejects the login,
+the backend opens a stop, and it refuses a welcome for that site until a founder clears it.
+
+The password is in nothing this module returns, prints or sends.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any, Callable
+
+from persona.browser import (
+    PROFILE_NAME,
+    BrowserConnectError,
+    BrowserNotRestricted,
+    SessionNotKept,
+    open_page,
+    signin_browser,
+)
+from persona.config import Config
+from persona.dream_store import DreamStore, DreamStoreError
+from persona.guards import allowed_hosts_ok, host_of
+from persona.login_store import LoginStoreError
+from persona.mapping import SITES
+from persona.signin import SIGNED_IN, sign_in, web_page_open
+
+_CODE = re.compile(r"[a-z0-9_]{1,40}")
+
+
+def _code(value: object) -> str:
+    """A status or outcome from a reply, when it has the shape of one. Otherwise unknown."""
+    return value if isinstance(value, str) and _CODE.fullmatch(value) else "unknown"
+
+
+def _left_the_site(page) -> bool:
+    """Move the tab to a blank page and say whether no tab shows a web page any more. The
+    kept session is saved with no page open, so a browser that loads it starts on a blank
+    tab and opens the site only after the page block is set."""
+    try:
+        page.goto("about:blank")
+        return not web_page_open(page)
+    except Exception:
+        return False
+
+
+def run_welcome(
+    config: Config,
+    store: DreamStore,
+    logins,
+    user_id: str,
+    site: str,
+    browser: Callable = signin_browser,
+    page: Callable = open_page,
+    signin: Callable = sign_in,
+    new_run_id: Callable[[], str] = lambda: str(uuid.uuid4()),
+    out: Callable[[str], Any] = print,
+) -> int:
+    """Sign the user in to the site once and keep the session. Returns the exit code:
+    0 when the session is kept and recorded, 1 otherwise. logins is the login store."""
+    try:
+        opened = store.connection_open(user_id, site)
+    except DreamStoreError as error:
+        out(f"The dream endpoint replied {error.status}: {error.text}")
+        out("Stopped. Nothing was opened.")
+        return 1
+    connection_id = opened.get("connection_id")
+    profile_name = opened.get("profile_name")
+    hosts = opened.get("allowed_hosts")
+    if (
+        not isinstance(connection_id, str)
+        or not connection_id
+        or not isinstance(profile_name, str)
+        or not PROFILE_NAME.fullmatch(profile_name)
+        or not allowed_hosts_ok(hosts)
+    ):
+        out("The reply to connection_open cannot be used. Stopped. Nothing was opened.")
+        return 1
+
+    try:
+        login = logins.get(site)
+    except LoginStoreError:
+        login = None  # a saved login that cannot be read is no login
+    if login is None:
+        out(f"No login is saved for {site}. A founder saves one with scripts/set_login.py.")
+        return 1
+
+    steps: list[dict] = []
+    try:
+        with browser(config.kernel_api_key, hosts) as restricted:
+            try:
+                with page(restricted.cdp_url) as signin_page:
+                    signed = signin(signin_page, login, host_of(SITES[site]))
+                    left = signed.outcome == SIGNED_IN and _left_the_site(signin_page)
+                outcome, steps = signed.outcome, signed.steps
+            except BrowserConnectError:
+                outcome, left = "signin_error", False
+            # Playwright has disconnected: the save restarts the browser.
+            if outcome == SIGNED_IN:
+                try:
+                    if not left:
+                        raise SessionNotKept()  # a session is never saved with a page open
+                    restricted.keep(profile_name)
+                except SessionNotKept:
+                    outcome = "session_not_kept"
+    except BrowserNotRestricted as error:
+        out("Kernel did not confirm a browser restricted to the approved hosts.")
+        what = getattr(error, "what", None)
+        if what:
+            out(f"Kernel did not confirm: {what}")  # a fixed word, nothing from the reply
+        out("Stopped. Nothing was opened.")
+        return 1
+
+    try:
+        recorded = store.connection_signin(connection_id, new_run_id(), outcome, steps)
+    except DreamStoreError as error:
+        out(f"The dream endpoint replied {error.status}: {error.text}")
+        out(f"The sign-in ended {_code(outcome)} and was not recorded.")
+        return 1
+    out(f"Welcome sign-in: {site}, {_code(outcome)}, steps {len(steps)}")
+    out(f"Connection status: {_code(recorded.get('status'))}")
+    if recorded.get("stopped") is True:
+        out("The site is now stopped for this user. Only a founder clears a stop.")
+    return 0 if outcome == SIGNED_IN else 1

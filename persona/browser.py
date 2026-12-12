@@ -1,20 +1,47 @@
 """Starts one Kernel cloud browser the way scripts/hello.py does, and always deletes it.
-Also the one place that connects Playwright to that browser for the sign-in by code."""
+Also the one place that connects Playwright to that browser, for the welcome sign-in by
+code and for the check of a kept session.
+
+A kept session is a Kernel profile named for a connection. It is loaded only into a
+restricted browser, and it is written only by keep(), after a welcome sign-in."""
 
 from __future__ import annotations
 
 import os
+import re
 from contextlib import contextmanager
 from typing import Iterator
 
-from kernel import APIError, Kernel
+from kernel import APIError, Kernel, NotFoundError
 from playwright.sync_api import sync_playwright
 
 from persona.guards import allowed_hosts_ok
 
 
+# The name of a connection's Kernel profile: fixed by the database when the connection is made.
+PROFILE_NAME = re.compile(r"persona-[0-9a-f]{32}")
+
+
 class BrowserConnectError(RuntimeError):
     """Playwright could not connect to the Kernel browser."""
+
+
+class NoKeptSession(RuntimeError):
+    """Kernel holds no profile for the connection. The text is fixed."""
+
+    def __init__(self) -> None:
+        super().__init__("Kernel holds no kept session for this connection.")
+
+
+class SessionNotKept(RuntimeError):
+    """The browser's session was not saved to the connection's profile. The text is fixed
+    apart from the HTTP status code: nothing else from Kernel's reply."""
+
+    def __init__(self, status: int | None = None) -> None:
+        text = "Kernel did not keep the session."
+        if status is not None:
+            text += f" HTTP {status}."
+        super().__init__(text)
 
 
 class BrowserNotRestricted(RuntimeError):
@@ -94,10 +121,21 @@ def _open_not_confirmed(browser) -> str | None:
     return None
 
 
-def _not_confirmed(browser, allowed_hosts: list[str]) -> str | None:
+def _profile_not_confirmed(browser, profile_name: str | None) -> bool:
+    """Whether Kernel's reply fails to confirm the profile that was asked for: that one
+    loaded and not written back when the browser ends, or none at all."""
+    profile = getattr(browser, "profile", None)
+    if profile_name is None:
+        return profile is not None
+    if _field(profile, "name") != profile_name:
+        return True
+    return getattr(browser, "profile_save_changes", None) not in (False, None)
+
+
+def _not_confirmed(browser, allowed_hosts: list[str], profile_name: str | None = None) -> str | None:
     """For a restricted browser: the fixed word for what Kernel's reply does not confirm,
-    or None when it confirms the host list, no proxy, no stealth, no solver and no
-    challenge handling."""
+    or None when it confirms the host list, no proxy, no stealth, no solver, no challenge
+    handling and the profile that was asked for."""
     if getattr(browser, "stealth", None) is not False:
         return "stealth"
     if getattr(browser, "proxy_id", None) is not None:
@@ -119,18 +157,58 @@ def _not_confirmed(browser, allowed_hosts: list[str]) -> str | None:
     if set(hosts) != set(allowed_hosts):
         return "allowed_hosts"
     private = getattr(network, "private_hosts", None)
-    if private is None or (isinstance(private, (list, tuple)) and len(private) == 0):
+    if not (private is None or (isinstance(private, (list, tuple)) and len(private) == 0)):
+        return "allowed_hosts"
+    if _profile_not_confirmed(browser, profile_name):
+        return "profile"
+    return None
+
+
+def _status_of(error: APIError) -> int | None:
+    """The HTTP status of an error from Kernel, or None. Nothing else of it is kept: the
+    SDK's error holds Kernel's error body."""
+    status = getattr(error, "status_code", None)
+    if isinstance(status, bool) or not isinstance(status, int):
         return None
-    return "allowed_hosts"
+    return status
+
+
+def _create_restricted(kernel, allowed_hosts: list[str], profile_name: str | None = None):
+    """Ask Kernel for a restricted browser and return its reply, unchecked."""
+    asked: dict = {
+        "headless": True,
+        "captcha_solver": {"enabled": False},
+        "network": {"allowed_hosts": list(allowed_hosts), "private_hosts": []},
+    }
+    if profile_name is not None:
+        # Loaded, and not written back when the browser ends.
+        asked["profile"] = {"name": profile_name, "save_changes": False}
+    try:
+        # No stealth argument: it is deprecated and cannot sit beside the solver setting.
+        return kernel.browsers.create(**asked)
+    except APIError as error:
+        raise BrowserNotRestricted(_status_of(error)) from None
 
 
 @contextmanager
-def kernel_browser(api_key: str, allowed_hosts: list[str] | None = None) -> Iterator[str]:
+def kernel_browser(
+    api_key: str, allowed_hosts: list[str] | None = None, profile_name: str | None = None
+) -> Iterator[str]:
     """Yield the browser's CDP URL. The URL carries a credential: never print or log it.
 
     With allowed_hosts the browser is restricted: Kernel's egress refuses every other
     host. It is yielded only when Kernel's reply confirms that; if not, BrowserNotRestricted
-    is raised. With no allowed_hosts the browser is not restricted (mapping jobs)."""
+    is raised. With no allowed_hosts the browser is not restricted (mapping jobs).
+
+    With profile_name the connection's kept session is loaded into the restricted browser.
+    Nothing the browser does is written back to it. NoKeptSession is raised when Kernel
+    holds no profile of that name. A profile is never loaded into a browser with no host
+    list."""
+    if profile_name is not None:
+        if allowed_hosts is None:
+            raise ValueError("a kept session is loaded only into a restricted browser")
+        if not isinstance(profile_name, str) or not PROFILE_NAME.fullmatch(profile_name):
+            raise NoKeptSession()
     if allowed_hosts is None:
         kernel = Kernel(api_key=api_key)
         # Headless, stealth off. With stealth off Kernel adds no proxy and no CAPTCHA solver.
@@ -150,24 +228,60 @@ def kernel_browser(api_key: str, allowed_hosts: list[str] | None = None) -> Iter
     if not allowed_hosts_ok(allowed_hosts):
         raise BrowserNotRestricted()
     kernel = Kernel(api_key=api_key)
+    if profile_name is not None:
+        try:
+            kernel.profiles.retrieve(profile_name)
+        except NotFoundError:
+            raise NoKeptSession() from None
+        except APIError as error:
+            raise BrowserNotRestricted(_status_of(error)) from None
+    browser = _create_restricted(kernel, allowed_hosts, profile_name)
     try:
-        # No stealth argument: it is deprecated and cannot sit beside the solver setting.
-        browser = kernel.browsers.create(
-            headless=True,
-            captcha_solver={"enabled": False},
-            network={"allowed_hosts": list(allowed_hosts), "private_hosts": []},
-        )
-    except APIError as error:
-        status = getattr(error, "status_code", None)
-        if isinstance(status, bool) or not isinstance(status, int):
-            status = None
-        # The SDK's error holds Kernel's error body, so it is not shown.
-        raise BrowserNotRestricted(status) from None
+        what = _not_confirmed(browser, allowed_hosts, profile_name)
+        if what is not None:
+            raise BrowserNotRestricted(what=what)
+        yield browser.cdp_ws_url
+    finally:
+        kernel.browsers.delete_by_id(browser.session_id)
+
+
+class SigninBrowser:
+    """The restricted browser of a welcome sign-in. cdp_url carries a credential: never
+    print or log it."""
+
+    def __init__(self, kernel, session_id: str, cdp_url: str) -> None:
+        self._kernel = kernel
+        self._session_id = session_id
+        self.cdp_url = cdp_url
+
+    def keep(self, profile_name: str) -> None:
+        """Save the browser's session to the connection's profile, replacing what it held.
+        Call it after Playwright has disconnected: the save restarts the browser. Raises
+        SessionNotKept when Kernel does not confirm the save."""
+        if not isinstance(profile_name, str) or not PROFILE_NAME.fullmatch(profile_name):
+            raise SessionNotKept()
+        try:
+            profile = self._kernel.browsers.save_profile(self._session_id, name=profile_name)
+        except APIError as error:
+            raise SessionNotKept(_status_of(error)) from None
+        if _field(profile, "name") != profile_name:
+            raise SessionNotKept()
+
+
+@contextmanager
+def signin_browser(api_key: str, allowed_hosts: list[str]) -> Iterator[SigninBrowser]:
+    """Yield a restricted browser with no profile loaded, for the welcome sign-in. It is
+    yielded only when Kernel's reply confirms the restriction, and it is always deleted.
+    Its session is kept only when keep() is called."""
+    if not allowed_hosts_ok(allowed_hosts):
+        raise BrowserNotRestricted()
+    kernel = Kernel(api_key=api_key)
+    browser = _create_restricted(kernel, allowed_hosts)
     try:
         what = _not_confirmed(browser, allowed_hosts)
         if what is not None:
             raise BrowserNotRestricted(what=what)
-        yield browser.cdp_ws_url
+        yield SigninBrowser(kernel, browser.session_id, browser.cdp_ws_url)
     finally:
         kernel.browsers.delete_by_id(browser.session_id)
 
