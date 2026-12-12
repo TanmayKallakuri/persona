@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 2:55 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 2:28 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -109,7 +109,7 @@ right now". Read as the Supabase keys, the last thing named before it.
 - His laptop's checkout is on `main` at `8b77091`. `supabase/.temp/` there is the CLI's
   scratch folder, untracked until pull request 26 merges.
 
-### Plan step 1 closed, 2:30 am Pacific, 12 December
+### Plan step 1 closed, 2:17 am Pacific, 12 December
 
 Phoenix, 2:13 am: "Keep working", in answer to "Want me to merge pull request 26 into
 main, and turn off the two legacy API keys in your Supabase dashboard through Chrome on
@@ -131,7 +131,7 @@ your laptop?" Read as yes to both, and as a go to carry on down the plan.
   the dashboard's clock.
 - His laptop: `persona` on `main` at `7ab05bc`, clean.
 
-### Step K, sittings: BUILT, not applied, not published (2:55 am Pacific, 12 December)
+### Step K, sittings: BUILT, not applied, not published (2:28 am Pacific, 12 December)
 
 Chosen because plan steps 3, 4 and 5 wait on him (decisions and a login stored in
 Kernel; his Amazon "Your Orders" export and eBay keys, since `Downloads\Persona-data`
