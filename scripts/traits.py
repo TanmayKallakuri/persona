@@ -1,9 +1,10 @@
-"""Step I: make a user's traits from their stored searches.
+"""Step J: label a user's stored searches and publish their traits.
 
     python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 
-In order: the database counts the behaviour traits, the searches are read, one model call
-labels them, code makes the subject and brand traits, and they are stored. It prints
+In order: every page of the searches is read, those with no stored label are labelled in
+chunks by a model and each chunk's labels are stored, code makes the subject and brand
+traits, and one publish counts the behaviour traits and stores them all. It prints
 counts only: never a search, a subject or a brand.
 """
 
@@ -18,7 +19,17 @@ from persona.gateway import caller_for
 from persona.models import ModelsError, load_models
 from persona.persona_store import PersonaStore, PersonaStoreError
 from persona.spend import SpendGuard
-from persona.traits import ROLE, label_searches, traits_from_labels
+from persona.traits import (
+    CHUNK_SEARCHES,
+    LABEL_VERSION,
+    MAX_BRAND_CHARS,
+    ROLE,
+    Labels,
+    clean_label,
+    label_searches,
+    most_used,
+    traits_from_labels,
+)
 
 
 def uuid_text(value: str) -> str:
@@ -30,6 +41,46 @@ def uuid_text(value: str) -> str:
 
 def count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def left_out(value: object) -> int:
+    """The searches left out: a number, or the sum of the numbers of an object."""
+    if isinstance(value, dict):
+        return sum(count(number) for number in value.values())
+    return count(value)
+
+
+def read_searches(store: PersonaStore, user_id: str, tz: str, maker: str) -> list[dict]:
+    """Every page of inputs, oldest first."""
+    searches: list[dict] = []
+    page = 0
+    while True:
+        reply = store.inputs(user_id, tz, maker, LABEL_VERSION, page)
+        found = reply.get("searches")
+        if not isinstance(found, list) or not all(
+            isinstance(s, dict) and isinstance(s.get("id"), str) for s in found
+        ):
+            raise PersonaStoreError(200, "the reply holds no list of searches")
+        searches.extend(found)
+        page += 1
+        if page >= count(reply.get("pages")):
+            return searches
+
+
+def stored_label(search: dict) -> tuple[str, str | None, str | None] | None:
+    """The search's stored label as state, subject and brand. None when it carries none,
+    or one that does not fit the label rule: that search is labelled again."""
+    label = search.get("label")
+    if not isinstance(label, dict):
+        return None
+    state = label.get("state")
+    if state in ("sensitive", "unknown"):
+        return state, None, None
+    subject = clean_label(label.get("subject"))
+    if state != "labelled" or subject is None:
+        return None
+    brand = clean_label(label.get("brand"))
+    return state, subject, brand if brand is not None and len(brand) <= MAX_BRAND_CHARS else None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -54,39 +105,85 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     store = PersonaStore(config.ingest_url, config.ingest_token)
+    maker = f"model:{model.id}"
 
     try:
-        counted = store.compute(args.user, args.tz)
-        print(f"Counted traits: {count(counted.get('traits'))} from {count(counted.get('searches'))} searches")
-        searches = store.inputs(args.user, args.tz).get("searches")
-        if not isinstance(searches, list) or not all(
-            isinstance(s, dict) and isinstance(s.get("id"), str) for s in searches
-        ):
-            raise PersonaStoreError(200, "the reply holds no list of searches")
-        print(f"Searches read for labelling: {len(searches)}")
+        searches = read_searches(store, args.user, args.tz, maker)
+        # Every label in hand, by each search's place in the list.
+        labels = Labels()
+        in_use: dict[str, int] = {}
+        to_label: list[int] = []
+        for i, search in enumerate(searches):
+            stored = stored_label(search)
+            if stored is None:
+                to_label.append(i)
+                continue
+            state, subject, brand = stored
+            if state == "sensitive":
+                labels.sensitive.add(i)
+            elif state == "labelled":
+                labels.subjects[i] = subject
+                in_use[subject] = in_use.get(subject, 0) + 1
+                if brand is not None:
+                    labels.brands[i] = brand
+        print(f"Searches read: {len(searches)}, already labelled: {len(searches) - len(to_label)}")
 
-        call = label_searches(guard, model, caller, searches)
-        if call.code is not None:
-            print(f"Labelling failed: {call.code}")
-            return 1
-        labels = call.labels
+        calls = labelled_now = sensitive_now = unknown_now = 0
+        tokens_in = tokens_out = 0
+        cost_usd = 0.0
+        for start in range(0, len(to_label), CHUNK_SEARCHES):
+            places = to_label[start : start + CHUNK_SEARCHES]
+            chunk = [searches[i] for i in places]
+            call = label_searches(guard, model, caller, chunk, most_used(in_use))
+            if call.code is not None:
+                print(f"Labelling failed: {call.code}")
+                return 1
+            calls += 1
+            tokens_in += call.tokens_in
+            tokens_out += call.tokens_out
+            cost_usd += call.cost_usd
+            to_store = []
+            for j, i in enumerate(places):
+                entry = {"id": searches[i]["id"], "state": "unknown", "subject": None, "brand": None}
+                if j in call.labels.sensitive:
+                    entry["state"] = "sensitive"
+                    labels.sensitive.add(i)
+                    sensitive_now += 1
+                elif j in call.labels.subjects:
+                    subject = call.labels.subjects[j]
+                    entry.update(state="labelled", subject=subject, brand=call.labels.brands.get(j))
+                    labels.subjects[i] = subject
+                    in_use[subject] = in_use.get(subject, 0) + 1
+                    if entry["brand"] is not None:
+                        labels.brands[i] = entry["brand"]
+                    labelled_now += 1
+                else:
+                    unknown_now += 1
+                to_store.append(entry)
+            store.labels(args.user, maker, LABEL_VERSION, to_store)
         print(
-            f"Labelled: {len(labels.subjects)}, left out as sensitive: {len(labels.sensitive)}, "
-            f"not labelled: {len(labels.not_labelled)}"
+            f"Labelled now: {labelled_now} in {calls} calls, sensitive: {sensitive_now}, "
+            f"not labelled: {unknown_now}"
         )
+
+        covered = len(labels.subjects) + len(labels.sensitive)
+        if covered * 5 < len(searches) * 4:  # less than 80%
+            print(f"Not published: labels cover {covered} of {len(searches)} searches")
+            return 1
         traits = traits_from_labels(searches, labels)
         interests = sum(1 for trait in traits if trait["kind"] == "interest")
         print(f"Subject traits: {interests}, brand traits: {len(traits) - interests}")
-        # An empty list is still stored: the new set replaces the old.
-        stored = store.store(args.user, f"model:{model.id}", traits)
-        print(f"Stored: {count(stored.get('stored'))} labelled traits")
+        # An empty list is still published: the new set replaces the old.
+        published = store.publish(args.user, args.tz, maker, LABEL_VERSION, traits)
+        print(
+            f"Published: {count(published.get('counted'))} counted and "
+            f"{count(published.get('stored'))} labelled traits from "
+            f"{count(published.get('searches'))} searches, {left_out(published.get('left_out'))} left out"
+        )
     except PersonaStoreError as error:
         print(f"The backend refused the call: {error.status}")
         return 1
-    print(
-        f"Model: {model.id}, tokens {call.tokens_in} in {call.tokens_out} out, "
-        f"cost ${call.cost_usd:.6f}"
-    )
+    print(f"Model: {model.id}, tokens {tokens_in} in {tokens_out} out, cost ${cost_usd:.6f}")
     return 0
 
 

@@ -9,13 +9,19 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from persona.gateway import ModelCallTimeout, ModelCaller
 from persona.models import Model
 from persona.spend import SpendGuard
 
 ROLE = "trait_maker"
+
+# The version of the label rule. Labels are stored for one maker and one version.
+LABEL_VERSION = 2
+# How many searches one label call holds, and how many subjects in use it is shown.
+CHUNK_SEARCHES = 40
+MAX_SUBJECTS_SHOWN = 60
 
 MIN_INTEREST_SEARCHES = 3
 MIN_BRAND_SEARCHES = 2
@@ -41,6 +47,8 @@ SYSTEM_MESSAGE = """You label shopping searches. Each line of the user's message
 For every line give four things. i: the line's number. subject: what the person was shopping for, as a general product subject of one to three lowercase English words, such as "running shoes", "phone chargers" or "desk lamps". brand: a brand name, only if those exact words are in the line; otherwise null. sensitive: true if the search is about health or a medical need, sex or sexuality, religion, politics, money trouble, or anything else a person would likely want kept private; otherwise false.
 
 Use the same subject for searches about the same kind of thing. Do not add lines and do not skip lines."""
+
+SUBJECTS_MESSAGE = "Subjects already used for this person. Reuse one when it fits: "
 
 SCHEMA_NAME = "search_labels"
 LABELS_SCHEMA = {
@@ -75,16 +83,32 @@ def _keywords(search: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def messages_for(searches: list) -> list[dict]:
-    """What the trait maker is sent: the system message, and one line for each search."""
+def messages_for(searches: list, subjects: Iterable = ()) -> list[dict]:
+    """What the trait maker is sent: the system message, the subjects in use when there
+    are any, and one line for each search. The subjects come most used first; each goes
+    through clean_label and the first 60 are shown."""
     lines = []
     for i, search in enumerate(searches):
         words = "".join(ch if ch.isprintable() else " " for ch in _keywords(search))
         lines.append(f"{i}: {words[:MAX_KEYWORD_CHARS]}")
-    return [
-        {"role": "system", "content": SYSTEM_MESSAGE},
-        {"role": "user", "content": "\n".join(lines)},
-    ]
+    messages = [{"role": "system", "content": SYSTEM_MESSAGE}]
+    shown: list[str] = []
+    for subject in subjects:
+        label = clean_label(subject)
+        if label is not None and label not in shown:
+            shown.append(label)
+    if shown:
+        messages.append(
+            {"role": "system", "content": SUBJECTS_MESSAGE + "; ".join(shown[:MAX_SUBJECTS_SHOWN])}
+        )
+    messages.append({"role": "user", "content": "\n".join(lines)})
+    return messages
+
+
+def most_used(counts: dict[str, int]) -> list[str]:
+    """The subjects in use, most used first. Of two used as often, the name that comes
+    first in the alphabet."""
+    return sorted(counts, key=lambda subject: (-counts[subject], subject))
 
 
 def clean_label(value: object) -> str | None:
@@ -191,7 +215,7 @@ def _traits(searches: list, by_search: dict[int, str], kind: str, least: int, mo
 
 
 def traits_from_labels(searches: list, labelled: Labels) -> list[dict]:
-    """The list for store: interests, then brands, each with the ids of its searches."""
+    """The list for publish: interests, then brands, each with the ids of its searches."""
     total = len(labelled.subjects)
     return _traits(
         searches, labelled.subjects, "interest", MIN_INTEREST_SEARCHES, MAX_INTERESTS, total
@@ -200,7 +224,7 @@ def traits_from_labels(searches: list, labelled: Labels) -> list[dict]:
 
 @dataclass
 class LabelCall:
-    """The one label call for a list of searches."""
+    """The one label call for a chunk of searches."""
 
     code: str | None  # None when the call worked, else one of the three label codes
     labels: Labels = field(default_factory=Labels)
@@ -209,16 +233,20 @@ class LabelCall:
     cost_usd: float = 0.0
 
 
-def label_searches(guard: SpendGuard, model: Model, caller: ModelCaller, searches: list) -> LabelCall:
-    """One model call through the spend guard. It never raises: a call that fails comes
-    back with its code. With no searches it makes no call."""
+def label_searches(
+    guard: SpendGuard, model: Model, caller: ModelCaller, searches: list, subjects: Iterable = ()
+) -> LabelCall:
+    """One model call through the spend guard, for one chunk of searches. subjects are the
+    subjects in use, most used first. It never raises: a call that fails comes back with
+    its code. With no searches it makes no call."""
+    subjects = list(subjects)
     call = LabelCall(None)
     if not searches:
         return call
     try:
         response: Any = guard.call(
             model,
-            lambda: caller(model.id, messages_for(searches), LABELS_SCHEMA, SCHEMA_NAME),
+            lambda: caller(model.id, messages_for(searches, subjects), LABELS_SCHEMA, SCHEMA_NAME),
         )
         call.tokens_in = response.usage.prompt_tokens
         call.tokens_out = response.usage.completion_tokens

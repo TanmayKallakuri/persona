@@ -1,4 +1,4 @@
-"""Step I and its follow-up: the persona check view in a real browser, offline.
+"""Steps I and J: the persona check view in a real browser, offline.
 
 Run in the main environment: python -m unittest discover -s tests_browser
 
@@ -193,6 +193,80 @@ class PersonaPageTest(PersonaPageCase):
         self.assertEqual(self.cards(page), (1, 0, 0))
         self.assertEqual(page.locator("#behaviour .card .row").count(), 5)
         self.assertIn("<img src=x onerror=window.HACKED=1>", page.locator("#behaviour .card").inner_text())
+
+
+class LeftOutTest(PersonaPageCase):
+    PLAIN = "Left out of every trait: practice sites used for testing, searches a model marked sensitive, and searches it could not label."
+
+    def with_left_out(self, value: object) -> dict:
+        persona = persona_of([trait("interest:desk lamps", "interest")])
+        persona["left_out"] = value
+        return persona
+
+    def elements(self, page) -> int:
+        return page.evaluate("document.querySelectorAll('*').length")
+
+    def test_1_the_sample_persona_draws_six_counted_cards(self):
+        sample = sample_persona()
+        self.assertEqual(sample["left_out"], {"sensitive": 5, "unknown": 2, "unlabelled": 0})
+        page = self.open(sample)
+        self.assertEqual(self.errors, [])
+        self.assertEqual(page.locator("#behaviour .card").count(), 6)
+
+    def test_2_the_left_out_line_shows_its_three_numbers(self):
+        page = self.open(sample_persona())
+        self.assertEqual(
+            page.locator("#leftout").text_content(),
+            "Left out of every trait: practice sites used for testing, 5 searches a model marked "
+            "sensitive, 2 it could not label and 0 not labelled yet.",
+        )
+        page = self.open(self.with_left_out({"sensitive": 1, "unknown": 40, "unlabelled": 317}))
+        self.assertEqual(self.errors, [])
+        self.assertEqual(
+            page.locator("#leftout").text_content(),
+            "Left out of every trait: practice sites used for testing, 1 search a model marked "
+            "sensitive, 40 it could not label and 317 not labelled yet.",
+        )
+
+    def test_3_a_persona_with_no_left_out_keeps_the_plain_line(self):
+        page = self.open(persona_of([trait("interest:desk lamps", "interest")]))
+        self.assertEqual(self.errors, [])
+        self.assertEqual(page.locator("#leftout").text_content(), self.PLAIN)
+
+    def test_4_the_page_shows_no_dollar_sign(self):
+        page = self.open(sample_persona())
+        self.assertEqual(self.errors, [])
+        self.assertNotIn("$", page.locator("body").inner_text())
+        card = page.locator("#behaviour .card", has_text="Highest price paid after a search")
+        self.assertEqual(card.count(), 1)
+        self.assertEqual(card.locator(".big").text_content(), "24.50")
+        self.assertIn("The export records no currency.", card.inner_text())
+        # No title or other attribute holds one either.
+        self.assertNotIn("$", page.evaluate("document.body.outerHTML.split('<script')[0]"))
+
+    def test_5_a_hostile_left_out_sets_nothing_and_adds_no_element(self):
+        markup = "<img src=x onerror=window.HACKED=1><script>window.HACKED=1</script>"
+        plain = self.elements(self.open(self.with_left_out({"sensitive": 5, "unknown": 2, "unlabelled": 0})))
+        zeros = (
+            "Left out of every trait: practice sites used for testing, 0 searches a model marked "
+            "sensitive, 0 it could not label and 0 not labelled yet."
+        )
+        for hostile, line in (
+            (markup, self.PLAIN),
+            ({"sensitive": markup, "unknown": markup, "unlabelled": markup}, zeros),
+            ({"sensitive": {"toString": markup}, "unknown": [markup], markup: markup}, zeros),
+            ([markup, markup, markup], zeros),
+            (7, self.PLAIN),
+            (None, self.PLAIN),
+        ):
+            page = self.open(self.with_left_out(hostile))
+            self.assertIsNone(page.evaluate("window.HACKED === undefined ? null : window.HACKED"))
+            self.assertEqual(self.errors, [], repr(hostile)[:40])
+            self.assertEqual(self.elements(page), plain, repr(hostile)[:40])
+            self.assertEqual(page.locator("img").count(), 0)
+            self.assertEqual(page.locator("script").count(), 2)
+            self.assertEqual(page.locator("#leftout *").count(), 0)
+            self.assertEqual(page.locator("#leftout").text_content(), line)
 
 
 if __name__ == "__main__":

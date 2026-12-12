@@ -65,19 +65,29 @@ class PersonaStore:
             raise PersonaStoreError(200, "the reply is not a JSON object")
         return reply
 
-    def compute(self, user_id: str, tz: str) -> dict:
-        """Count the behaviour traits inside the database."""
-        return self._call({"op": "compute", "user_id": user_id, "tz": tz})
+    def inputs(self, user_id: str, tz: str, maker: str, version: int, page: int) -> dict:
+        """One page of the user's searches for labelling: 200 a page, oldest first, pages
+        from 0. Each carries its slot, the part of the week it fell in by the clock in tz,
+        and its label as stored for that maker and version, or null."""
+        return self._call(
+            {"op": "inputs", "user_id": user_id, "tz": tz, "maker": maker, "version": version, "page": page}
+        )
 
-    def inputs(self, user_id: str, tz: str) -> dict:
-        """The user's searches for labelling: at most 400, oldest first. Each carries its
-        slot, the part of the week it fell in by the clock in tz."""
-        return self._call({"op": "inputs", "user_id": user_id, "tz": tz})
+    def labels(self, user_id: str, maker: str, version: int, labels: list) -> dict:
+        """Store at most 200 labels for that maker and version. A label for an id replaces
+        an earlier one."""
+        return self._call(
+            {"op": "labels", "user_id": user_id, "maker": maker, "version": version, "labels": labels}
+        )
 
-    def store(self, user_id: str, maker: str, traits: list) -> dict:
-        """Replace every model-made trait of the user with the list sent."""
-        return self._call({"op": "store", "user_id": user_id, "maker": maker, "traits": traits})
+    def publish(self, user_id: str, tz: str, maker: str, version: int, traits: list) -> dict:
+        """In one transaction the database counts the behaviour traits and replaces them
+        and the labelled traits sent. If anything is refused, nothing changes."""
+        return self._call(
+            {"op": "publish", "user_id": user_id, "tz": tz, "maker": maker, "version": version, "traits": traits}
+        )
 
     def read(self, user_id: str) -> dict:
-        """The persona object: sources and traits, each trait with its evidence."""
+        """The persona object: sources, traits, each trait with its evidence, and how many
+        searches were left out."""
         return self._call({"op": "read", "user_id": user_id})

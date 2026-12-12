@@ -1,4 +1,4 @@
-"""Step I: the persona endpoint's four calls. No network."""
+"""Step J: the persona endpoint's four calls. No network."""
 
 import json
 import unittest
@@ -34,13 +34,19 @@ class PersonaStoreTest(unittest.TestCase):
     def test_each_call_sends_its_body_once_with_the_token_as_the_header_value(self):
         store = self.store()
         traits = [{"kind": "interest", "name": "interest:desk lamps"}]
+        labels = [
+            {"id": "a", "state": "labelled", "subject": "desk lamps", "brand": None},
+            {"id": "b", "state": "sensitive", "subject": None, "brand": None},
+        ]
         calls = (
-            (lambda: store.compute(USER, "America/Los_Angeles"),
-             {"op": "compute", "user_id": USER, "tz": "America/Los_Angeles"}),
-            (lambda: store.inputs(USER, "America/Los_Angeles"),
-             {"op": "inputs", "user_id": USER, "tz": "America/Los_Angeles"}),
-            (lambda: store.store(USER, "model:model-a", traits),
-             {"op": "store", "user_id": USER, "maker": "model:model-a", "traits": traits}),
+            (lambda: store.inputs(USER, "America/Los_Angeles", "model:model-a", 2, 3),
+             {"op": "inputs", "user_id": USER, "tz": "America/Los_Angeles", "maker": "model:model-a",
+              "version": 2, "page": 3}),
+            (lambda: store.labels(USER, "model:model-a", 2, labels),
+             {"op": "labels", "user_id": USER, "maker": "model:model-a", "version": 2, "labels": labels}),
+            (lambda: store.publish(USER, "America/Los_Angeles", "model:model-a", 2, traits),
+             {"op": "publish", "user_id": USER, "tz": "America/Los_Angeles", "maker": "model:model-a",
+              "version": 2, "traits": traits}),
             (lambda: store.read(USER), {"op": "read", "user_id": USER}),
         )  # fmt: skip
         for call, body in calls:
@@ -50,11 +56,23 @@ class PersonaStoreTest(unittest.TestCase):
                 self.sent, [("https://backend.example/functions/v1/persona", TOKEN, body)]
             )
 
-    def test_inputs_sends_exactly_op_user_id_and_tz(self):
-        self.store().inputs("u", "America/Los_Angeles")
+    def test_the_first_page_of_inputs_is_page_0(self):
+        self.store().inputs("u", "America/Los_Angeles", "model:model-a", 2, 0)
         self.assertEqual(
-            self.sent[0][2], {"op": "inputs", "user_id": "u", "tz": "America/Los_Angeles"}
-        )
+            self.sent[0][2],
+            {"op": "inputs", "user_id": "u", "tz": "America/Los_Angeles", "maker": "model:model-a",
+             "version": 2, "page": 0},
+        )  # fmt: skip
+
+    def test_compute_and_store_are_gone(self):
+        store = self.store()
+        self.assertFalse(hasattr(store, "compute"))
+        self.assertFalse(hasattr(store, "store"))
+
+    def test_an_empty_trait_list_is_still_sent_to_publish(self):
+        self.store().publish(USER, "UTC", "model:model-a", 2, [])
+        self.assertEqual(self.sent[0][2]["traits"], [])
+        self.assertEqual(self.sent[0][2]["op"], "publish")
 
     def test_the_default_post_sends_the_token_in_the_x_ingest_token_header(self):
         seen = {}
@@ -78,7 +96,7 @@ class PersonaStoreTest(unittest.TestCase):
     def test_a_400_raises_with_the_error_text_and_one_try(self):
         self.answer = (400, json.dumps({"error": f"a trait name is given twice {TOKEN}"}))
         with self.assertRaises(PersonaStoreError) as raised:
-            self.store().store(USER, "model:model-a", [])
+            self.store().publish(USER, "UTC", "model:model-a", 2, [])
         self.assertEqual(raised.exception.status, 400)
         self.assertEqual(raised.exception.text, "a trait name is given twice <token redacted>")
         self.assertNotIn(TOKEN, str(raised.exception))
@@ -97,13 +115,13 @@ class PersonaStoreTest(unittest.TestCase):
         for text in ("[1, 2]", "not json", '"text"', "null", ""):
             self.answer = (200, text)
             with self.assertRaises(PersonaStoreError, msg=text) as raised:
-                self.store().inputs(USER, "UTC")
+                self.store().inputs(USER, "UTC", "model:model-a", 2, 0)
             self.assertEqual(raised.exception.status, 200)
 
     def test_a_transport_error_raises_with_status_0_and_no_token(self):
         self.answer = httpx.ConnectError(f"cannot reach the host with {TOKEN}")
         with self.assertRaises(PersonaStoreError) as raised:
-            self.store().compute(USER, "UTC")
+            self.store().labels(USER, "model:model-a", 2, [])
         self.assertEqual(raised.exception.status, 0)
         self.assertEqual(raised.exception.text, "the connection failed (ConnectError)")
         self.assertNotIn(TOKEN, str(raised.exception))
