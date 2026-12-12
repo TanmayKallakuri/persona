@@ -225,6 +225,16 @@ Inside `persona_publish` and `persona_read_scoped` the setting `persona.label_sc
 
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, on the founder's real searches with made-up labels, by count and shape only: 165 searches with words read on one page; a publish at 60% coverage refused with the stored traits untouched; 26 of 26 bad calls refused (labels of the wrong shape, an id given twice, a stranger's id, a practice-store event, 201 labels, a wrong maker or version, evidence that the labels do not support, a sensitive search as evidence, an unknown time zone, another label version); a publish with two traits gave 6 counted and 2 labelled traits from 159 searches with 5 sensitive and 3 unknown left out; no left-out search was among any trait's evidence or in what `read` returned; an empty publish cleared the labelled traits; a stranger was shown nothing; only the service role can use the new tables and functions; 200 events before and after. After the migration was applied, the six function bodies in the database match this folder's file byte for byte. The `persona` function is deployed as version 2 and has not been called over HTTP yet.
 
+## Stops that outlive a dream (step J)
+
+- `site_stops` keeps one open stop per user and site. A trigger on `jobs` opens it when an `account_reader` job ends `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or `page_block_not_set`.
+- A new `account_reader` job for a stopped site is refused in any dream: `this site is stopped`. Mapper jobs are not affected.
+- A job that ends `page_block_lost` or `page_block_not_set` and has stored events is refused, and the events go with it.
+- Every dream state now carries `stopped_sites`. The old function lives on as `dream_state_base`.
+- Only a person clears a stop: the `dream` endpoint's op `clear_stop` with `user_id`, `site` and `cleared_by`.
+
+Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: a rejected sign-in opened a stop; a second attempt in that dream and a first attempt in a new dream were both refused; the new dream's state listed the stop; a blocked mapper job opened none; clearing needed a name, cleared one and then none; a plain failure opened none; a lost page block with an event was refused with the event gone and the job still running, and the same without events was accepted and opened a stop; a blocked job kept its event and opened a stop. After the migration was applied, the three function bodies match this folder's file byte for byte, and there are 0 stops, 200 events, 8 jobs and 7 dreams as before. The `dream` function is redeployed with `clear_stop` and has not been called over HTTP since.
+
 ## What has been checked
 
 In the database, on 7 December 2026:
