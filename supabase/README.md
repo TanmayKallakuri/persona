@@ -367,6 +367,15 @@ For the persona, on 11 December 2026 (UTC), in a transaction that was rolled bac
 
 After the migration was applied: the six function bodies in the database match this folder's file byte for byte, a second rolled-back check on the live functions gave six traits again, and there are 200 events and no stored trait. The `persona` function is deployed, version 1, with platform JWT checking off. It has not been called over HTTP yet.
 
+## API keys
+
+- The three functions reach the database with the project's secret key named `default`, read from `SUPABASE_SECRET_KEYS`. There is no fallback to the legacy `service_role` key. If the named key is missing, the call fails with `no database secret key named default is available to this function`.
+- Supabase's migration guide says the legacy `anon` and `service_role` keys keep working until the end of 2026. Nothing in this project uses them: the laptop's `.env` holds no Supabase key, and callers send only `x-ingest-token`.
+- Checked on 12 December 2026 in the API gateway's logs, by the kind of key and never by its value. The 12 database calls of the step J live run used a new secret key. So did the 3 made after this change was deployed: persona `read`, dream `state`, and an ingest call that the database refuses before it writes anything.
+- Still to do, in the dashboard, by a founder: turn the legacy keys off under Settings, API Keys. They can be turned back on.
+- One secret key for each function was considered and left out. Every function is handed every key in `SUPABASE_SECRET_KEYS`, so a key of its own would not keep one function's key from another.
+- The functions are deployed from the repo's files with the Supabase CLI, not pasted: `supabase functions deploy <name> --project-ref <ref> --no-verify-jwt --use-api`.
+
 ## Deployment notes
 
 - All three functions are deployed with platform JWT checking off, because each checks `x-ingest-token` itself.

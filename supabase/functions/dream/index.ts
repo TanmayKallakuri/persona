@@ -38,9 +38,8 @@ function databaseSecretKey(): string {
     const keys = JSON.parse(named)
     if (typeof keys.default === 'string') return keys.default
   }
-  const legacy = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
-  if (legacy) return legacy
-  throw new Error('no database secret key is available to this function')
+  // No fallback to the legacy service_role key: Supabase ends the legacy keys with 2026.
+  throw new Error('no database secret key named default is available to this function')
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
