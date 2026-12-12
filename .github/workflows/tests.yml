@@ -8,6 +8,8 @@ name: tests
 
 on:
   pull_request:
+    # A pull request that only changes planning documents runs no tests.
+    paths-ignore: ['docs/**']
   push:
     branches: [main]
 
