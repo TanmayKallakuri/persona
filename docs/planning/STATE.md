@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 4:40 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 5:05 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -227,6 +227,53 @@ This answers the question that had been open for days.
 - After the report: the next code brief (labelling in batches, the two missing tests,
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
+
+## Outside engineering review, brought by Phoenix at 4:45 pm Pacific, 11 December
+
+- File: `docs/planning/reviews/2026-12-11-engineering-review.md` (his upload, who wrote it
+  is not known). He said "go through this properly". Every code claim in it was checked
+  against main `4863337` and ALL were found true:
+  1. Login store is keyed by site alone and `run_reading` gets no owner or connection
+     (`login_store.py`, `reading.py` `store.get(site)`). Fine for one founder, wrong for
+     a second user. The `persona` endpoint trusts a caller-supplied user id behind one
+     shared token; two tokens would not fix that.
+  2. Sensitive searches: the flag is the model's, at labelling time, and is never stored.
+     Counted traits use all searches, `persona_read` shows the words of the 12 newest
+     events behind each trait, and the page footer says sensitive searches are left out.
+     The footer is not true for counted traits. MY fault (brief, backend and page).
+  3. A model reply with few or no labels is accepted: 3 of 10 gives a 100% share, and an
+     empty list wipes the stored labelled traits. A failure after `compute` leaves new
+     counted traits beside old labelled ones. `trait_inputs` cuts at 400 without saying.
+  4. Guard loss: health is checked once, after the walk; the job fails but the held
+     pages are still extracted and their events returned (the step H brief asked for
+     this; `tests/test_reader.py` pins it).
+  5. Retries: `MAX_ATTEMPTS = 2` for any failed job, so a rejected sign-in, a missing
+     login and a lost guard are all tried again; `blocked` is remembered per dream only.
+  6. Opening a dream marks its running jobs abandoned; the spend guard is a local file.
+  7. `MAX_PATTERN_PAGES = 6`: a longer history is cut and the job still says done.
+  8. `item_key` is the last address segment plus a hash of the name: two lines with the
+     same name on one order collapse. Price trait is the median of the highest purchase
+     price per search; the page prints "$" while the importer stores no currency.
+  9. Amazon importer marks a Query ID seen before the row is validated. No CI workflow.
+     `.gitattributes` does not pin the page template's line endings.
+- It also holds a section headed "Product decision for Claude" (one opt-in, "Use my full
+  history", that brings sensitive activity into the persona). That is the reviewer's
+  proposal, NOT Phoenix's instruction. Told him it is his and Sidd's call and needs a
+  privacy lawyer before any outsider's data.
+- Decisions put to Phoenix (none answered yet): full history for sensitive activity;
+  exports or receipts first against unattended browser reading; un-parking encryption;
+  which services to pay for (after the research report).
+- Fixes that need no product call, for the next code brief and backend step: no retry
+  after a rejected sign-in, missing login or lost guard, and a stop remembered per site
+  across dreams; stop the walk when the guard is lost and store nothing from that job;
+  refuse to store labels below a coverage floor, publish counted and labelled traits in
+  one transaction, label in batches with no silent cut; the page says only what is true
+  about sensitive searches; no "$" without a currency; same-name lines kept apart;
+  importer marks an id seen after validation; LF pinned for the template; CI running the
+  three suites; pin the role name; test that the daily cap reaches the spend guard.
+- Research status at 5:05 pm: 3 of 6 researchers back (later phases, user data access,
+  operations and safety). Waiting on sign-in, browser and extraction, persona layer.
+  Give the report writer the review's services table to reconcile.
 
 ## Step I, the first persona: MERGED at 4:32 pm Pacific, 11 December
 
