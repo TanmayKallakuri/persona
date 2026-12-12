@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 9:30 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 10:53 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -257,6 +257,24 @@ Phoenix, 9:28 am: "Keep merging and cancel the check in and do u need anything f
   keys and a user token in `.env`; a Modal account; and, once the sign-in decisions are
   made, the practice store's test login stored in Kernel by him.
 - Nothing is in flight. Main `98e60ac`, 14 migrations, persona published with 37 traits.
+
+### Two decisions answered by Phoenix, 10:51 am, 12 December
+
+- **Stealth:** "by stealth I meant that it shoudl not bother user and should do everything
+  during the dreaming phase". So his word means quiet for the user, not hidden from
+  sites. Rule 3 stays as written.
+- **Sign-in:** "the user sign in should only be once during the welcome and we take the
+  most like 98% of the information like asking for sms access to look for login codes".
+  Told him: an iPhone app cannot read text messages (Apple's support engineers, Apple's
+  one-time-code page); Android gives one message per consent. So codes are entered at the
+  welcome with the user present and sessions are kept. An authenticator secret or email
+  access are the two ways a code can be handled later without the user; both wait on the
+  encryption work.
+- **Modal, asked by him:** Starter is $0 plus compute with $30 of credit a month, 3 seats,
+  5 deployed crons, 1 day of logs. Team is $250 plus compute with $100 of credit,
+  unlimited seats and crons, 30 days of logs, static IP proxy. CPU $0.0000131 a core a
+  second, memory $0.00000222 a GiB a second (pricing page, read 12 December).
+- Recorded under the decisions table in `PLAN.md` and in the spec's plan tab.
 
 ## Roles
 
