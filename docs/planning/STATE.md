@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 1:44 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 2:00 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -33,9 +33,51 @@ to write the code itself. He answered "go ahead keep going".
   hand-pasted sources start. No call with the token yet.
 - Database unchanged: events 200, traits 35, labels 0, published 0, stops 0, jobs 8,
   dreams 7.
-- NOT done: the live step (trait run, check page, one dream on the practice store). It
-  waits on Phoenix's word and on where it runs. After it: database check by count and
-  shape, then his yes to merge pull requests 25 and 24, then row J in the spec.
+- The live step and the merge followed. See the next section.
+
+### Step J: MERGED at 1:57 am Pacific, 12 December
+
+Phoenix's word, 1:45 am: "yes go ahead MAKE NO MISTAKES ULTRATHINK", to this question: run
+the live step on his laptop in `C:\Users\ktanm\persona` (pull `step-j`, the trait run, the
+check page, one dream on the practice store with one job) and, if it comes back clean,
+merge pull requests 25 and 24.
+
+- **How it was run.** Through Desktop Commander on his laptop (`start_process`, PowerShell;
+  `cmd` for the test suite). His checkout was on `step-j` at `f6524c0`, clean. Pulled to
+  `888c9ea` with `--ff-only`. The main suite passed there (421). Proxy and certificate
+  variables were cleared in each command's own process (rule 9). `.env` was never read or
+  printed, `out/persona.html` was never opened, and neither `set_login.py` nor
+  `clear_stop.py` was run. Words to avoid in a Desktop Commander command, because it blocks
+  them: `format`, `net`, `sc`, `reg`.
+- **Trait run, 1:48 am, exit 0, 82 s:** `Searches read: 165, already labelled: 0`,
+  `Labelled now: 160 in 5 calls, sensitive: 5, not labelled: 0`,
+  `Subject traits: 20, brand traits: 10`,
+  `Published: 6 counted and 30 labelled traits from 162 searches, 5 left out`.
+- **Page, exit 0, 1 s:** `Wrote out\persona.html: 36 traits from 162 events`.
+- **Dream `d3385588-cc3a-4ab8-9a76-9461898d6777`, 1:50 am, exit 0, 111 s:** one
+  `account_reader` job on the practice store, done: steps 46, page loads 7, pages read 6,
+  items kept 13, writes blocked 14. `Events: received 13, inserted 13, duplicates 0`.
+- **Database after it, by count and shape:** labels 165 (160 labelled, 5 sensitive,
+  `model:deepseek-v4-1-flash` version 2, no sensitive row holds text); one
+  `persona_published` row; traits 36 (6 counted, 20 subjects, 10 brands), all from this
+  run, 695 evidence ids, none on a sensitive event, every subject and brand backed by a
+  label that names it; scoped read returns 36; events 213 (167 Amazon searches, 46
+  practice purchases); jobs 9; dreams 8; stops 0; danger rows 1. The 13 new practice
+  events sit on new invoice addresses: the practice store renews its demo data, and a
+  second read of the same data gave only duplicates on 10 December.
+- **Merge.** Pull request 25 as `debc28c`, then 24 as `8b77091`. Main's tree
+  (`042fee8`) is the tree the three suites passed on before the merge (421, 32, 71). The
+  workflow on main is green. 13 migration files on main match the 13 in the database by
+  version and name. Both function files on main equal the files the deployed sources were
+  pasted from, and every operation except `clear_stop` answered in the live run.
+- **Records.** Pull request 25 has a "Live run" section. The spec has row J in the
+  build-order table, a "Step J is merged" paragraph on the main tab, and a status line in
+  the plan tab. `docs/planning/PLAN.md` has the same status line.
+- **Left as it is:** his laptop's checkout is still on `step-j` at `888c9ea` (same files
+  as main). Worktrees `persona-wt-a`, `-b`, `-c` from Claude Code are still there.
+- **Open:** plan step 1 (Supabase keys before 31 December; ask before changing anything
+  live), then steps 3 to 8. The founders' six open decisions are unanswered. Pull
+  request 3 (docs) is open with no instruction to merge.
 
 ## Roles
 

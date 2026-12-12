@@ -25,6 +25,8 @@ This merges two documents: the research report (`docs/planning/research/Persona 
 
 ## Order of work
 
+**Status, 12 December.** Step 2, the fixes from the review, is done: built, run live and merged as step J (pull requests 25 and 24, main at `8b77091`). Step 1, the Supabase keys, is not started and is due before 31 December. Steps 3 to 8 are not started.
+
 1. **Supabase keys, before 31 December.** Supabase documents its old API keys as working until the end of 2026; another of its pages says early 2027. Check which keys the three functions use and move each to its own named key. Free.
 2. **Fix what the review found.** None of this needs a product decision.
    - No second try after a rejected sign-in, a missing login or a lost guard, and a stop that is remembered per site across runs.
