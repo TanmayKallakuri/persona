@@ -248,6 +248,10 @@ Applied on 12 December 2026 as migration `20261212104256`. It went in as a patch
 
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: a rejected sign-in opened a stop; a second attempt in that dream and a first attempt in a new dream were both refused; the new dream's state listed the stop; a blocked mapper job opened none; clearing needed a name, cleared one and then none; a plain failure opened none; a lost page block with an event was refused with the event gone and the job still running, and the same without events was accepted and opened a stop; a blocked job kept its event and opened a stop. After the migration was applied, the three function bodies match this folder's file byte for byte, and there are 0 stops, 200 events, 8 jobs and 7 dreams as before. The `dream` function is redeployed with `clear_stop` and has not been called over HTTP since.
 
+## eBay (step M)
+
+Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.
+
 ## What has been checked
 
 In the database, on 7 December 2026:

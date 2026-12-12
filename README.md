@@ -69,6 +69,24 @@ python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
 The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
 It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
 
+## eBay orders
+
+`scripts/import_ebay_orders.py` reads the account holder's own eBay orders through eBay's Trading API (the call `GetOrders`, buyer role) and turns each order line into a `purchased` event. It uses no model, no browser and no worker. eBay gives the last 90 days and no further back.
+
+```
+python scripts/import_ebay_orders.py --user <uuid>
+python scripts/import_ebay_orders.py --user <uuid> --send
+python scripts/import_ebay_orders.py --user <uuid> --days 30
+```
+
+Without `--send` it is a dry run: the orders are read and counted and nothing is stored. With `--send` the events are stored for the site `ebay`. A read that is not whole stores nothing: an error from eBay on any page, or more than 50 pages, ends the run.
+
+The token is the account holder's own eBay user token. The account holder puts it in `.env` as `EBAY_USER_TOKEN`. It is sent to `api.ebay.com` in a header and nowhere else, and it is never printed. A user token made in eBay's developer portal lasts about two hours.
+
+eBay's reply also carries the buyer's address, names and email addresses. The collector reads seven elements by name and nothing else: the order's id, status and creation time, and each line's id, title, quantity and price. Only a `Completed` order becomes events. The seller's name is not kept: the merchant is `eBay`. The script prints counts, statuses and eBay's numeric error codes only.
+
+An event's `amount` is the line's price, the price of one unit times the quantity, without shipping or tax. No trait reads `purchased` events yet, so an import does not change the persona.
+
 ## Models
 
 `models.toml` lists the models with their prices and which model each role uses. The roles are `main`, `site_mapper`, `account_reader` and `extractor`. To move a role to another model, change its line under `[roles]`. No code changes.
