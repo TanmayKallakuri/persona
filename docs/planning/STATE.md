@@ -307,6 +307,12 @@ Plan step 3, first half: account connections and kept sessions.
   `out\review-step-l.txt` (Claude Code's review, started 11:33 am), (4) fix what it finds
   or merge pull request 29, (5) put the laptop's `persona` back on `main` and pull.
 - Suites on `6dfe502`: 514, 44, 71. 32 of 32 planted faults caught.
+- A check-in is scheduled for 12:50 pm Pacific, 12 December (`trig_01YR6x4fs9k3PfH2TuAdd6HF`,
+  one time): it tries the laptop once and, if it is online, does the list above. If it is
+  offline it does nothing and schedules nothing more.
+- Not built on purpose: the parser for Amazon's order export. The file's exact column names
+  could not be confirmed from any source read, and they are not guessed. It waits for the
+  export in `Downloads\Persona-data`.
 
 **Step M, pull request 30, branch `step-m`, head `5b6060b`: OPEN.**
 Plan step 4, the eBay part: `persona/collectors/ebay_orders.py` and
