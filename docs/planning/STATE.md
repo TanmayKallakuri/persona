@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 12:03 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 12:58 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -334,6 +334,30 @@ independent of step L.
 - The login returns a `hosted_url` for the user to sign in on, and a `live_view_url`.
 - Still not confirmed: whether a model sees what the user types. Kernel's overview page
   says stored sensitive fields are not put in model context and says nothing on typed ones.
+
+### Pull request 29 MERGED on Phoenix's word (12:58 pm, 12 December)
+
+Phoenix, 12:53 pm: "okay so merge and tell me what to do". Pull request 29 merged at
+`6dfe502`, main is `93ec2e8`, and main's tree equals the branch's. The check-in of
+12:50 pm had found the laptop offline and did nothing. Nothing is scheduled.
+
+- The laptop came back at about 12:53 pm and dropped off again within about three
+  minutes, in the middle of a welcome. That is the second run it has cut. It appears to
+  sleep when he is not at it.
+- A welcome was sent to the laptop at about 12:54 pm and its reply never came. At
+  12:57 pm the database showed no new welcome: the connection is still `signed_in` from
+  11:29 am, 0 stops. The process may be suspended on the laptop and may go on when it
+  wakes. BEFORE running another welcome: look for a running `python` on the laptop and
+  for a welcome recorded in the last few minutes. Never run two.
+- The second commit of step L (a session saved and loaded with no page open) is still
+  NOT RUN LIVE. Next live step, in order: welcome, then dream. The welcome comes first
+  because the kept profile was saved with the account page open.
+- Claude Code's first review produced no review: the file held only start-up warnings,
+  because the laptop slept. It was started again at 12:54 pm, output to
+  `out\review-step-l.txt` and errors to `out\review-step-l.err`. Not read.
+- The laptop's `persona` folder is on `step-l` at `6dfe502`. Put it on `main` and pull.
+- Pull request 30 (step M): main merged in at `8d5acfe`, one conflict in
+  `supabase/README.md` resolved by keeping both sections. 538 tests here.
 
 ## Roles
 
