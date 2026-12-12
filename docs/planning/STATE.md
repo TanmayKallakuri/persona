@@ -1,10 +1,41 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 11:10 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 1:50 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
+
+## Change of working mode: Phoenix, 12 December, 1:28 am Pacific
+
+At about 11:00 pm on 11 December Phoenix said the to and fro between this chat and Claude
+Code was too much and felt like wasted tokens with no output. The planning chat proposed
+to write the code itself. He answered "go ahead keep going".
+
+- The planning chat now writes the code, runs the three suites in its own workspace,
+  pushes the branch and opens or updates the pull request. No brief and no paste.
+- Claude Code is a second reviewer for risky changes only, when Phoenix wants one.
+- Live runs still need the keys on his laptop and his word. Its connected folder is
+  `C:\Users\ktanm\Downloads\Persona-data` only. The repo folder `C:\Users\ktanm\persona`
+  is not connected, and a request for it is made only when he names it.
+- The rules in CLAUDE.md bind the planning chat as they bind any coding agent.
+- Keep reviews proportionate. Report in a few lines.
+
+### Step J follow-up: DONE in code at 1:41 am Pacific, 12 December
+
+- Commit `888c9ea` on `step-j` (pull request 25), on top of `f6524c0`. It is what
+  `docs/steps/step-jb.md` asked for, with one difference: a proxy with an id or a name is
+  named `proxy (selected)`, a proxy name fails like an id, and `direct` and `none` are
+  never named because both are accepted.
+- Suites here: 421, 32 (tests_browser), 71 (tests_bu). Workflow green. 17 of 17 planted
+  faults caught (`/tmp/mut/run_jb.py`).
+- Both Edge Functions answer a GET with their own 405 (function logs, 09:42 UTC), so the
+  hand-pasted sources start. No call with the token yet.
+- Database unchanged: events 200, traits 35, labels 0, published 0, stops 0, jobs 8,
+  dreams 7.
+- NOT done: the live step (trait run, check page, one dream on the practice store). It
+  waits on Phoenix's word and on where it runs. After it: database check by count and
+  shape, then his yes to merge pull requests 25 and 24, then row J in the spec.
 
 ## Roles
 

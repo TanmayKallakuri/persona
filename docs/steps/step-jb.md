@@ -2,6 +2,11 @@
 
 Branch: `step-j`, on top of `f6524c0`. The commit adds to pull request 25.
 
+> Built by the planning chat as commit `888c9ea` on 12 December, after Phoenix moved the
+> coding there. One difference from the text below: a proxy with an id or a name is named
+> `proxy (selected)`, a name fails like an id, and `direct` and `none` are never named.
+> The live step in section 4 has not been run.
+
 ## Why
 
 The review of `f6524c0` passed: three suites here (413, 71, 32), the trait script end to
