@@ -138,7 +138,7 @@ Kernel; his Amazon "Your Orders" export and eBay keys, since `Downloads\Persona-
 holds only `Search History.zip` and `FileDescriptions.csv`; a Modal account). Step 6 is
 the first step with parts that need nothing from him.
 
-- Branch `step-k`, pull request 27 (head `48b742f`), from the planning chat. One pull
+- Branch `step-k`, pull request 27 (head `a942f5b`), from the planning chat. One pull
   request for code and backend now.
 - A sitting: a run of searches on one site with no gap over 30 minutes.
   `persona_sittings(user)`; `trait_inputs_page` gives each search its `sitting`;
@@ -157,6 +157,9 @@ the first step with parts that need nothing from him.
   searches_per_sitting 2.42, single 34, longest 13, median_minutes 3.3, problems: none`,
   and the three md5 values above.
 - Suites 426, 37, 71. Planted faults 11 of 11 (`/tmp/mut/run_k.py`).
+- The workflow failed once on `48b742f` in `test_1_without_the_guard_the_pages_writes_arrive`
+  (a fixed 2.5 second pause; one write was late on GitHub's runner) and passed on a
+  re-run. `a942f5b` makes that control test wait up to 15 seconds for its writes.
 - His data, by count: of the 20 subjects, 9 came up in three or more sittings and 4 came
   from a single sitting. Whether that should change a score is the founders' call.
 - To finish on his word: apply the migration, rename the file, run
