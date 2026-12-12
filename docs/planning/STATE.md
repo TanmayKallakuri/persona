@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 4:00 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 4:25 pm Pacific.
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -207,6 +207,26 @@ This answers the question that had been open for days.
      user's linked merchant accounts, past and ongoing. It would replace browser reading
      for the shops it covers. Price, access for a startup and the full merchant list are
      NOT confirmed.
+
+## In flight: research on what to buy instead of build (started 4:20 pm Pacific, 11 December)
+
+- Phoenix, 4:16 pm: "yeah we can use that and I also meant like something which already
+  exist to strengthen or streamline the pipeline and the features we use (deploy a
+  product researcher for this)". Read as: yes to Kernel's sign-in service; NOT a yes to
+  the merge (told him so; pull requests 23 and 22 still wait for a yes by number).
+- Run with the deep-research skill (coordinator only; do not read its researcher.md or
+  report-writer.md). Title: "Persona buy or build services". Six researchers were sent
+  out, one notes file each, under
+  `/home/claude/research_notes/Persona buy or build services/`:
+  `user_data_access.md`, `signin_credentials.md`, `browser_and_extraction.md`,
+  `operations_and_safety.md`, `persona_layer_and_inference.md`, `later_phases.md`.
+- When they are back: at most one more round of research and only if a gap makes the
+  report incomplete; then ONE report writer (prompt format in the skill, step 6) writing
+  `/home/claude/reports/Persona buy or build services.md`; send that file to Phoenix
+  with a 3 to 5 sentence summary; copy it to `docs/planning/research/` on this branch.
+- After the report: the next code brief (labelling in batches, the two missing tests,
+  and whatever the report changes), and a trial of Kernel's sign-in on the test store.
+  For that trial Phoenix stores the test login in Kernel himself; no password in chat.
 
 ## In flight: step I, the first persona
 
