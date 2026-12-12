@@ -23,3 +23,6 @@ venv/
 
 # Persona pages hold personal data
 out/
+
+# The Supabase CLI's own scratch folder
+supabase/.temp/
