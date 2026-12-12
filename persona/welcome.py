@@ -31,7 +31,7 @@ from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import SITES
-from persona.signin import SIGNED_IN, sign_in
+from persona.signin import SIGNED_IN, sign_in, web_page_open
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 
@@ -39,6 +39,17 @@ _CODE = re.compile(r"[a-z0-9_]{1,40}")
 def _code(value: object) -> str:
     """A status or outcome from a reply, when it has the shape of one. Otherwise unknown."""
     return value if isinstance(value, str) and _CODE.fullmatch(value) else "unknown"
+
+
+def _left_the_site(page) -> bool:
+    """Move the tab to a blank page and say whether no tab shows a web page any more. The
+    kept session is saved with no page open, so a browser that loads it starts on a blank
+    tab and opens the site only after the page block is set."""
+    try:
+        page.goto("about:blank")
+        return not web_page_open(page)
+    except Exception:
+        return False
 
 
 def run_welcome(
@@ -88,12 +99,15 @@ def run_welcome(
             try:
                 with page(restricted.cdp_url) as signin_page:
                     signed = signin(signin_page, login, host_of(SITES[site]))
+                    left = signed.outcome == SIGNED_IN and _left_the_site(signin_page)
                 outcome, steps = signed.outcome, signed.steps
             except BrowserConnectError:
-                outcome = "signin_error"
+                outcome, left = "signin_error", False
             # Playwright has disconnected: the save restarts the browser.
             if outcome == SIGNED_IN:
                 try:
+                    if not left:
+                        raise SessionNotKept()  # a session is never saved with a page open
                     restricted.keep(profile_name)
                 except SessionNotKept:
                     outcome = "session_not_kept"

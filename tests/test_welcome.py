@@ -7,6 +7,7 @@ import io
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import httpx
@@ -63,6 +64,22 @@ def rows(count: int = 5, failed_with: str | None = None) -> list[dict]:
     return made
 
 
+class FakeTab:
+    """The welcome's tab: it records where it is sent."""
+
+    def __init__(self, case, moves: bool = True, raises: bool = False) -> None:
+        self.case, self.moves, self.raises = case, moves, raises
+        self.url = LOGIN.check_url  # where a confirmed sign-in leaves the tab
+        self.context = SimpleNamespace(pages=[self])
+
+    def goto(self, address):
+        self.case.events.append(f"tab sent to {address}")
+        if self.raises:
+            raise RuntimeError(f"made-up failure with {MARKER}")
+        if self.moves:
+            self.url = address
+
+
 class WelcomeCase(unittest.TestCase):
     def setUp(self):
         self.calls: list[dict] = []  # every body the backend got
@@ -71,6 +88,7 @@ class WelcomeCase(unittest.TestCase):
         self.logins = MemoryLoginStore()
         self.logins.set(SITE, LOGIN)
         self.signed = SignInResult(SIGNED_IN, rows())
+        self.tab = FakeTab(self)
         self.open_reply: tuple[int, dict] = (200, {
             "connection_id": CONNECTION, "site": SITE, "profile_name": PROFILE,
             "status": "new", "allowed_hosts": list(HOSTS),
@@ -139,12 +157,13 @@ class WelcomeCase(unittest.TestCase):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
         self.events.append("playwright connected")
         try:
-            yield "the page"
+            yield self.tab
         finally:
             self.events.append("playwright disconnected")
 
     def signin(self, page, login, site_host):
-        self.assertEqual((page, site_host), ("the page", SITE_HOST))
+        self.assertIs(page, self.tab)
+        self.assertEqual(site_host, SITE_HOST)
         self.assertIs(login, LOGIN)
         self.events.append("sign-in")
         return self.signed
@@ -166,7 +185,8 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(
             self.events,
             ["connection opened", "browser started", "playwright connected", "sign-in",
-             "playwright disconnected", "session kept", "browser deleted", "result recorded"],
+             "tab sent to about:blank", "playwright disconnected", "session kept",
+             "browser deleted", "result recorded"],
         )  # fmt: skip
         self.assertEqual(self.browser_calls, [(KEY, HOSTS)])  # restricted to the approved hosts
         self.assertEqual(self.kept, [PROFILE])
@@ -201,6 +221,29 @@ class WelcomeTest(WelcomeCase):
             self.assertEqual(stopped in self.printed, outcome in STOP_OUTCOMES, outcome)
             self.assert_nothing_leaked()
 
+    def test_a_session_is_never_saved_with_a_page_of_the_site_open(self):
+        for name, tab in (
+            ("the tab did not move", FakeTab(self, moves=False)),
+            ("moving the tab raised", FakeTab(self, raises=True)),
+        ):
+            self.setUp()
+            tab.case, self.tab = self, tab
+            self.assertEqual(self.welcome(), 1, name)
+            self.assertNotIn("session kept", self.events, name)
+            self.assertEqual(self.kept, [], name)
+            self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept", name)
+            self.assert_nothing_leaked()
+        # A second tab still on the site counts too.
+        self.setUp()
+        self.tab.context.pages.append(SimpleNamespace(url=f"https://{SITE_HOST}/"))
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
+
+    def test_a_failed_sign_in_leaves_the_tab_where_it_is(self):
+        self.signed = SignInResult("signin_rejected", rows(5, "signin_rejected"))
+        self.assertEqual(self.welcome(), 1)
+        self.assertNotIn("tab sent to about:blank", self.events)
+
     def test_a_session_kernel_did_not_keep_is_recorded_as_not_kept(self):
         self.keeps = False
         self.assertEqual(self.welcome(), 1)
@@ -213,6 +256,7 @@ class WelcomeTest(WelcomeCase):
         self.connects = False
         self.assertEqual(self.welcome(), 1)
         self.assertEqual(self.events, ["connection opened", "browser started", "browser deleted", "result recorded"])
+        self.assertEqual(self.kept, [])
         self.assertEqual(self.recorded()[0]["outcome"], "signin_error")
         self.assertNotIn("trace_steps", self.recorded()[0])
 

@@ -15,7 +15,7 @@ from playwright.sync_api import sync_playwright
 
 from persona import signin
 from persona.login_store import Login
-from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in
+from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
 
 HOST = "shop.test"
 OTHER = "other.test"
@@ -318,6 +318,17 @@ class SessionCheckBrowserTest(BrowserCase):
         self.assertEqual(result.outcome, "http_429")
         _, result = self.check({ORDERS_URL: ORDERS + CAPTCHA_FRAME})
         self.assertEqual((result.outcome, result.danger_kind), ("captcha", "captcha"))
+
+    def test_6_a_new_tab_is_blank_and_a_loaded_one_is_a_web_page(self):
+        page = self.open({ORDERS_URL: ORDERS})
+        self.assertIs(web_page_open(page), False)  # a new tab: about:blank
+        page.goto(ORDERS_URL)
+        self.assertIs(web_page_open(page), True)
+        second = page.context.new_page()
+        page.goto("about:blank")
+        self.assertIs(web_page_open(page), False)
+        second.goto(ORDERS_URL)
+        self.assertIs(web_page_open(page), True)  # any tab of the browser counts
 
     def test_5_the_check_itself_sends_no_write(self):
         self.check({ORDERS_URL: REPORTS})

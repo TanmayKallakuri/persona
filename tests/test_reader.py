@@ -407,6 +407,7 @@ class ReadingCase(unittest.TestCase):
         self.kept = True  # whether Kernel holds a profile of that name
         self.events: list[str] = []  # what happened, in order
         self.checked = SignInResult(SIGNED_IN, check_rows())
+        self.the_page: object = "the page"  # what the page helper yields
         self.worker_result: dict | None = worker_result()
         self.connects = True
         self.run_arguments: dict = {}
@@ -451,7 +452,7 @@ class ReadingCase(unittest.TestCase):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
         self.events.append("playwright connected")
         try:
-            yield "the page"
+            yield self.the_page
         finally:
             self.events.append("playwright disconnected")
 
@@ -479,7 +480,8 @@ class ReadingCase(unittest.TestCase):
             self.events.append("block left")
 
     def check(self, page, address, site_host):
-        self.assertEqual((page, address, site_host), ("the page", READ[0], SITE_HOST))
+        self.assertIs(page, self.the_page)
+        self.assertEqual((address, site_host), (READ[0], SITE_HOST))
         self.assertIn("block entered", self.events)  # the page block is on before a page opens
         self.events.append("session check")
         return self.checked
@@ -705,6 +707,35 @@ class ReadingJobTest(ReadingCase):
         self.checked = SignInResult(NOT_SIGNED_IN, check_rows(NOT_SIGNED_IN))
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
+
+    def test_a_tab_that_already_shows_a_web_page_ends_the_job_before_the_check(self):
+        def browser_with(*addresses):
+            tabs = [SimpleNamespace(url=address) for address in addresses]
+            context = SimpleNamespace(pages=tabs)
+            for tab in tabs:
+                tab.context = context
+            return tabs[0]
+
+        for addresses in (
+            (READ[0],),
+            ("about:blank", f"https://{SITE_HOST}/account"),
+            (f"http://{SITE_HOST}/",),
+            ("HTTPS://other.example/",),
+            ("https://[bad",),
+        ):
+            self.setUp()
+            self.the_page = browser_with(*addresses)
+            job = self.read()
+            self.assertEqual((job.state, job.reason_code), ("failed", "page_block_not_set"), addresses)
+            self.assertNotIn("session check", self.events, addresses)
+            self.assertNotIn("worker", self.events, addresses)
+            self.assertEqual(self.events[-2:], ["block left", "browser deleted"], addresses)
+            self.assertEqual((job.trace_steps, job.events), ([], []), addresses)
+        # Blank tabs, and a browser's own pages, are not web pages.
+        for addresses in (("about:blank",), ("", "chrome://newtab/"), ("about:blank", "data:text/html,x")):
+            self.setUp()
+            self.the_page = browser_with(*addresses)
+            self.assertEqual(self.read().state, "done", addresses)
 
     def test_no_page_is_opened_when_kernel_holds_no_kept_session(self):
         self.kept = False

@@ -203,6 +203,21 @@ def _stayed_open(page, address: str, site_host: str) -> bool:
     )
 
 
+def web_page_open(page) -> bool:
+    """Whether any tab of the page's browser shows a web page: an http or https address.
+    A new browser's blank tab does not count."""
+    context = getattr(page, "context", None)
+    tabs = getattr(context, "pages", None) or [page]
+    for tab in tabs:
+        try:
+            scheme = urlsplit(str(getattr(tab, "url", ""))).scheme
+        except ValueError:
+            return True  # an address that cannot be read is not a blank tab
+        if scheme.lower() in ("http", "https"):
+            return True
+    return False
+
+
 def check_session(page, address: str, site_host: str) -> SignInResult:
     """Open one approved address and say whether the browser's kept session is signed in.
     Nothing is typed and nothing is pressed. The outcome is SIGNED_IN, NOT_SIGNED_IN, a

@@ -10,7 +10,9 @@ The job never signs in and never reads a login. The user signed in at the welcom
 the kept session is no longer signed in, the job ends failed with session_not_signed_in
 and the site waits for the user.
 
-The page block is set before any page is opened and stays until the walk ends. While the
+The page block is set before any page is opened and stays until the walk ends. If the
+browser starts with a tab that already shows a web page, that page loaded before the block
+was set: the job ends failed with page_block_not_set and nothing is read. While the
 worker runs, the main process asks the page block whether it is still in place.
 When it is not, the worker is stopped at once and the job ends failed with page_block_lost.
 Nothing is kept from a read whose page block was not in place when it ended: no extractor
@@ -41,7 +43,7 @@ from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
 from persona.rules import JOB_RULES
 from persona.runner import WorkerRun, run_worker
-from persona.signin import SIGNED_IN, check_session
+from persona.signin import SIGNED_IN, check_session, web_page_open
 from persona.spend import SpendGuard
 
 ROLE = "account_reader"
@@ -145,6 +147,10 @@ def run_reading(
 
         try:
             with page(cdp_url) as check_page:
+                if web_page_open(check_page):
+                    # A tab was already showing a web page: it loaded with the kept session
+                    # and before the page block was set. Nothing is read.
+                    return failed_reading("page_block_not_set")
                 checked = check(check_page, read_addresses[0], host_of(SITES[site]))
         except BrowserConnectError:
             return failed_reading("session_error")

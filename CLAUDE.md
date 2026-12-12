@@ -38,7 +38,8 @@
 15. A kept session lives only in the Kernel profile named for its connection. It is loaded
     only into a browser restricted to the site's approved hosts, and Kernel's reply has to
     confirm the profile. It is written only by the welcome, after a sign-in the site
-    confirmed. It is never downloaded, printed, logged or copied anywhere else. When a
+    confirmed and with no page of the site left open. It is never downloaded, printed,
+    logged or copied anywhere else. When a
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code.

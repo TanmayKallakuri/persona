@@ -16,7 +16,7 @@ from persona import signin
 from persona.config import Config
 from persona.guards import REASON_CODES
 from persona.login_store import SERVICE, KeyringLoginStore, Login, LoginStoreError, MemoryLoginStore
-from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in
+from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -704,6 +704,23 @@ class SessionCheckTest(unittest.TestCase):
         self.assertEqual(result.steps[0]["reason_code"], "session_error")
         self.assertNotIn(MARKER, repr(result))
         self.assertNotIn(MARKER, json.dumps(result.steps))
+
+    def test_a_tab_on_an_http_or_https_address_is_a_web_page_and_a_blank_one_is_not(self):
+        def browser_with(*addresses):
+            tabs = [SimpleNamespace(url=address) for address in addresses]
+            for tab in tabs:
+                tab.context = SimpleNamespace(pages=tabs)
+            return tabs[0]
+
+        for addresses in ((ORDERS_URL,), ("about:blank", SIGNIN_URL), ("http://x.example/",),
+                          ("HTTPS://x.example/",), ("https://[bad",)):  # fmt: skip
+            self.assertIs(web_page_open(browser_with(*addresses)), True, addresses)
+        for addresses in (("about:blank",), ("",), ("chrome://newtab/", "about:blank"),
+                          ("data:text/html,x",), ("chrome-error://chromewebdata/",)):  # fmt: skip
+            self.assertIs(web_page_open(browser_with(*addresses)), False, addresses)
+        # Something with no tabs to ask is judged by its own address, or as blank.
+        self.assertIs(web_page_open(SimpleNamespace(url=ORDERS_URL)), True)
+        self.assertIs(web_page_open("not a page"), False)
 
     def test_the_outcomes_are_listed_reason_codes(self):
         for code in (NOT_SIGNED_IN, "no_kept_session", "session_error", "session_not_kept"):
