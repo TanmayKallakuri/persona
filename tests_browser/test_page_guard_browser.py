@@ -64,6 +64,11 @@ def free_port() -> int:
 class Recorder(ThreadingHTTPServer):
     """Serves the test pages and records (method, path) of every request it receives."""
 
+    # The page opens many connections at once. Python's default is to hold five that are
+    # waiting to be accepted, and Windows refuses the next one outright, so now and then a
+    # write never arrived on GitHub's Windows runner.
+    request_queue_size = 128
+
     def __init__(self):
         self.received: list[tuple[str, str]] = []
         self.lock = threading.Lock()
@@ -141,6 +146,13 @@ class PageGuardBrowserTest(unittest.TestCase):
         try:
             context = browser.contexts[0]
             page = context.pages[0] if context.pages else context.new_page()
+            self.failed_requests = []  # (method, path, the browser's reason), to explain a failure
+            page.on(
+                "requestfailed",
+                lambda request: self.failed_requests.append(
+                    (request.method, request.url.split(str(self.port), 1)[-1], request.failure)
+                ),
+            )
             page.goto(f"http://127.0.0.1:{self.port}/page")
             page.wait_for_timeout(2500)
         finally:
@@ -153,13 +165,12 @@ class PageGuardBrowserTest(unittest.TestCase):
     def test_1_without_the_guard_the_pages_writes_arrive(self):
         self.load_page()
         self.assertIn("/page", self.server.paths("GET"))
-        # Chrome stays open after the test's connection closes, and a slow machine can
-        # deliver the last write late. Wait for it: this test failed once on GitHub's
-        # runner with one write still on its way.
+        # Chrome stays open after the test's connection closes, so give a slow machine a
+        # moment for the last write. If one is still missing, say what the browser reported.
         deadline = time.monotonic() + 15
         while self.server.writes() != WRITES and time.monotonic() < deadline:
             time.sleep(0.1)
-        self.assertEqual(self.server.writes(), WRITES)
+        self.assertEqual(self.server.writes(), WRITES, f"requests the browser reported as failed: {self.failed_requests}")
 
     def test_2_with_the_guard_the_read_arrives_and_no_write_does(self):
         with page_guard(self.cdp_url) as guard:
