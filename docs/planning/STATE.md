@@ -228,6 +228,19 @@ This answers the question that had been open for days.
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
 
+## Rule from Phoenix, 5:09 pm Pacific, 11 December: no vendor contact
+
+- His words: "we are ot contacting anyone we jusyt buy the services rhey provide". So
+  only self-serve services. No sales calls, no applications, no questions to a vendor
+  (that ends the old item "ask Kernel what the session-intel events hold"). What the
+  docs leave open gets settled by testing. Knot and Storelink are out (both start with
+  a sales contact). Anything that needs a form or approval is out unless he says
+  otherwise: Cloudflare's bot submission, Kernel's shared Web Bot Auth token, Stripe's
+  private previews, Visa and Mastercard onboarding, 1Password's partner preview.
+- Read as a rule about vendors. The lawyer and the privacy assessment before any
+  outsider's data stay in the plan; he was told so in one line and has not answered.
+- `PLAN.md` and the spec tab were changed to match (tab rev 4).
+
 ## The combined plan: DONE at 5:08 pm Pacific, 11 December
 
 - `docs/planning/PLAN.md` on this branch is the plan. The same text is the tab

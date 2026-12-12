@@ -4,6 +4,8 @@ The plan is to fix the faults the outside review found, move sign-in onto Kernel
 
 This merges two documents: the research report (`docs/planning/research/Persona buy or build services.md`) and the outside engineering review (`docs/planning/reviews/2026-12-11-engineering-review.md`). The review's code claims were all checked against main and hold. The research rests on vendors' documentation read on 10 and 11 December; no service was tried and no vendor was contacted.
 
+**Rule from Phoenix, 11 December:** Persona only buys services that can be bought directly. Nothing in this plan depends on a sales call, an application or a question to a vendor. Where a vendor's documentation leaves something open, it gets settled by testing.
+
 ## Where things stand
 
 - Proven live: a signed-in, read-only read of a practice store with the host allowlist and the write block on; the Amazon search export loaded (167 searches); the first persona stored (35 traits, each with its events).
@@ -15,10 +17,10 @@ This merges two documents: the research report (`docs/planning/research/Persona 
 |---|---|---|---|
 | 1 | The first way in for data | Both say official exports and APIs first, browser reading second. Trade press reports, not verified at the source, say Amazon blocked another company's agent in September 2026 for not identifying itself, storing customers' logins and reading order history. | Export parsers and the eBay reader get built. No real-site browser run. |
 | 2 | The sign-in promise | A code sent by SMS or email always needs the user, at every vendor looked at. "Gives the login once, then takes no part" holds only if the first sign-in, code included, happens while the user is present at onboarding and the session is kept afterwards. | Sign-in work assumes that shape. |
-| 3 | Kernel's built-in anti-detection | Kernel's sign-in service turns a CAPTCHA solver and a proxy on by default. Both can be turned off, though the exact setting is not confirmed. Every Kernel browser, including the ones Persona runs today, also carries anti-detection settings with no documented off switch. Whether that fits rule 3 is the founders' reading to make. | Solver and proxy stay off. Kernel gets asked about the rest. |
+| 3 | Kernel's built-in anti-detection | Kernel's sign-in service turns a CAPTCHA solver and a proxy on by default. Both can be turned off, though the exact setting is not confirmed. Every Kernel browser, including the ones Persona runs today, also carries anti-detection settings with no documented off switch. Whether that fits rule 3 is the founders' reading to make. | Solver and proxy stay off. The rest is settled by testing on the practice store, not by asking Kernel. |
 | 4 | Sensitive activity | The review proposes one opt-in, "Use my full history", that brings health, money, religion and similar activity into the persona. Today those searches are kept out of subjects and brands only. A privacy lawyer should confirm what consent has to look like before any outsider's data. | Sensitive searches stay out, and the code is made consistent with that. |
 | 5 | Encryption | The review wants it before a pilot. The research's pick is AWS KMS at about $1 a month; commercial vaults start near $995 a month. It was parked on 10 December. | Parked for founder testing. Required before any outsider. |
-| 6 | Knot | The one paid data feed worth a trial: item-level orders from Amazon, Walmart, Target, DoorDash, Uber Eats and others. Access goes through its sales team and no price is published. It also needs the user present to link each store. | Nobody has contacted them. |
+| 6 | Knot | The one paid data feed worth a trial: item-level orders from Amazon, Walmart, Target, DoorDash, Uber Eats and others. Access goes through its sales team and no price is published. It also needs the user present to link each store. | Decided on 11 December: out. It cannot be bought without going through its sales team, and the one alternative with a free tier, Storelink, also starts with a contact form. |
 | 7 | Logins on the iPhone | An app cannot pull logins from the iPhone's password manager in bulk. It can receive one saved login per tap and Face ID. | The iOS design assumes one tap per site. |
 
 ## Order of work
@@ -45,14 +47,14 @@ This merges two documents: the research report (`docs/planning/research/Persona 
 | Kernel Hobbyist | $30 a month | At the fourth sign-in connection or vault |
 | Apple Developer Program | $99 a year | When iOS work starts |
 | AWS KMS | About $1 a month | When encryption starts |
-| Knot | Not known | Only after it answers on price and method |
+| Knot | Not known | Not bought: sold only through its sales team |
 
 Not now: Temporal Cloud, Datadog, a hosted tracing tier, a commercial data vault, a second browser cloud. Browser Use stays on 0.13.14, because version 1.0 is a rewrite that defaults to its own model gateway and a stealth browser.
 
 ## Not confirmed
 
-- **Kernel:** the exact setting that turns the solver and proxy off on a sign-in connection; which model drives its login pages and what it sees; whether its sign-in works behind the host allowlist; whether the baseline anti-detection can be disabled.
+- **Kernel:** the exact setting that turns the solver and proxy off on a sign-in connection; which model drives its login pages and what it sees; whether its sign-in works behind the host allowlist; whether the baseline anti-detection can be disabled. These get settled by testing on the practice store, since no vendor is contacted.
 - **Amazon:** every report comes from trade press or a vendor blog.
 - **Supabase:** its two pages give different cutoff dates.
-- **Knot:** price, minimums, how it handles bot checks, how long it keeps data.
+- **Knot:** out of the plan, so its open questions no longer matter.
 - **Everything in the research:** read from documentation, not run.
