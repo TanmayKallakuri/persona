@@ -6,7 +6,11 @@
 Code builds the jobs that may run next, the main slot picks one, the job runs, and its
 results and end state are stored. It prints the dream id, one line per job, and the
 dream's status and jobs. When a site has a stop for the user, one more line names the
-stopped sites. It never prints a site record's text, a key or a token.
+stopped sites. When an approved site has no signed-in connection for the user, one more
+line names the sites that wait for a sign-in. It never prints a site record's text, a key
+or a token.
+
+A dream never signs in. The user's sign-in is the welcome: scripts/welcome.py.
 """
 
 from __future__ import annotations
@@ -19,7 +23,6 @@ from persona.config import ConfigError, load_config
 from persona.dream import job_runner, run_dream
 from persona.dream_store import DreamStore, dream_url
 from persona.gateway import caller_for
-from persona.login_store import KeyringLoginStore
 from persona.mapping import SITES, run_mapping
 from persona.models import ModelsError, load_models
 from persona.reading import run_reading
@@ -89,14 +92,13 @@ def main(argv: list[str] | None = None) -> int:
 
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
-    logins = KeyringLoginStore()
     print(f"Dream id: {dream_id}")
     return run_dream(
         store,
         job_runner(
             lambda site: run_mapping(config, guard, models, site),
-            lambda site, addresses, hosts: run_reading(
-                config, guard, models, site, addresses, hosts, logins
+            lambda site, addresses, hosts, profile_name: run_reading(
+                config, guard, models, site, addresses, hosts, profile_name
             ),
         ),
         guard,

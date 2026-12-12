@@ -60,6 +60,8 @@ READ_ADDRESSES = [
     "https://practicesoftwaretesting.com/account/invoices/*",
 ]
 ALLOWED_HOSTS = ["practicesoftwaretesting.com", "api.practicesoftwaretesting.com"]
+PROFILE = "persona-" + "9c3d" * 8  # the name of a connection's Kernel profile
+CONNECTION = "77777777-2222-4333-8444-555555555555"
 RULE = Model("rule:first_job", "rule", 0.0, 0.0)
 COUNTS = {
     "steps": 3, "refused_steps": 1, "page_loads": 2, "model_calls": 4, "model_timeouts": 0,
@@ -107,6 +109,9 @@ class FakeBackend:
         self.reader_sites: list[str] | None = None  # None: the read-back has no reader_sites
         self.read_addresses: object = list(READ_ADDRESSES)  # what start_job gives a reader job
         self.allowed_hosts: object = list(ALLOWED_HOSTS)  # None: the reply has no allowed_hosts
+        self.profile_name: object = PROFILE  # None: the reply has no profile_name
+        self.waiting_sites: list[str] | None = None  # None: the read-back has no waiting_sites
+        self.connections: dict[str, dict] = {}  # connection id -> what connection_signin stored
         self.stops: set[tuple] = set()  # (user id, site) of every stop that stands
         self.sends_stops = True  # False: the read-back has no stopped_sites
 
@@ -133,6 +138,8 @@ class FakeBackend:
         keys = ("dream_id", "status", "sites", "max_jobs", "jobs")
         if self.reader_sites is not None:
             extra["reader_sites"] = [site for site in dream["sites"] if site in self.reader_sites]
+        if self.waiting_sites is not None:
+            extra["waiting_sites"] = [site for site in dream["sites"] if site in self.waiting_sites]
         if self.sends_stops:
             extra["stopped_sites"] = sorted(
                 site for user, site in self.stops if user == dream["user_id"]
@@ -231,12 +238,31 @@ class FakeBackend:
             extra["read_addresses"] = self.read_addresses
         if role == "account_reader" and self.allowed_hosts is not None:
             extra["allowed_hosts"] = self.allowed_hosts
+        if role == "account_reader" and self.profile_name is not None:
+            extra["profile_name"] = self.profile_name
+            extra["connection_id"] = CONNECTION
         return self._readback(dream, **extra)
 
     def _op(self, body: dict) -> tuple[int, dict]:
         op = body.get("op")
         if op == "finish_job":
             return self._finish_job(body)
+        if op == "connection_open":
+            if (body.get("user_id"), body.get("site")) in self.stops:
+                return 400, {"error": "this site is stopped"}
+            return 200, {
+                "connection_id": CONNECTION, "site": body.get("site"),
+                "profile_name": self.profile_name, "status": "new",
+                "allowed_hosts": self.allowed_hosts,
+            }  # fmt: skip
+        if op == "connection_signin":
+            self.connections[body.get("connection_id")] = body
+            signed_in = body.get("outcome") == "signed_in"
+            stopped = body.get("outcome") in ("signin_rejected", "captcha", "http_403", "http_429", "unexpected_mfa")
+            return 200, {
+                "connection_id": body.get("connection_id"),
+                "status": "signed_in" if signed_in else "new", "stopped": stopped, "stored": {},
+            }  # fmt: skip
         if op == "open":
             return self._open(body)
         if op == "clear_stop":
@@ -329,6 +355,7 @@ class DreamCase(unittest.TestCase):
         )
         self.mapped_sites: list[str] = []
         self.read_sites: list[tuple] = []  # (site, addresses, hosts) of each reading job
+        self.read_profiles: list[str] = []  # the profile name each reading job was given
         self.read_events: list[dict] = []  # the events each reading job returns
         self.read_results: list[ReadingResult] = []  # when not empty: what the next reading jobs return
         self.results: dict[str, list] = {}  # site -> what its next jobs return, or raise
@@ -350,8 +377,11 @@ class DreamCase(unittest.TestCase):
             raise result
         return result
 
-    def reading(self, site: str, addresses: list[str], hosts: list[str]) -> ReadingResult:
+    def reading(
+        self, site: str, addresses: list[str], hosts: list[str], profile_name: str = PROFILE
+    ) -> ReadingResult:
         self.read_sites.append((site, addresses, hosts))
+        self.read_profiles.append(profile_name)
         if self.read_results:
             return self.read_results.pop(0)
         step = {
@@ -741,6 +771,54 @@ class ReaderJobTest(DreamCase):
             self.assertNotIn("trace_steps", finish)
             self.assertNotIn("site_record", finish)
 
+    def test_a_start_reply_without_a_profile_name_fails_the_job_and_opens_nothing(self):
+        for name in (None, "", "persona-", "persona-" + "9C3D" * 8, PROFILE + "0", ["x"], 5,
+                     "another-" + "9c3d" * 8, PROFILE + "\n"):  # fmt: skip
+            self.setUp()
+            self.backend.reader_sites = [SITE_B]
+            self.backend.profile_name = name
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0, name)
+            self.assertEqual(self.read_sites, [], name)
+            self.assertEqual(self.mapped_sites, [], name)
+            self.assertEqual(self.jobs(), [(1, SITE_B, 1, "failed", "no_kept_session")])
+            finish = self.backend.ops("finish_job")[0]
+            self.assertEqual(finish["counts"]["steps"], 0)
+            self.assertNotIn("trace_steps", finish)
+
+    def test_a_reader_job_is_given_the_profile_name_from_the_start_reply(self):
+        self.backend.reader_sites = [SITE_B]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertEqual(self.read_profiles, [PROFILE])
+        # The main slot is sent no profile name and no connection id.
+        self.assertNotIn(PROFILE, "\n".join(self.printed))
+        self.assertNotIn(CONNECTION, "\n".join(self.printed))
+
+    def test_a_site_that_waits_for_a_sign_in_gets_no_job_of_either_role(self):
+        earlier = readback()
+        for reader_sites in ([], [SITE_B]):
+            candidates = build_candidates(
+                {**earlier, "reader_sites": reader_sites, "waiting_sites": [SITE_B]}
+            )
+            self.assertNotIn(SITE_B, [candidate["site"] for candidate in candidates])
+            self.assertTrue(all(candidate["role"] == "site_mapper" for candidate in candidates))
+        # A waiting_sites that is missing or is not a list of texts behaves as empty.
+        for waiting in (None, SITE_B, [5], {}):
+            candidates = build_candidates({**earlier, "waiting_sites": waiting})
+            self.assertIn(SITE_B, [candidate["site"] for candidate in candidates], waiting)
+        # The loop: the waiting site is neither read nor mapped, and one line names it.
+        self.backend.waiting_sites = [SITE_B]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=2), 0)
+        self.assertEqual((self.read_sites, self.mapped_sites), ([], []))
+        self.assertEqual(self.backend.ops("start_job"), [])
+        self.assertIn(f"Waiting for a sign-in at the welcome: {SITE_B}", self.printed)
+        self.assertIn("Dream status: finished", self.printed)
+
+    def test_no_waiting_line_is_printed_when_no_site_waits(self):
+        self.backend.reader_sites = [SITE_B]
+        self.backend.waiting_sites = []
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertFalse([line for line in self.printed if line.startswith("Waiting")])
+
     def test_a_start_reply_without_usable_hosts_fails_the_job_and_opens_nothing(self):
         for hosts in (None, "practicesoftwaretesting.com", ["*.com"]):
             self.setUp()
@@ -909,8 +987,8 @@ class DreamScriptTest(DreamCase):
             mock.patch.object(
                 dream_script,
                 "run_reading",
-                lambda config, guard, models, site, addresses, hosts, logins: self.reading(
-                    site, addresses, hosts
+                lambda config, guard, models, site, addresses, hosts, profile_name: self.reading(
+                    site, addresses, hosts, profile_name
                 ),
             ),
         ):

@@ -7,7 +7,8 @@
 // this function.
 //
 // The rules live in the database functions (dream_open, job_start, job_finish,
-// dream_finish, dream_state). This file only checks the token and passes the call on.
+// dream_finish, dream_state, connection_open, connection_signin). This file only checks
+// the token and passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -118,9 +119,25 @@ Deno.serve(async (req: Request) => {
         p_cleared_by: value('cleared_by'),
       }
       break
+    case 'connection_open':
+      fn = 'connection_open'
+      args = { p_user_id: value('user_id'), p_site: value('site') }
+      break
+    case 'connection_signin':
+      // Sent by the welcome only, after its one sign-in pass.
+      fn = 'connection_signin'
+      args = {
+        p_connection_id: value('connection_id'),
+        p_run_id: value('run_id'),
+        p_outcome: value('outcome'),
+        p_trace_steps: value('trace_steps'),
+      }
+      break
     default:
       return reply(400, {
-        error: 'op must be one of open, start_job, finish_job, finish, state, clear_stop',
+        error:
+          'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
+          'connection_open, connection_signin',
       })
   }
 

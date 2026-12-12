@@ -22,6 +22,7 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 | `trace_steps` | Every agent step | That user only |
 | `dreams` | One dreaming phase for one user: its sites and its job ceiling | That user only |
 | `jobs` | One role on one site, one attempt, with its end state and counts | That user only |
+| `account_connections` | One user's link to one site: its status and the name of the Kernel profile that keeps its signed-in session | The backend only |
 
 No signed-in user can write to any table. Anonymous callers can read nothing.
 
@@ -124,12 +125,15 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `op` | Fields | What it does |
 | --- | --- | --- |
 | `open` | `dream_id`, `user_id`, and for a new dream `sites` and `max_jobs` | Creates the dream, or picks an existing one up again. On an existing dream a job left running is marked `abandoned` with the code `process_ended` |
-| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id`. For an `account_reader` job it also returns that site's `read_addresses` and `allowed_hosts` |
+| `start_job` | `dream_id`, `role`, `site`, `chosen_by`, `fallback` | Starts the next job and returns its `job_id`. For an `account_reader` job it also returns that site's `read_addresses` and `allowed_hosts`, and the `connection_id` and `profile_name` of the user's connection |
 | `finish_job` | `job_id`, `state`, `reason_code`, `counts`, and optionally `trace_steps`, `danger`, `site_record`, `events` | Stores what the job produced and its end state, in one transaction |
 | `finish` | `dream_id`, `status` (`finished` or `stopped`) | Closes the dream |
 | `state` | `dream_id` | Returns the read-back and changes nothing |
+| `clear_stop` | `user_id`, `site`, `cleared_by` | Clears the stop on a site for a user. Sent by a person only |
+| `connection_open` | `user_id`, `site` | Makes the user's connection to the site, or returns the one there is. Refused for a site that is not approved or is stopped |
+| `connection_signin` | `connection_id`, `run_id`, `outcome`, and optionally `trace_steps` | Records what a welcome sign-in ended with. Sent by the welcome only |
 
-Every reply is the read-back: `{"dream_id", "status", "sites", "reader_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that hold both approvals a signed-in read needs: the addresses to read and the hosts the browser may reach. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` and `allowed_hosts` for an `account_reader` job, which is the one place an address or a host is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
+Every reply is the read-back, except the replies to `clear_stop` and the two connection ops: `{"dream_id", "status", "sites", "reader_sites", "waiting_sites", "stopped_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that hold both approvals a signed-in read needs, the addresses to read and the hosts the browser may reach, and that the dream's user has a signed-in connection to. `waiting_sites` lists the sites that hold both approvals and have no such connection. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` and `allowed_hosts` for an `account_reader` job, which is the one place an address or a host is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
 
 The rules are in the database, not in the caller:
 
@@ -142,7 +146,7 @@ The rules are in the database, not in the caller:
 - `counts` keeps numbers only, under these names: `steps`, `refused_steps`, `page_loads`, `model_calls`, `model_timeouts`, `tokens_in`, `tokens_out`, `cost_usd`, `pages_read`, `items_kept`, `items_dropped`, `writes_blocked`.
 - A job never changes the record of an approved site. The proposal is left out, `stored` says `kept_approved`, and the trace is still stored.
 - `chosen_by` is a rule name such as `rule:first_job` or a model id: lower-case letters, digits and `_ . : -`, at most 80 characters.
-- An `account_reader` job starts only on a site that is approved for a signed-in read and has approved hosts.
+- An `account_reader` job starts only on a site that is approved for a signed-in read and has approved hosts, and only when the dream's user has a signed-in connection to it. The job row keeps the connection's id.
 
 A status other than 200 carries `{"error": "..."}`. 400 is a refused call, 404 an unknown dream.
 
@@ -248,6 +252,18 @@ Applied on 12 December 2026 as migration `20261212104256`. It went in as a patch
 
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: a rejected sign-in opened a stop; a second attempt in that dream and a first attempt in a new dream were both refused; the new dream's state listed the stop; a blocked mapper job opened none; clearing needed a name, cleared one and then none; a plain failure opened none; a lost page block with an event was refused with the event gone and the job still running, and the same without events was accepted and opened a stop; a blocked job kept its event and opened a stop. After the migration was applied, the three function bodies match this folder's file byte for byte, and there are 0 stops, 200 events, 8 jobs and 7 dreams as before. The `dream` function is redeployed with `clear_stop` and has not been called over HTTP since.
 
+## Connections and kept sessions (step L)
+
+- `account_connections` holds one connection per user and site. Its `profile_name` is fixed when the row is made: `persona-` and the connection's id as 32 hex digits. That is the name of the Kernel profile that keeps the user's signed-in session for the site. Its `status` is `new`, `signed_in` or `needs_sign_in`.
+- `connection_open` makes the connection or returns the one there is, with the site's approved hosts. It is refused for a site that lacks either approval, and for a site that is stopped for the user.
+- `connection_signin` records the outcome of a welcome sign-in and stores its trace rows under the given `run_id`. `signed_in` sets the status and `signed_in_at`. `http_403`, `http_429`, `captcha` and `unexpected_mfa` also store a danger row, and those four and `signin_rejected` open a stop. Any other outcome is recorded and changes nothing else.
+- `job_start` starts an `account_reader` job only when the dream's user has a connection to the site in status `signed_in`, sets the job's `connection_id` and returns the profile name.
+- The trigger on `jobs` sets the connection to `needs_sign_in` when its job ends `failed` with `session_not_signed_in` or `no_kept_session`, and stamps `checked_at` when its job ends `done`. Neither code opens a stop: the site waits for the user, not for a founder.
+- Nothing in the database signs anyone in, and nothing sets a connection back to `signed_in` except a recorded welcome.
+
+Not built: a consent version, an expiry and a way to revoke a connection. They belong with the work that comes before any outsider's data.
+
+Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: with no connection the site was listed as waiting and a reader job was refused; `connection_open` made one connection and returned the same one again; a failed welcome left it `new` and stored its trace row; `signed_in` moved the site from waiting to reader sites; the job carried the connection's id and the reply named its profile; a job that ended `session_not_signed_in` set `needs_sign_in`, moved the site back to waiting, opened no stop and left no second job to start; a job that ended `done` kept `signed_in`; `no_kept_session` set `needs_sign_in`; `signin_rejected` opened a stop and a new `connection_open` was refused; `captcha` stored one danger row and opened a stop; an unapproved site and an outcome that is no reason code were both refused. After the migration was applied, the five function bodies match this folder's file byte for byte, the two new functions run for the service role only, the table has row level security on with no policy, and there are 0 connections, 213 events, 9 jobs, 8 dreams and 0 stops as before.
 ## eBay (step M)
 
 Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.

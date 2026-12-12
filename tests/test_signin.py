@@ -16,7 +16,7 @@ from persona import signin
 from persona.config import Config
 from persona.guards import REASON_CODES
 from persona.login_store import SERVICE, KeyringLoginStore, Login, LoginStoreError, MemoryLoginStore
-from persona.signin import SIGNED_IN, sign_in
+from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -632,6 +632,100 @@ class FillerTest(FillerCase):
             "signin_not_confirmed", "signin_error", "no_login_stored",
         ):  # fmt: skip
             self.assertIn(code, REASON_CODES)
+
+
+ORDERS_URL = f"https://{HOST}/account/invoices"
+
+
+class SessionCheckTest(unittest.TestCase):
+    """Step L: is the kept session still signed in. One address is opened, nothing is typed."""
+
+    def check(self, landed, address=ORDERS_URL):
+        page = FakePage({ORDERS_URL: landed})
+        result = check_session(page, address, HOST)
+        self.assertEqual(len(result.steps), 1)
+        row = result.steps[0]
+        self.assertEqual((row["step"], row["tool"]), (1, "session_check"))
+        self.assertEqual(row["args_redacted"], {"url": address})
+        self.assertEqual(row["allowed"], result.outcome == SIGNED_IN)
+        self.assertEqual(row["reason_code"], None if result.outcome == SIGNED_IN else result.outcome)
+        self.assertNotIn("model", row)
+        self.assertEqual((row["tokens_in"], row["tokens_out"]), (0, 0))
+        self.assertEqual((page.typed, page.pressed), ([], []))  # nothing typed, nothing pressed
+        return page, result
+
+    def test_an_address_that_stays_open_is_signed_in(self):
+        page, result = self.check(screen(ORDERS_URL))
+        self.assertEqual((result.outcome, result.danger_kind), (SIGNED_IN, ""))
+        self.assertEqual(page.opened, [ORDERS_URL])
+        # A trailing slash on the page that loaded is the same path.
+        self.assertEqual(self.check(screen(ORDERS_URL + "/"))[1].outcome, SIGNED_IN)
+        # The row's address has no query and no fragment.
+        page, result = self.check(screen(ORDERS_URL + "?token=abc#part"))
+        self.assertEqual((result.outcome, result.steps[0]["url"]), (SIGNED_IN, ORDERS_URL))
+
+    def test_a_page_that_sends_the_visitor_to_sign_in_is_not_signed_in(self):
+        for name, landed in (
+            ("the sign-in page", screen(SIGNIN_URL, EMAIL, PASSWORD)),
+            ("the sign-in page with no field yet", screen(SIGNIN_URL)),
+            ("the same path with a password field", screen(ORDERS_URL, PASSWORD)),
+            ("another path", screen(CHECK_URL)),
+            ("another host", screen(f"{OTHER}/account/invoices")),
+            ("http", screen(ORDERS_URL.replace("https://", "http://"))),
+            ("another port", screen(ORDERS_URL.replace(HOST, f"{HOST}:8443"))),
+        ):
+            _, result = self.check(landed)
+            self.assertEqual((result.outcome, result.danger_kind), (NOT_SIGNED_IN, ""), name)
+        self.assertEqual(NOT_SIGNED_IN, "session_not_signed_in")
+
+    def test_a_block_is_a_danger_kind(self):
+        for landed, kind in (
+            (screen(ORDERS_URL, status=403), "http_403"),
+            (screen(ORDERS_URL, status=429), "http_429"),
+            (screen(ORDERS_URL, captcha=True), "captcha"),
+            (screen(SIGNIN_URL, EMAIL, PASSWORD, captcha=True), "captcha"),
+        ):
+            _, result = self.check(landed)
+            self.assertEqual((result.outcome, result.danger_kind), (kind, kind))
+
+    def test_an_address_off_the_site_is_not_opened(self):
+        for address in (f"{OTHER}/account/invoices", ORDERS_URL.replace("https://", "http://"), ""):
+            page, result = self.check(screen(ORDERS_URL), address)
+            self.assertEqual(result.outcome, NOT_SIGNED_IN, address)
+            self.assertEqual(page.opened, [], address)
+
+    def test_an_error_from_the_page_keeps_only_its_class_name(self):
+        class Raising(FakePage):
+            def goto(self, address):
+                raise RuntimeError(f"made-up failure with {MARKER}")
+
+        result = check_session(Raising({}), ORDERS_URL, HOST)
+        self.assertEqual((result.outcome, result.error_class), ("session_error", "RuntimeError"))
+        self.assertEqual(result.steps[0]["reason_code"], "session_error")
+        self.assertNotIn(MARKER, repr(result))
+        self.assertNotIn(MARKER, json.dumps(result.steps))
+
+    def test_a_tab_on_an_http_or_https_address_is_a_web_page_and_a_blank_one_is_not(self):
+        def browser_with(*addresses):
+            tabs = [SimpleNamespace(url=address) for address in addresses]
+            for tab in tabs:
+                tab.context = SimpleNamespace(pages=tabs)
+            return tabs[0]
+
+        for addresses in ((ORDERS_URL,), ("about:blank", SIGNIN_URL), ("http://x.example/",),
+                          ("HTTPS://x.example/",), ("https://[bad",)):  # fmt: skip
+            self.assertIs(web_page_open(browser_with(*addresses)), True, addresses)
+        for addresses in (("about:blank",), ("",), ("chrome://newtab/", "about:blank"),
+                          ("data:text/html,x",), ("chrome-error://chromewebdata/",)):  # fmt: skip
+            self.assertIs(web_page_open(browser_with(*addresses)), False, addresses)
+        # Something with no tabs to ask is judged by its own address, or as blank.
+        self.assertIs(web_page_open(SimpleNamespace(url=ORDERS_URL)), True)
+        self.assertIs(web_page_open("not a page"), False)
+
+    def test_the_outcomes_are_listed_reason_codes(self):
+        for code in (NOT_SIGNED_IN, "no_kept_session", "session_error", "session_not_kept"):
+            self.assertIn(code, REASON_CODES)
+            self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
 
 class Capture(io.StringIO):

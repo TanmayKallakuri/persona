@@ -1,7 +1,8 @@
 """Step F1: the signed-in reader walks its approved pages. No browser, no model and no
-network: a fake sign-in and a fake worker run."""
+network: a fake session check and a fake worker run."""
 
 import contextlib
+import inspect
 import io
 from datetime import date
 import json
@@ -16,19 +17,18 @@ from types import SimpleNamespace
 from unittest import mock
 
 from persona import browser as browser_module
-from persona.browser import BrowserConnectError, BrowserNotRestricted, open_page
+from persona.browser import BrowserConnectError, BrowserNotRestricted, NoKeptSession, open_page
 from persona.config import Config
 from persona.extract import PageCollector
 from persona.gateway import Gateway, ModelCallTimeout, job_rule_caller
 from persona.guards import REASON_CODES, approved_address
-from persona.login_store import Login, LoginStoreError, MemoryLoginStore
 from persona import rules as rules_module
 from persona.models import ModelsError, build_models, load_models
 from persona.page_guard import PageGuardError
 from persona.reading import run_reading
 from persona.rules import JOB_RULES, MAX_PATTERN_PAGES, RULES, ReaderWalk
 from persona.runner import WorkerRun, worker_environment
-from persona.signin import SIGNED_IN, SignInResult
+from persona.signin import NOT_SIGNED_IN, SIGNED_IN, SignInResult
 from persona.spend import SpendGuard
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "reader_state_invoices.txt"
@@ -41,12 +41,7 @@ SITE = "practicesoftwaretesting"
 SITE_HOST = "practicesoftwaretesting.com"
 READ = [f"https://{SITE_HOST}/account/invoices", f"https://{SITE_HOST}/account/invoices/*"]
 MARKER = "PASSWORD-MARKER-91c2"
-LOGIN = Login(
-    username="made-up-user@example.com",
-    password=MARKER,
-    signin_url=f"https://{SITE_HOST}/auth/login",
-    check_url=f"https://{SITE_HOST}/account",
-)
+PROFILE = "persona-" + "0a1b" * 8  # the name of the connection's Kernel profile
 CONFIG = Config(
     tinfoil_api_key="dummy-tinfoil",
     kernel_api_key="dummy-kernel",
@@ -368,17 +363,13 @@ class ReaderWalkTest(unittest.TestCase):
             self.assertEqual(guard.total_today(), 0)
 
 
-def signin_rows(count: int = 5, failed_with: str | None = None) -> list[dict]:
-    tools = ["signin_open", "signin_fill_username", "signin_fill_password", "signin_submit", "signin_check"]
-    rows = []
-    for number, tool in enumerate(tools[:count], start=1):
-        last = number == count and failed_with is not None
-        rows.append({
-            "step": number, "tool": tool, "args_redacted": {}, "url": LOGIN.signin_url,
-            "allowed": not last, "reason_code": failed_with if last else None, "latency_ms": 3,
-            "tokens_in": 0, "tokens_out": 0,
-        })  # fmt: skip
-    return rows
+def check_rows(failed_with: str | None = None) -> list[dict]:
+    """The one trace row of a session check."""
+    return [{
+        "step": 1, "tool": "session_check", "args_redacted": {"url": READ[0]}, "url": READ[0],
+        "allowed": failed_with is None, "reason_code": failed_with, "latency_ms": 3,
+        "tokens_in": 0, "tokens_out": 0,
+    }]  # fmt: skip
 
 
 def worker_rows(count: int = 3) -> list[dict]:
@@ -412,10 +403,11 @@ class ReadingCase(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.guard = SpendGuard(cap_usd=1.0, path=Path(folder.name) / "spend.json")
         self.models = load_models(environ={})
-        self.store = MemoryLoginStore()
-        self.store.set(SITE, LOGIN)
+        self.profile: object = PROFILE  # the job's profile name
+        self.kept = True  # whether Kernel holds a profile of that name
         self.events: list[str] = []  # what happened, in order
-        self.signed = SignInResult(SIGNED_IN, signin_rows())
+        self.checked = SignInResult(SIGNED_IN, check_rows())
+        self.the_page: object = "the page"  # what the page helper yields
         self.worker_result: dict | None = worker_result()
         self.connects = True
         self.run_arguments: dict = {}
@@ -432,6 +424,7 @@ class ReadingCase(unittest.TestCase):
         self.block_sets = True  # whether the page block can be set
         self.block_healthy = True  # whether it is in place when the read ends
         self.block_lost_in_walk = False  # whether it is lost while the worker runs
+        self.block_lost_in_check = False  # whether it is lost while the session is checked
         self.walking = False  # the fake worker is running
         self.worker_stopped = False  # the fake worker was stopped because the block was lost
         self.refused: list[tuple[str, str]] = []  # what the page block kept as refused
@@ -440,8 +433,10 @@ class ReadingCase(unittest.TestCase):
     @contextlib.contextmanager
     def browser(self, *arguments):
         self.browser_calls.append(arguments)
-        api_key, allowed_hosts = arguments
+        api_key, allowed_hosts, profile_name = arguments
         self.assertEqual(api_key, CONFIG.kernel_api_key)
+        if not self.kept:
+            raise NoKeptSession()
         if not self.restricted:
             raise BrowserNotRestricted(what=self.not_confirmed)
         self.events.append("browser started")
@@ -457,7 +452,7 @@ class ReadingCase(unittest.TestCase):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
         self.events.append("playwright connected")
         try:
-            yield "the page"
+            yield self.the_page
         finally:
             self.events.append("playwright disconnected")
 
@@ -469,8 +464,11 @@ class ReadingCase(unittest.TestCase):
         self.events.append("block entered")
 
         def healthy():
-            # Asked during the worker's run and straight after it, while the block is still on.
-            self.assertEqual(self.events[-1], "worker")
+            # Asked straight after the session check, during the worker's run and straight
+            # after it, while the block is still on.
+            self.assertIn(self.events[-1], ("playwright disconnected", "worker"))
+            if self.events[-1] == "playwright disconnected":
+                return not self.block_lost_in_check
             if self.block_lost_in_walk:
                 return False
             return True if self.walking else self.block_healthy
@@ -481,11 +479,12 @@ class ReadingCase(unittest.TestCase):
         finally:
             self.events.append("block left")
 
-    def signin(self, page, login, site_host):
-        self.assertEqual((page, site_host), ("the page", SITE_HOST))
-        self.assertIs(login, LOGIN)
-        self.events.append("sign-in")
-        return self.signed
+    def check(self, page, address, site_host):
+        self.assertIs(page, self.the_page)
+        self.assertEqual((address, site_host), (READ[0], SITE_HOST))
+        self.assertIn("block entered", self.events)  # the page block is on before a page opens
+        self.events.append("session check")
+        return self.checked
 
     def run_worker(self, config, guard, models, role, site, start_url, **keywords):
         self.events.append("worker")
@@ -520,19 +519,18 @@ class ReadingCase(unittest.TestCase):
 
         return caller
 
-    def read(self, store=None, guard=None):
+    def read(self, guard=None, addresses=None):
         with contextlib.redirect_stdout(self.printed), contextlib.redirect_stderr(self.printed):
             job = run_reading(
-                CONFIG, guard or self.guard, self.models, SITE, list(READ), self.hosts,
-                self.store if store is None else store,
-                run=self.run_worker, browser=self.browser, page=self.page, signin=self.signin,
+                CONFIG, guard or self.guard, self.models, SITE,
+                list(READ) if addresses is None else addresses, self.hosts, self.profile,
+                run=self.run_worker, browser=self.browser, page=self.page, check=self.check,
                 block=self.block, make_caller=self.make_caller, today=date(2026, 12, 10),
             )  # fmt: skip
-        # Rule 10: the password is nowhere in the result or in anything printed.
+        # The worker's log tail holds a marker: it is nowhere in the result or in anything printed.
         self.assertNotIn(MARKER, repr(job))
         self.assertNotIn(MARKER, json.dumps(job.__dict__, default=str))
         self.assertNotIn(MARKER, self.printed.getvalue())
-        self.assertNotIn(LOGIN.username, repr(job))
         self.assertIsNone(job.site_record)
         if job.state == "done":
             self.assertIsNone(job.reason_code)
@@ -545,30 +543,31 @@ class ReadingCase(unittest.TestCase):
 
 
 class ReadingJobTest(ReadingCase):
-    def test_a_good_run_is_done_with_the_sign_in_rows_first(self):
+    def test_a_good_run_is_done_with_the_session_check_row_first(self):
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("done", None))
         self.assertEqual(
             self.events,
-            ["browser started", "playwright connected", "sign-in", "playwright disconnected",
-             "block entered", "worker", "block left", "browser deleted"],
+            ["browser started", "block entered", "playwright connected", "session check",
+             "playwright disconnected", "worker", "block left", "browser deleted"],
         )  # fmt: skip
         self.assertEqual(self.block_urls, [CDP_URL])
-        self.assertEqual(len(job.trace_steps), 8)
+        self.assertEqual(len(job.trace_steps), 4)
         self.assertEqual(
             [row["tool"] for row in job.trace_steps],
-            ["signin_open", "signin_fill_username", "signin_fill_password", "signin_submit",
-             "signin_check", "navigate", "click", "navigate"],
-        )  # fmt: skip
-        # The sign-in rows have no model; the worker's rows have the reader's model id.
-        self.assertTrue(all("model" not in row for row in job.trace_steps[:5]))
-        self.assertEqual({row["model"] for row in job.trace_steps[5:]}, {"rule:reader_walk"})
+            ["session_check", "navigate", "click", "navigate"],
+        )
+        # The check's row has no model; the worker's rows have the reader's model id.
+        self.assertNotIn("model", job.trace_steps[0])
+        self.assertEqual({row["model"] for row in job.trace_steps[1:]}, {"rule:reader_walk"})
         self.assertTrue(all("extra" not in row for row in job.trace_steps))
-        self.assertEqual(job.trace_steps[6]["reason_code"], "address_not_approved")
+        self.assertEqual(job.trace_steps[2]["reason_code"], "address_not_approved")
+        # The browser was asked for with the job's hosts and the connection's profile.
+        self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, HOSTS, PROFILE)])
         self.assertEqual(
             job.counts,
             {
-                "steps": 8, "refused_steps": 1, "page_loads": 2, "model_calls": 9,
+                "steps": 4, "refused_steps": 1, "page_loads": 2, "model_calls": 9,
                 "model_timeouts": 1, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
                 "pages_read": 0, "items_kept": 0, "items_dropped": 0, "writes_blocked": 0,
             },
@@ -596,16 +595,13 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
 
     def test_a_role_that_names_a_model_ends_the_job_before_anything_starts(self):
-        class NeverAsked:
-            def get(self, site):
-                raise AssertionError("the login store was asked")
-
         for named in ("deepseek-v4-1-flash", "rule:first_job"):
             self.models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": named})
             self.assertEqual(self.models.model_for("account_reader").id, named)
-            job = self.read(NeverAsked())
+            job = self.read()
             self.assertEqual((job.state, job.reason_code), ("failed", "reader_model_not_allowed"), named)
-            self.assertEqual(self.events, [])  # no browser, no sign-in and no worker
+            self.assertEqual(self.events, [])  # no browser, no check and no worker
+            self.assertEqual(self.browser_calls, [])
             self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
 
     def test_the_caller_is_a_rule_object_made_from_the_jobs_addresses(self):
@@ -628,7 +624,7 @@ class ReadingJobTest(ReadingCase):
             self.read()
             self.assertEqual(len(made), 2)  # a new object for each job
         self.assertEqual(job.state, "done")
-        self.assertEqual({row["model"] for row in job.trace_steps[5:]}, {"rule:reader_walk"})
+        self.assertEqual({row["model"] for row in job.trace_steps[1:]}, {"rule:reader_walk"})
         self.assertEqual(self.models.model_for("account_reader").id, "rule:reader_walk")
 
     def test_each_end_state_after_the_worker_ran(self):
@@ -649,72 +645,135 @@ class ReadingJobTest(ReadingCase):
             self.worker_result = result
             job = self.read()
             self.assertEqual((job.state, job.reason_code), (state, code), name)
-            self.assertEqual(len(job.trace_steps), 5 if result is None else 8, name)
+            self.assertEqual(len(job.trace_steps), 1 if result is None else 4, name)
             self.assertEqual(self.events[-1], "browser deleted", name)
         self.worker_result = worker_result("blocked", danger=blocked)
         self.assertEqual(self.read().danger, [{"kind": "http_403", "detail": {"status": 403}}])
 
-    def test_no_worker_runs_when_sign_in_fails(self):
+    def test_no_worker_runs_when_the_kept_session_is_not_signed_in(self):
         for outcome, state, danger in (
             ("captcha", "blocked", [{"kind": "captcha", "detail": {}}]),
             ("http_403", "blocked", [{"kind": "http_403", "detail": {}}]),
             ("http_429", "blocked", [{"kind": "http_429", "detail": {}}]),
-            ("unexpected_mfa", "blocked", [{"kind": "unexpected_mfa", "detail": {}}]),
-            ("signin_rejected", "failed", []),
-            ("signin_wrong_host", "failed", []),
-            ("signin_form_unclear", "failed", []),
-            ("signin_not_confirmed", "failed", []),
-            ("signin_error", "failed", []),
+            (NOT_SIGNED_IN, "failed", []),
+            ("session_error", "failed", []),
         ):
             self.events.clear()
-            self.signed = SignInResult(outcome, signin_rows(3, outcome), "MadeUpError")
+            self.checked = SignInResult(outcome, check_rows(outcome), "MadeUpError")
             job = self.read()
             self.assertEqual((job.state, job.reason_code, job.danger), (state, outcome, danger))
             self.assertNotIn("worker", self.events, outcome)
-            self.assertNotIn("block entered", self.events, outcome)
-            self.assertEqual(self.block_urls, [], outcome)  # the page block was never asked for
-            self.assertEqual(self.events[-2:], ["playwright disconnected", "browser deleted"])
-            self.assertEqual(len(job.trace_steps), 3)
-            self.assertTrue(all("model" not in row for row in job.trace_steps))
+            self.assertEqual(
+                self.events,
+                ["browser started", "block entered", "playwright connected", "session check",
+                 "playwright disconnected", "block left", "browser deleted"],
+            )  # fmt: skip
+            self.assertEqual(len(job.trace_steps), 1)
+            self.assertNotIn("model", job.trace_steps[0])
             self.assertEqual(
                 job.counts,
                 {
-                    "steps": 3, "refused_steps": 1, "page_loads": 0, "model_calls": 0,
+                    "steps": 1, "refused_steps": 1, "page_loads": 0, "model_calls": 0,
                     "model_timeouts": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0,
                     "pages_read": 0, "items_kept": 0, "items_dropped": 0, "writes_blocked": 0,
                 },
             )  # fmt: skip
+        self.assertEqual(NOT_SIGNED_IN, "session_not_signed_in")
 
-    def test_no_browser_when_no_login_is_stored(self):
-        class Unreadable:
-            def get(self, site):
-                raise LoginStoreError(f"The stored login for {site} cannot be read.")
+    def test_what_the_page_asked_to_write_during_the_check_is_counted(self):
+        self.checked = SignInResult(NOT_SIGNED_IN, check_rows(NOT_SIGNED_IN))
+        self.refused = [("POST", f"https://{SITE_HOST}/api/track")]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", NOT_SIGNED_IN))
+        self.assertEqual(job.counts["writes_blocked"], 1)
 
-        for store in (MemoryLoginStore(), Unreadable()):
-            job = self.read(store)
-            self.assertEqual((job.state, job.reason_code), ("failed", "no_login_stored"))
-            self.assertEqual(self.events, [])
-            self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+    def test_a_block_lost_during_the_check_fails_the_job_and_no_worker_runs(self):
+        self.block_lost_in_check = True
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
+        self.assertNotIn("worker", self.events)
+        self.assertEqual(self.run_arguments, {})
+        self.assertEqual((job.events, job.danger, len(job.trace_steps)), ([], [], 1))
+        # A check that the site blocked stays blocked, as a blocked walk does.
+        self.setUp()
+        self.block_lost_in_check = True
+        self.checked = SignInResult("http_403", check_rows("http_403"))
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("blocked", "http_403"))
+        self.assertNotIn("worker", self.events)
+        # Signed out with the block lost: the lost block is what the job ends with.
+        self.setUp()
+        self.block_lost_in_check = True
+        self.checked = SignInResult(NOT_SIGNED_IN, check_rows(NOT_SIGNED_IN))
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
 
-    def test_a_host_list_that_cannot_be_used_ends_the_job_before_the_login_is_read(self):
-        class NeverAsked:
-            def get(self, site):
-                raise AssertionError("the login store was asked")
+    def test_a_tab_that_already_shows_a_web_page_ends_the_job_before_the_check(self):
+        def browser_with(*addresses):
+            tabs = [SimpleNamespace(url=address) for address in addresses]
+            context = SimpleNamespace(pages=tabs)
+            for tab in tabs:
+                tab.context = context
+            return tabs[0]
 
+        for addresses in (
+            (READ[0],),
+            ("about:blank", f"https://{SITE_HOST}/account"),
+            (f"http://{SITE_HOST}/",),
+            ("HTTPS://other.example/",),
+            ("https://[bad",),
+        ):
+            self.setUp()
+            self.the_page = browser_with(*addresses)
+            job = self.read()
+            self.assertEqual((job.state, job.reason_code), ("failed", "page_block_not_set"), addresses)
+            self.assertNotIn("session check", self.events, addresses)
+            self.assertNotIn("worker", self.events, addresses)
+            self.assertEqual(self.events[-2:], ["block left", "browser deleted"], addresses)
+            self.assertEqual((job.trace_steps, job.events), ([], []), addresses)
+        # Blank tabs, and a browser's own pages, are not web pages.
+        for addresses in (("about:blank",), ("", "chrome://newtab/"), ("about:blank", "data:text/html,x")):
+            self.setUp()
+            self.the_page = browser_with(*addresses)
+            self.assertEqual(self.read().state, "done", addresses)
+
+    def test_no_page_is_opened_when_kernel_holds_no_kept_session(self):
+        self.kept = False
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("failed", "no_kept_session"))
+        self.assertEqual(self.events, [])  # no block, no page, no check and no worker
+        self.assertEqual(len(self.browser_calls), 1)
+        self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+
+    def test_a_first_address_that_is_a_pattern_ends_the_job_before_the_browser(self):
+        for addresses in ([READ[1], READ[0]], [], [f"http://{SITE_HOST}/account/invoices"]):
+            job = self.read(addresses=addresses)
+            self.assertEqual((job.state, job.reason_code), ("failed", "address_not_approved"), addresses)
+            self.assertEqual((self.browser_calls, self.events), ([], []))
+
+    def test_a_host_list_that_cannot_be_used_ends_the_job_before_the_browser(self):
         for hosts in (None, [], ["*.com"]):
             self.hosts = hosts
-            job = self.read(NeverAsked())
+            job = self.read()
             self.assertEqual((job.state, job.reason_code), ("failed", "hosts_not_approved"), hosts)
             self.assertEqual(self.browser_calls, [])
-            self.assertEqual(self.events, [])  # no browser, no sign-in and no worker
+            self.assertEqual(self.events, [])  # no browser, no check and no worker
             self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
 
-    def test_a_browser_kernel_did_not_confirm_ends_the_job_before_sign_in(self):
+    def test_the_job_takes_no_login_store_and_no_sign_in(self):
+        parameters = inspect.signature(run_reading).parameters
+        self.assertNotIn("store", parameters)
+        self.assertNotIn("signin", parameters)
+        source = Path(inspect.getsourcefile(run_reading)).read_text(encoding="utf-8")
+        for word in ("login_store", "sign_in(", "import sign_in", "KeyringLoginStore"):
+            self.assertNotIn(word, source, word)
+
+    def test_a_browser_kernel_did_not_confirm_ends_the_job_before_the_check(self):
         self.restricted = False
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("failed", "browser_not_restricted"))
         self.assertEqual(len(self.browser_calls), 1)
-        self.assertEqual(self.events, [])  # no page, no sign-in and no worker
+        self.assertEqual(self.events, [])  # no block, no page, no check and no worker
         self.assertEqual(self.run_arguments, {})
         self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
         self.assertIsNone(job.detail)
@@ -725,16 +784,16 @@ class ReadingJobTest(ReadingCase):
         self.setUp()
         self.assertIsNone(self.read().detail)
 
-    def test_the_browser_is_created_with_the_key_and_exactly_the_jobs_hosts(self):
+    def test_the_browser_is_created_with_the_key_the_jobs_hosts_and_its_profile(self):
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("done", None))
-        self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, HOSTS)])
+        self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, HOSTS, PROFILE)])
 
     def test_the_browser_is_deleted_when_playwright_cannot_connect(self):
         self.connects = False
         job = self.read()
-        self.assertEqual((job.state, job.reason_code), ("failed", "signin_error"))
-        self.assertEqual(self.events, ["browser started", "browser deleted"])
+        self.assertEqual((job.state, job.reason_code), ("failed", "session_error"))
+        self.assertEqual(self.events, ["browser started", "block entered", "block left", "browser deleted"])
         self.assertEqual((job.trace_steps, job.danger), ([], []))
 
     def test_the_browser_is_deleted_when_the_worker_run_raises(self):
@@ -743,11 +802,11 @@ class ReadingJobTest(ReadingCase):
 
         with self.assertRaises(RuntimeError):
             run_reading(
-                CONFIG, self.guard, self.models, SITE, list(READ), list(HOSTS), self.store,
-                run=raising, browser=self.browser, page=self.page, signin=self.signin,
+                CONFIG, self.guard, self.models, SITE, list(READ), list(HOSTS), PROFILE,
+                run=raising, browser=self.browser, page=self.page, check=self.check,
                 block=self.block,
             )  # fmt: skip
-        self.assertEqual(self.events[-3:], ["block entered", "block left", "browser deleted"])
+        self.assertEqual(self.events[-3:], ["playwright disconnected", "block left", "browser deleted"])
 
 
 ORDER_1, ORDER_2 = f"{READ[0]}/01JINV0001", f"{READ[0]}/01JINV0002"
@@ -788,7 +847,7 @@ class ExtractingJobTest(ReadingCase):
 
     def assert_rows_hold_no_page_text(self, job):
         rows = json.dumps(job.trace_steps) + json.dumps(job.counts) + json.dumps(job.danger)
-        for hidden in (*PAGE_WORDS, MARKER, LOGIN.username):
+        for hidden in (*PAGE_WORDS, MARKER):
             self.assertNotIn(hidden, rows)
             self.assertNotIn(hidden, self.printed.getvalue())
 
@@ -815,7 +874,7 @@ class ExtractingJobTest(ReadingCase):
             ["2026-11-03T00:00:00Z"] * 3 + ["2026-11-19T00:00:00Z"] * 2,
         )
         rows = self.extract_rows(job)
-        self.assertEqual([row["step"] for row in rows], [9, 10])
+        self.assertEqual([row["step"] for row in rows], [5, 6])
         self.assertEqual([row["url"] for row in rows], [ORDER_1, ORDER_2])
         self.assertEqual(
             [row["args_redacted"] for row in rows],
@@ -828,7 +887,7 @@ class ExtractingJobTest(ReadingCase):
         self.assertEqual(
             {name: value for name, value in job.counts.items() if name != "cost_usd"},
             {
-                "steps": 10, "refused_steps": 1, "page_loads": 2, "model_calls": 11,
+                "steps": 6, "refused_steps": 1, "page_loads": 2, "model_calls": 11,
                 "model_timeouts": 1, "tokens_in": 800, "tokens_out": 180,
                 "pages_read": 2, "items_kept": 5, "items_dropped": 1, "writes_blocked": 0,
             },
@@ -885,7 +944,7 @@ class ExtractingJobTest(ReadingCase):
         job = self.read()
         self.assertEqual((job.state, job.reason_code, job.events), ("failed", "extract_failed", []))
         self.assertEqual([row["reason_code"] for row in self.extract_rows(job)], ["extract_call_failed"] * 2)
-        self.assertEqual(len(job.trace_steps), 10)
+        self.assertEqual(len(job.trace_steps), 6)
 
     def test_the_spend_cap_stops_further_calls(self):
         capped = SpendGuard(cap_usd=0.0, path=self.guard.path)
@@ -990,36 +1049,27 @@ class PageBlockTest(ReadingCase):
     def page_rows(self, job) -> list[dict]:
         return [row for row in job.trace_steps if row["tool"] == "page_request"]
 
-    def test_the_block_is_entered_after_sign_in_and_left_before_the_browser_is_deleted(self):
+    def test_the_block_is_entered_before_the_check_and_left_before_the_browser_is_deleted(self):
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("done", None))
         self.assertEqual(
             self.events,
-            ["browser started", "playwright connected", "sign-in", "playwright disconnected",
-             "block entered", "worker", "block left", "browser deleted"],
+            ["browser started", "block entered", "playwright connected", "session check",
+             "playwright disconnected", "worker", "block left", "browser deleted"],
         )  # fmt: skip
         self.assertEqual(self.block_urls, [CDP_URL])
         self.assertEqual(self.page_rows(job), [])
         self.assertEqual(job.counts["writes_blocked"], 0)
 
-    def test_a_block_that_cannot_be_set_ends_the_job_before_the_worker(self):
+    def test_a_block_that_cannot_be_set_ends_the_job_before_any_page_is_opened(self):
         self.block_sets = False
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("failed", "page_block_not_set"))
         self.assertEqual(self.block_urls, [CDP_URL])
-        self.assertEqual(
-            self.events,
-            ["browser started", "playwright connected", "sign-in", "playwright disconnected",
-             "browser deleted"],
-        )  # fmt: skip
+        self.assertEqual(self.events, ["browser started", "browser deleted"])
         self.assertEqual(self.run_arguments, {})  # the worker was not run
-        # The sign-in rows are kept.
-        self.assertEqual(
-            [row["tool"] for row in job.trace_steps],
-            ["signin_open", "signin_fill_username", "signin_fill_password", "signin_submit",
-             "signin_check"],
-        )  # fmt: skip
-        self.assertEqual((job.counts["steps"], job.counts["writes_blocked"]), (5, 0))
+        self.assertEqual(job.trace_steps, [])  # no page was opened, so there is no row
+        self.assertEqual((job.counts["steps"], job.counts["writes_blocked"]), (0, 0))
         self.assertEqual((job.events, job.danger, self.asked), ([], [], []))
 
     def test_each_refused_request_is_a_row_between_the_workers_rows_and_the_extractors(self):
@@ -1029,11 +1079,11 @@ class PageBlockTest(ReadingCase):
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("done", None))
         self.assertEqual(
-            [row["tool"] for row in job.trace_steps[5:]],
+            [row["tool"] for row in job.trace_steps[1:]],
             ["navigate", "click", "navigate", "page_request", "page_request",
              "extract_items", "extract_items"],
         )  # fmt: skip
-        self.assertEqual([row["step"] for row in job.trace_steps], list(range(1, 13)))
+        self.assertEqual([row["step"] for row in job.trace_steps], list(range(1, 9)))
         rows = self.page_rows(job)
         self.assertEqual(
             rows,
@@ -1043,14 +1093,14 @@ class PageBlockTest(ReadingCase):
                     "url": address, "allowed": False, "reason_code": "write_blocked",
                     "latency_ms": None, "tokens_in": None, "tokens_out": None, "model": None,
                 }
-                for step, (method, address) in zip((9, 10), self.WRITES)
+                for step, (method, address) in zip((5, 6), self.WRITES)
             ],
         )  # fmt: skip
-        self.assertEqual([row["step"] for row in self.extract_rows(job)], [11, 12])
+        self.assertEqual([row["step"] for row in self.extract_rows(job)], [7, 8])
         # A request the page block failed is not a step the agent was refused.
         self.assertEqual(job.counts["refused_steps"], plain.counts["refused_steps"])
         self.assertEqual(job.counts["refused_steps"], 1)
-        self.assertEqual((job.counts["steps"], job.counts["writes_blocked"]), (12, 2))
+        self.assertEqual((job.counts["steps"], job.counts["writes_blocked"]), (8, 2))
         # A blocked write does not fail the job, and the events are the same.
         self.assertEqual(job.events, plain.events)
 
@@ -1063,10 +1113,7 @@ class PageBlockTest(ReadingCase):
         self.assertEqual(job.counts["writes_blocked"], 60)
         self.assertEqual(job.counts["refused_steps"], 1)
 
-    SIGNIN_TOOLS = [
-        "signin_open", "signin_fill_username", "signin_fill_password", "signin_submit",
-        "signin_check",
-    ]  # fmt: skip
+    CHECK_TOOLS = ["session_check"]
 
     def assert_nothing_was_kept(self, job):
         """Step J: no extractor call, no held page, no event. The trace rows stay."""
@@ -1080,7 +1127,7 @@ class PageBlockTest(ReadingCase):
             (0, 0, 0),
         )
         self.assertEqual(job.counts["tokens_in"], 0)
-        self.assertEqual([row["tool"] for row in job.trace_steps[:5]], self.SIGNIN_TOOLS)
+        self.assertEqual([row["tool"] for row in job.trace_steps[:1]], self.CHECK_TOOLS)
 
     def test_a_block_that_was_lost_keeps_nothing_from_the_read(self):
         self.block_healthy = False
@@ -1088,13 +1135,13 @@ class PageBlockTest(ReadingCase):
         job = self.read()  # the walk ended ok, and the block was found lost when it ended
         self.assert_nothing_was_kept(job)
         self.assertFalse(self.worker_stopped)
-        # The sign-in rows, the worker's rows and the refused requests stay.
+        # The check's row, the worker's rows and the refused requests stay.
         self.assertEqual(
-            [row["tool"] for row in job.trace_steps[5:]],
+            [row["tool"] for row in job.trace_steps[1:]],
             ["navigate", "click", "navigate", "page_request", "page_request"],
         )
         self.assertEqual((len(self.page_rows(job)), job.counts["writes_blocked"]), (2, 2))
-        self.assertEqual((job.counts["steps"], job.counts["model_calls"]), (10, 9))
+        self.assertEqual((job.counts["steps"], job.counts["model_calls"]), (6, 9))
 
         for result in (worker_result("failed"), None, worker_result("ok", 0)):
             self.worker_result, self.answers = result, [REPLY_1, REPLY_2]
@@ -1113,12 +1160,12 @@ class PageBlockTest(ReadingCase):
         self.assertTrue(callable(self.run_arguments["healthy"]))
         self.assertEqual(
             self.events,
-            ["browser started", "playwright connected", "sign-in", "playwright disconnected",
-             "block entered", "worker", "block left", "browser deleted"],
+            ["browser started", "block entered", "playwright connected", "session check",
+             "playwright disconnected", "worker", "block left", "browser deleted"],
         )  # fmt: skip
-        # The stopped worker wrote no rows. The sign-in rows and the refused requests stay.
+        # The stopped worker wrote no rows. The check's row and the refused requests stay.
         self.assertEqual(
-            [row["tool"] for row in job.trace_steps], [*self.SIGNIN_TOOLS, "page_request", "page_request"]
+            [row["tool"] for row in job.trace_steps], [*self.CHECK_TOOLS, "page_request", "page_request"]
         )
         self.assertEqual(job.counts["writes_blocked"], 2)
 
@@ -1169,8 +1216,8 @@ class PageBlockTest(ReadingCase):
             (0, 0, 0),
         )
         self.assertEqual(job.counts["tokens_in"], 0)
-        # The trace rows stay: the sign-in, the worker's and the refused requests.
-        self.assertEqual([row["tool"] for row in job.trace_steps[:5]], self.SIGNIN_TOOLS)
+        # The trace rows stay: the check's, the worker's and the refused requests.
+        self.assertEqual([row["tool"] for row in job.trace_steps[:1]], self.CHECK_TOOLS)
         self.assertEqual((len(self.page_rows(job)), job.counts["writes_blocked"]), (2, 2))
 
     def test_a_worker_run_that_raises_still_leaves_the_block_and_deletes_the_browser(self):
@@ -1180,28 +1227,29 @@ class PageBlockTest(ReadingCase):
 
         with self.assertRaises(RuntimeError):
             run_reading(
-                CONFIG, self.guard, self.models, SITE, list(READ), list(HOSTS), self.store,
-                run=raising, browser=self.browser, page=self.page, signin=self.signin,
+                CONFIG, self.guard, self.models, SITE, list(READ), list(HOSTS), PROFILE,
+                run=raising, browser=self.browser, page=self.page, check=self.check,
                 block=self.block,
             )  # fmt: skip
         self.assertEqual(
-            self.events[-4:], ["block entered", "worker", "block left", "browser deleted"]
+            self.events[-4:], ["playwright disconnected", "worker", "block left", "browser deleted"]
         )
 
-    def test_every_result_holds_the_count_and_it_is_0_where_the_block_was_never_set(self):
+    def test_every_result_holds_the_count_and_it_is_0_where_nothing_was_refused(self):
         never_set = []
         self.hosts = ["*.com"]
         never_set.append(self.read())  # hosts_not_approved
         self.setUp()
-        never_set.append(self.read(MemoryLoginStore()))  # no_login_stored
+        self.kept = False
+        never_set.append(self.read())  # no_kept_session
         self.setUp()
         self.restricted = False
         never_set.append(self.read())  # browser_not_restricted
         self.setUp()
         self.connects = False
-        never_set.append(self.read())  # signin_error
+        never_set.append(self.read())  # session_error
         self.setUp()
-        self.signed = SignInResult("signin_rejected", signin_rows(3, "signin_rejected"))
+        self.checked = SignInResult(NOT_SIGNED_IN, check_rows(NOT_SIGNED_IN))
         never_set.append(self.read())
         self.setUp()
         self.models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "rule:first_job"})
@@ -1211,8 +1259,8 @@ class PageBlockTest(ReadingCase):
         never_set.append(self.read())  # page_block_not_set
         self.assertEqual(
             [job.reason_code for job in never_set],
-            ["hosts_not_approved", "no_login_stored", "browser_not_restricted", "signin_error",
-             "signin_rejected", "reader_model_not_allowed", "page_block_not_set"],
+            ["hosts_not_approved", "no_kept_session", "browser_not_restricted", "session_error",
+             "session_not_signed_in", "reader_model_not_allowed", "page_block_not_set"],
         )  # fmt: skip
         for job in never_set:
             self.assertEqual(job.counts["writes_blocked"], 0, job.reason_code)
@@ -1228,7 +1276,9 @@ class FakeKernel:
         self.answer = answer
         self.created: list[dict] = []
         self.deleted: list[str] = []
+        self.retrieved: list[str] = []  # the profile names Kernel was asked about
         self.browsers = SimpleNamespace(create=self.create, delete_by_id=self.deleted.append)
+        self.profiles = SimpleNamespace(retrieve=self.retrieved.append)
 
     def __call__(self, api_key):
         return self
@@ -1249,6 +1299,8 @@ class KernelReplyTest(ReadingCase):
             "proxy_id": None,
             "captcha_solver": SimpleNamespace(enabled=False),
             "network": SimpleNamespace(allowed_hosts=list(HOSTS), private_hosts=[]),
+            "profile": SimpleNamespace(id="made-up-profile-id", name=PROFILE),
+            "profile_save_changes": False,
         }
         fields.update(changes)
         return SimpleNamespace(**fields)
@@ -1277,7 +1329,7 @@ class KernelReplyTest(ReadingCase):
             words = {"a proxy": "proxy (selected)", "a proxy, as a dict": "proxy (other)"}
             word = words.get(name, "proxy (default)" if "proxy" in name else "challenge_handling")
             self.assertEqual(job.detail, word, name)
-            self.assertEqual(self.events, [], name)  # no page, no sign-in and no worker
+            self.assertEqual(self.events, [], name)  # no page, no check and no worker
             self.assertEqual(self.run_arguments, {}, name)
             self.assertEqual((job.events, job.trace_steps, self.asked), ([], [], []), name)
             self.assertEqual(fake.deleted, ["made-up-session"], name)  # the browser is deleted
@@ -1301,6 +1353,27 @@ class KernelReplyTest(ReadingCase):
             self.assertEqual((job.state, job.reason_code), ("done", None), changes)
             self.assertIsNone(job.detail, changes)
             self.assertEqual(fake.deleted, ["made-up-session"], changes)
+            # Kernel was asked about the profile first, and the browser was asked to load
+            # it without writing back to it.
+            self.assertEqual(fake.retrieved, [PROFILE], changes)
+            self.assertEqual(
+                fake.created[0]["profile"], {"name": PROFILE, "save_changes": False}, changes
+            )
+
+    def test_a_reply_that_does_not_confirm_the_profile_stops_the_job(self):
+        other = "persona-" + "f" * 32
+        for name, changes in (
+            ("no profile", {"profile": None}),
+            ("another profile", {"profile": SimpleNamespace(id="x", name=other)}),
+            ("a profile with no name", {"profile": SimpleNamespace(id="x", name=None)}),
+            ("written back when the browser ends", {"profile_save_changes": True}),
+        ):
+            self.setUp()
+            job, fake = self.read_with(self.kernel_reply(**changes))
+            self.assertEqual((job.state, job.reason_code), ("failed", "browser_not_restricted"), name)
+            self.assertEqual(job.detail, "profile", name)
+            self.assertEqual(self.events, [], name)  # no block, no page and no worker
+            self.assertEqual(fake.deleted, ["made-up-session"], name)  # the browser is deleted
 
 
 SLEEPING_WORKER = "import time\ntime.sleep(120)\n"

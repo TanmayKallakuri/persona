@@ -4,8 +4,9 @@ runs, and its results and end state are stored and read back.
 The main slot is whatever fills the main role in models.toml: a model, or a rule. It is
 sent site keys, counts, states and codes only.
 
-A site that is approved for a signed-in read gets an account_reader job, any other site a
-site_mapper job.
+A site that is approved for a signed-in read, and that the dream's user has a signed-in
+connection to, gets an account_reader job. An approved site with no such connection waits
+for the user's sign-in at the welcome and gets no job. Any other site gets a site_mapper job.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+from persona.browser import PROFILE_NAME
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.gateway import ModelCaller
 from persona.guards import allowed_hosts_ok
@@ -58,18 +60,29 @@ COUNT_NAMES = (
 _JOB_KEYS = ("seq", "role", "site", "attempt", "state", "reason_code", "counts")
 
 
-def _stopped_sites(readback: dict) -> list[str]:
-    """The site keys that have a stop for the dream's user. A missing key is an empty list."""
-    stopped = readback.get("stopped_sites")
-    if not isinstance(stopped, list):
+def _site_list(readback: dict, name: str) -> list[str]:
+    """The site keys under one name of the read-back. A missing key is an empty list."""
+    sites = readback.get(name)
+    if not isinstance(sites, list):
         return []
-    return [site for site in stopped if isinstance(site, str)]
+    return [site for site in sites if isinstance(site, str)]
+
+
+def _stopped_sites(readback: dict) -> list[str]:
+    """The site keys that have a stop for the dream's user."""
+    return _site_list(readback, "stopped_sites")
+
+
+def _waiting_sites(readback: dict) -> list[str]:
+    """The approved sites the dream's user has no signed-in connection to."""
+    return _site_list(readback, "waiting_sites")
 
 
 def build_candidates(readback: dict) -> list[dict]:
     """The jobs that may run next, in the order of the dream's sites.
 
-    A site named in stopped_sites is never a candidate for account_reader. A second
+    A site named in stopped_sites is never a candidate for account_reader. A site named
+    in waiting_sites is no candidate at all: it waits for the user's sign-in. A second
     attempt at an account_reader job is allowed only when the earlier one ended failed
     with one of READER_RETRY_CODES. Mapper jobs get a second attempt unless the first
     ended done or blocked.
@@ -85,8 +98,11 @@ def build_candidates(readback: dict) -> list[dict]:
     if not isinstance(reader_sites, list):
         reader_sites = []
     stopped_sites = _stopped_sites(readback)
+    waiting_sites = _waiting_sites(readback)
     candidates: list[dict] = []
     for site in readback.get("sites") or []:
+        if site in waiting_sites:
+            continue  # no signed-in connection: nothing signs in during a dream
         role = READER_ROLE if site in reader_sites else MAPPER_ROLE
         if role == READER_ROLE and site in stopped_sites:
             continue  # a stop stays until a founder clears it
@@ -169,14 +185,16 @@ JobResult = MappingResult | ReadingResult
 
 def job_runner(
     map_site: Callable[[str], MappingResult],
-    read_site: Callable[[str, list[str], list[str]], ReadingResult],
+    read_site: Callable[[str, list[str], list[str], str], ReadingResult],
 ) -> Callable[[dict, dict], JobResult]:
     """The job runner the loop calls with the candidate and the reply to start_job.
 
     A reader job takes its addresses from that reply. If they are not a list of 1 to 20
     texts, the job ends failed with address_not_approved and nothing is opened. It takes
     its allowed hosts from that reply too. If they are not a host list that can be used,
-    the job ends failed with hosts_not_approved and nothing is opened.
+    the job ends failed with hosts_not_approved and nothing is opened. It takes the name of
+    its connection's profile from that reply as well. If that is not a profile name, the
+    job ends failed with no_kept_session and nothing is opened.
     """
 
     def run_job(candidate: dict, started: dict) -> JobResult:
@@ -192,7 +210,10 @@ def job_runner(
         hosts = started.get("allowed_hosts")
         if not allowed_hosts_ok(hosts):
             return failed_reading("hosts_not_approved")
-        return read_site(candidate["site"], addresses, hosts)
+        profile_name = started.get("profile_name")
+        if not isinstance(profile_name, str) or not PROFILE_NAME.fullmatch(profile_name):
+            return failed_reading("no_kept_session")
+        return read_site(candidate["site"], addresses, hosts, profile_name)
 
     return run_job
 
@@ -273,6 +294,9 @@ def run_dream(
         stopped = _stopped_sites(readback)
         if stopped:
             out(f"Stopped sites: {', '.join(stopped)}")
+        waiting = _waiting_sites(readback)
+        if waiting:
+            out(f"Waiting for a sign-in at the welcome: {', '.join(waiting)}")
         return code
 
     try:
