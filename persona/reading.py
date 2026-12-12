@@ -7,7 +7,8 @@ texts are held in memory for the job and are gone when it ends.
 
 While the worker runs, the main process asks the page block whether it is still in place.
 When it is not, the worker is stopped at once and the job ends failed with page_block_lost.
-Nothing is kept from a job that ends that way: no extractor call, no page, no event.
+Nothing is kept from a read whose page block was not in place when it ended: no extractor
+call, no page, no event. That holds in every state. A walk that ended blocked stays blocked.
 
 The password is typed by sign_in before the worker or the gateway exists. It is in no
 result, row, error or printed line.
@@ -48,6 +49,7 @@ class ReadingResult:
     danger: list[dict] = field(default_factory=list)
     site_record: None = None  # a reading job stores no site record
     events: list[dict] = field(default_factory=list)
+    detail: str | None = None  # browser_not_restricted: the fixed word for what was not confirmed
 
 
 def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = None) -> dict:
@@ -70,10 +72,12 @@ def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = N
     }
 
 
-def failed_reading(reason_code: str, trace: list[dict] | None = None) -> ReadingResult:
+def failed_reading(
+    reason_code: str, trace: list[dict] | None = None, detail: str | None = None
+) -> ReadingResult:
     """A reading job that ended before the worker ran."""
     trace = trace or []
-    return ReadingResult("failed", reason_code, _counts(trace), trace)
+    return ReadingResult("failed", reason_code, _counts(trace), trace, detail=detail)
 
 
 def run_reading(
@@ -119,8 +123,8 @@ def run_reading(
     with ExitStack() as stack:
         try:
             cdp_url = stack.enter_context(browser(config.kernel_api_key, allowed_hosts))
-        except BrowserNotRestricted:
-            return failed_reading("browser_not_restricted")
+        except BrowserNotRestricted as error:
+            return failed_reading("browser_not_restricted", detail=getattr(error, "what", None))
         try:
             with page(cdp_url) as signin_page:
                 signed = signin(signin_page, login, host_of(SITES[site]))
@@ -209,9 +213,10 @@ def run_reading(
 
     # The worker has ended and the browser is deleted. One extractor call for each page
     # that was held, in the order the pages were taken, whatever state the walk ended in.
-    # A read whose page block was lost is the one exception: its pages are dropped, no
-    # extractor call is made and it returns no events. Its trace rows stay.
-    if code == "page_block_lost":
+    # A read whose page block was not in place at the end is the one exception, in every
+    # state: its pages are dropped, no extractor call is made and it returns no events.
+    # A walk that ended blocked keeps its state and code. The trace rows stay.
+    if not block_held or code == "page_block_lost":
         collector.drop()
     held = collector.pages()
     events: list[dict] = []

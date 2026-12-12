@@ -35,8 +35,7 @@ SWITCHED_ON = {
     "challenge_handling enabled": {"challenge_handling": SimpleNamespace(enabled=True)},
     "challenge_handling enabled, as a dict": {"challenge_handling": {"enabled": True}},
     "a proxy": {"proxy": SimpleNamespace(id="made-up-proxy", mode="default", name=None)},
-    "a proxy with nothing in it": {"proxy": SimpleNamespace(id=None, mode=None, name=None)},
-    "a proxy, as a dict": {"proxy": {"mode": "direct"}},
+    "a proxy, as a dict": {"proxy": {"id": "made-up-proxy", "mode": "direct"}},
 }
 SWITCHED_OFF = {
     "neither field": {},
@@ -45,6 +44,47 @@ SWITCHED_OFF = {
     "challenge_handling not enabled": {"challenge_handling": SimpleNamespace(enabled=False)},
     "challenge_handling not enabled, as a dict": {"challenge_handling": {"enabled": False}},
 }
+
+
+PROXY_ID, PROXY_NAME = "made-up-proxy-id-77", "made-up-proxy-name-88"
+SOLVER_ON = {"captcha_solver": SimpleNamespace(enabled=True)}
+
+# Step J follow-up: Kernel's proxy field is the resolved configuration, so a browser with
+# no proxy can carry one. Each case: the proxy's fields (None for no field at all), other
+# changes to the reply, and the word the check names, or None when the reply is confirmed.
+PROXY_CASES = {
+    "no proxy field": (None, {}, None),
+    "nothing in it": ({"id": None, "mode": None, "name": None}, {}, None),
+    "direct": ({"id": None, "mode": "direct", "name": None}, {}, None),
+    "direct, mode alone": ({"mode": "direct"}, {}, None),
+    "default with the solver off": ({"id": None, "mode": "default", "name": None}, {}, None),
+    "default with the solver on": ({"mode": "default"}, SOLVER_ON, "proxy (default)"),
+    "default with no solver field": ({"mode": "default"}, {"captcha_solver": None}, "proxy (default)"),
+    "an id with direct": ({"id": PROXY_ID, "mode": "direct"}, {}, "proxy (selected)"),
+    "a name with direct": ({"mode": "direct", "name": PROXY_NAME}, {}, "proxy (selected)"),
+    "an id with default": ({"id": PROXY_ID, "mode": "default"}, {}, "proxy (selected)"),
+    "mode managed": ({"mode": "managed"}, {}, "proxy (other)"),
+    "mode 5": ({"mode": 5}, {}, "proxy (other)"),
+    "mode true": ({"mode": True}, {}, "proxy (other)"),
+}
+# A proxy field that is no configuration at all.
+PROXY_NOT_A_PART = ("direct", PROXY_ID, True, 0, ["direct"])
+
+RESTRICTED_TEXT = "Kernel did not confirm a browser restricted to the approved hosts."
+OPEN_TEXT = "Kernel did not confirm a browser with no stealth, no proxy and no challenge handling."
+
+
+def proxy_replies():
+    """Each proxy case as (name, reply, word), with the proxy as an object and as a dict."""
+    for name, (fields, changes, word) in PROXY_CASES.items():
+        if fields is None:
+            yield name, reply(**changes), word
+            continue
+        whole = {"id": None, "mode": None, "name": None, **fields}
+        yield f"{name}, as an object", reply(proxy=SimpleNamespace(**whole), **changes), word
+        yield f"{name}, as a dict", reply(proxy=dict(fields), **changes), word
+    for value in PROXY_NOT_A_PART:
+        yield f"the value {value!r}", reply(proxy=value), "proxy (other)"
 
 
 class FakeKernel:
@@ -116,7 +156,8 @@ class KernelBrowserTest(unittest.TestCase):
                     self.fail(f"the browser was yielded: {name}")
             self.assertEqual(len(fake.created), 1, name)
             self.assertEqual(fake.deleted, ["made-up-session"], name)
-            self.assertEqual(str(raised.exception), str(BrowserNotRestricted()), name)
+            word = "proxy (selected)" if "proxy" in name else "challenge_handling"
+            self.assertEqual(str(raised.exception), f"{RESTRICTED_TEXT} Not confirmed: {word}.", name)
 
     def test_a_reply_with_challenge_handling_off_and_no_proxy_is_confirmed(self):
         for name, changes in SWITCHED_OFF.items():
@@ -228,7 +269,103 @@ class KernelBrowserTest(unittest.TestCase):
 
     def test_the_text_is_fixed_apart_from_the_status_code(self):
         plain, with_status = str(BrowserNotRestricted()), str(BrowserNotRestricted(400))
+        self.assertEqual(plain, RESTRICTED_TEXT)
         self.assertEqual(with_status, f"{plain} HTTP 400.")
+        self.assertIsNone(BrowserNotRestricted().what)
+
+    # Step J follow-up: the proxy field, and the word for what was not confirmed.
+
+    def test_the_proxy_field_decides_the_restricted_browser(self):
+        for name, answer, word in proxy_replies():
+            fake = self.use(answer)
+            if word is None:
+                with kernel_browser(KEY, list(HOSTS)) as cdp_url:
+                    self.assertEqual(cdp_url, CDP_URL, name)
+            else:
+                with self.assertRaises(BrowserNotRestricted, msg=name) as raised:
+                    with kernel_browser(KEY, list(HOSTS)):
+                        self.fail(f"the browser was yielded: {name}")
+                self.assertEqual(raised.exception.what, word, name)
+                self.assertEqual(str(raised.exception), f"{RESTRICTED_TEXT} Not confirmed: {word}.", name)
+            self.assertEqual(len(fake.created), 1, name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+    def test_the_proxy_field_decides_the_browser_with_no_hosts(self):
+        for name, answer, word in proxy_replies():
+            fake = self.use(answer)
+            if word is None:
+                with kernel_browser(KEY) as cdp_url:
+                    self.assertEqual(cdp_url, CDP_URL, name)
+            else:
+                with self.assertRaises(RuntimeError, msg=name) as raised:
+                    with kernel_browser(KEY):
+                        self.fail(f"the browser was yielded: {name}")
+                self.assertNotIsInstance(raised.exception, BrowserNotRestricted, name)
+                self.assertEqual(str(raised.exception), f"{OPEN_TEXT} Not confirmed: {word}. Stopping.", name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+    def test_default_with_no_hosts_needs_the_reply_to_show_the_solver_off(self):
+        # The reply the browser with no hosts got before step J: no solver field at all.
+        bare = {"session_id": "s1", "cdp_ws_url": CDP_URL, "stealth": False, "proxy_id": None}
+        for proxy, passes in (
+            (None, True),
+            ({"mode": "direct"}, True),
+            ({"mode": "default"}, False),
+        ):
+            fake = self.use(SimpleNamespace(**bare, proxy=proxy))
+            if passes:
+                with kernel_browser(KEY) as cdp_url:
+                    self.assertEqual(cdp_url, CDP_URL, proxy)
+            else:
+                with self.assertRaises(RuntimeError) as raised:
+                    with kernel_browser(KEY):
+                        self.fail("the browser was yielded")
+                self.assertIn("Not confirmed: proxy (default).", str(raised.exception))
+            self.assertEqual(fake.deleted, ["s1"], proxy)
+
+    def test_each_failed_check_of_the_restricted_browser_names_its_word(self):
+        def network(hosts, private=()):
+            return SimpleNamespace(allowed_hosts=list(hosts), private_hosts=list(private))
+
+        cases = {
+            "stealth true": ({"stealth": True}, "stealth"),
+            "stealth none": ({"stealth": None}, "stealth"),
+            "stealth and a proxy": ({"stealth": True, "proxy": {"id": PROXY_ID}}, "stealth"),
+            "a proxy_id": ({"proxy_id": PROXY_ID}, "proxy_id"),
+            "a proxy_id and a proxy": ({"proxy_id": PROXY_ID, "proxy": {"id": PROXY_ID}}, "proxy_id"),
+            "a selected proxy": ({"proxy": {"id": PROXY_ID, "name": PROXY_NAME}}, "proxy (selected)"),
+            "challenge_handling": ({"challenge_handling": True}, "challenge_handling"),
+            "solver enabled": (dict(SOLVER_ON), "captcha_solver"),
+            "no captcha_solver": ({"captcha_solver": None}, "captcha_solver"),
+            "no network": ({"network": None}, "allowed_hosts"),
+            "one host missing": ({"network": network(HOSTS[:1])}, "allowed_hosts"),
+            "one extra host": ({"network": network([*HOSTS, "other.example.com"])}, "allowed_hosts"),
+            "a private host": ({"network": network(HOSTS, ["10.0.0.0/8"])}, "allowed_hosts"),
+        }
+        for name, (changes, word) in cases.items():
+            fake = self.use(reply(**changes))
+            with self.assertRaises(BrowserNotRestricted, msg=name) as raised:
+                with kernel_browser(KEY, list(HOSTS)):
+                    self.fail(f"the browser was yielded: {name}")
+            self.assertEqual(raised.exception.what, word, name)
+            # The whole text: the fixed sentence and the word. Nothing else from the reply.
+            self.assertEqual(str(raised.exception), f"{RESTRICTED_TEXT} Not confirmed: {word}.", name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+    def test_each_failed_check_of_the_browser_with_no_hosts_names_its_word(self):
+        cases = {
+            "stealth true": ({"stealth": True}, "stealth"),
+            "a proxy_id": ({"proxy_id": PROXY_ID}, "proxy_id"),
+            "a selected proxy": ({"proxy": {"id": PROXY_ID, "name": PROXY_NAME}}, "proxy (selected)"),
+            "challenge_handling": ({"challenge_handling": {"enabled": True}}, "challenge_handling"),
+        }
+        for name, (changes, word) in cases.items():
+            fake = self.use(reply(**changes))
+            with self.assertRaises(RuntimeError, msg=name) as raised:
+                with kernel_browser(KEY):
+                    self.fail(f"the browser was yielded: {name}")
+            self.assertEqual(str(raised.exception), f"{OPEN_TEXT} Not confirmed: {word}. Stopping.", name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
 
 
 if __name__ == "__main__":

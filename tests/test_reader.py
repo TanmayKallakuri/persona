@@ -427,6 +427,7 @@ class ReadingCase(unittest.TestCase):
         self.hosts: object = list(HOSTS)  # the job's allowed hosts
         self.browser_calls: list[tuple] = []  # the arguments of each call to the browser
         self.restricted = True  # whether Kernel confirms the restricted browser
+        self.not_confirmed: str | None = None  # the word the browser names when it does not
         self.block_urls: list[str] = []  # the connection URL of each call to the page block
         self.block_sets = True  # whether the page block can be set
         self.block_healthy = True  # whether it is in place when the read ends
@@ -442,7 +443,7 @@ class ReadingCase(unittest.TestCase):
         api_key, allowed_hosts = arguments
         self.assertEqual(api_key, CONFIG.kernel_api_key)
         if not self.restricted:
-            raise BrowserNotRestricted()
+            raise BrowserNotRestricted(what=self.not_confirmed)
         self.events.append("browser started")
         try:
             yield CDP_URL
@@ -716,6 +717,13 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual(self.events, [])  # no page, no sign-in and no worker
         self.assertEqual(self.run_arguments, {})
         self.assertEqual((job.trace_steps, job.danger, job.counts["steps"]), ([], [], 0))
+        self.assertIsNone(job.detail)
+        # The word for what was not confirmed comes with the job. A job that ran has none.
+        self.setUp()
+        self.restricted, self.not_confirmed = False, "proxy (default)"
+        self.assertEqual(self.read().detail, "proxy (default)")
+        self.setUp()
+        self.assertIsNone(self.read().detail)
 
     def test_the_browser_is_created_with_the_key_and_exactly_the_jobs_hosts(self):
         job = self.read()
@@ -1137,6 +1145,34 @@ class PageBlockTest(ReadingCase):
             job = self.read()
             self.assertEqual((job.state, job.reason_code), ("blocked", code))
 
+    def test_a_blocked_walk_whose_block_was_lost_keeps_nothing(self):
+        danger = [{"kind": "captcha", "detail": {"url": ORDER_2, "status": 200}}]
+        self.worker_result, self.answers = worker_result("blocked", danger=danger), [REPLY_1, REPLY_2]
+        kept = self.read()  # the block held: a blocked walk keeps what it read
+        self.assertEqual((kept.state, kept.reason_code), ("blocked", "captcha"))
+        self.assertGreater(len(kept.events), 0)
+        self.assertEqual(len(self.asked), 2)
+
+        self.setUp()
+        self.block_healthy = False
+        self.refused = list(self.WRITES)
+        self.worker_result, self.answers = worker_result("blocked", danger=danger), [REPLY_1, REPLY_2]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("blocked", "captcha"))  # state and code stay
+        self.assertEqual(job.danger, danger)
+        self.assertEqual(job.events, [])
+        self.assertEqual((self.asked, self.callers_made), ([], 0))  # zero extractor calls
+        self.assertEqual(self.extract_rows(job), [])
+        self.assertEqual(self.run_arguments["pages"].pages(), [])  # the held pages are dropped
+        self.assertEqual(
+            (job.counts["pages_read"], job.counts["items_kept"], job.counts["items_dropped"]),
+            (0, 0, 0),
+        )
+        self.assertEqual(job.counts["tokens_in"], 0)
+        # The trace rows stay: the sign-in, the worker's and the refused requests.
+        self.assertEqual([row["tool"] for row in job.trace_steps[:5]], self.SIGNIN_TOOLS)
+        self.assertEqual((len(self.page_rows(job)), job.counts["writes_blocked"]), (2, 2))
+
     def test_a_worker_run_that_raises_still_leaves_the_block_and_deletes_the_browser(self):
         def raising(*arguments, **keywords):
             self.events.append("worker")
@@ -1230,11 +1266,17 @@ class KernelReplyTest(ReadingCase):
             ("challenge_handling enabled", {"challenge_handling": SimpleNamespace(enabled=True)}),
             ("challenge_handling enabled, as a dict", {"challenge_handling": {"enabled": True}}),
             ("a proxy", {"proxy": SimpleNamespace(id="made-up-proxy", mode="default", name=None)}),
-            ("a proxy, as a dict", {"proxy": {"mode": "direct"}}),
+            ("a proxy, as a dict", {"proxy": {"mode": "managed"}}),
+            ("a proxy on default with the solver on", {
+                "proxy": {"mode": "default"}, "captcha_solver": SimpleNamespace(enabled=True),
+            }),
         ):
             self.setUp()
             job, fake = self.read_with(self.kernel_reply(**changes))
             self.assertEqual((job.state, job.reason_code), ("failed", "browser_not_restricted"), name)
+            words = {"a proxy": "proxy (selected)", "a proxy, as a dict": "proxy (other)"}
+            word = words.get(name, "proxy (default)" if "proxy" in name else "challenge_handling")
+            self.assertEqual(job.detail, word, name)
             self.assertEqual(self.events, [], name)  # no page, no sign-in and no worker
             self.assertEqual(self.run_arguments, {}, name)
             self.assertEqual((job.events, job.trace_steps, self.asked), ([], [], []), name)
@@ -1247,10 +1289,17 @@ class KernelReplyTest(ReadingCase):
             {"challenge_handling": False},
             {"challenge_handling": SimpleNamespace(enabled=False)},
             {"challenge_handling": {"enabled": False}},
+            # Kernel's resolved proxy configuration for a browser with no proxy.
+            {"proxy": SimpleNamespace(id=None, mode=None, name=None)},
+            {"proxy": SimpleNamespace(id=None, mode="direct", name=None)},
+            {"proxy": SimpleNamespace(id=None, mode="default", name=None)},
+            {"proxy": {"mode": "direct"}},
+            {"proxy": {"mode": "default"}},
         ):
             self.setUp()
             job, fake = self.read_with(self.kernel_reply(**changes))
             self.assertEqual((job.state, job.reason_code), ("done", None), changes)
+            self.assertIsNone(job.detail, changes)
             self.assertEqual(fake.deleted, ["made-up-session"], changes)
 
 

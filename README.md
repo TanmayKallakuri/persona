@@ -108,7 +108,9 @@ python scripts/clear_stop.py --user <uuid> --site <key>
 
 It prints `Cleared: <n>`. It is run by a founder only. Coding agents never run it, and code never tries a stopped site again.
 
-The page block is checked at least once a second while the worker runs. If it is lost, the worker is stopped at once and the job ends `failed` with `page_block_lost`. Nothing is kept from a job that ends `page_block_lost` or `page_block_not_set`: no extractor call is made and no events are stored. The trace rows stay.
+The page block is checked at least once a second while the worker runs. If it is lost, the worker is stopped at once and the job ends `failed` with `page_block_lost`. Nothing is kept from a job that ends `page_block_lost` or `page_block_not_set`: no extractor call is made and no events are stored. The same holds for a walk that ended `blocked` while the page block was not in place: it stays `blocked` with its code, and nothing is kept. The trace rows stay.
+
+Kernel's reply carries a `proxy` field even for a browser with no proxy. It is accepted when it is empty, when its mode is `direct`, or when its mode is `default` and the same reply shows the CAPTCHA solver off and stealth false. A proxy with an id or a name, or any other mode, fails the check. When a check fails, the job ends `failed` with `browser_not_restricted` and `scripts/dream.py` prints one more line, `Kernel did not confirm: <word>`, where the word is one of `stealth`, `proxy_id`, `proxy (selected)`, `proxy (default)`, `proxy (other)`, `challenge_handling`, `captcha_solver` or `allowed_hosts`. Nothing else from the reply is shown.
 
 ## Sign-in
 

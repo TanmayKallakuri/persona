@@ -326,6 +326,9 @@ def run_dream(
             jobs_run += 1
             finished = [job for job in readback["jobs"] if job.get("job_id") == job_id]
             out(job_line(finished[0]) if finished else f"Job finished: {result.state}")
+            detail = getattr(result, "detail", None)
+            if detail:
+                out(f"Kernel did not confirm: {detail}")  # a fixed word, nothing from the reply
             if candidate["role"] == READER_ROLE:
                 out(events_line(readback))
     except DreamStoreError as error:

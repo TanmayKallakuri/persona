@@ -1167,6 +1167,33 @@ class StopsTest(DreamCase):
         self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
         self.assertEqual(self.backend.ops("finish_job")[0]["events"], [purchase(1)])
 
+    def test_a_blocked_job_that_kept_nothing_sends_no_events(self):
+        # A blocked walk whose page block was lost returns no events: none is sent.
+        self.read_results = [read_job("blocked", "captcha", ())]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=4), 0)
+        finish, = self.backend.ops("finish_job")
+        self.assertNotIn("events", finish)
+        self.assertEqual((finish["state"], finish["reason_code"]), ("blocked", "captcha"))
+        self.assertEqual(len(finish["trace_steps"]), 1)  # the trace rows stay
+        self.assertEqual(self.backend.purchases, set())
+        self.assertIn("Events: received 0, inserted 0, duplicates 0", self.printed)
+
+    def test_the_word_for_what_kernel_did_not_confirm_is_printed_after_the_job_line(self):
+        job = read_job("failed", "browser_not_restricted", ())
+        job.detail = "proxy (default)"
+        self.read_results = [job]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        line = "Kernel did not confirm: proxy (default)"
+        self.assertEqual(self.printed.count(line), 1)
+        before = self.printed[self.printed.index(line) - 1]
+        self.assertTrue(before.startswith("Job 1: account_reader"), before)
+        self.assertIn("failed (browser_not_restricted)", before)
+        # A job with no word prints no such line.
+        self.setUp()
+        self.read_results = [read_job("failed", "browser_not_restricted", ())]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertFalse(any(text.startswith("Kernel did not confirm") for text in self.printed))
+
     def test_the_fake_backend_follows_the_contract(self):
         started = self.store.open(self.dream_id, USER, [SITE_B], 4)
         self.assertEqual(started["stopped_sites"], [])
