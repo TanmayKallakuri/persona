@@ -239,6 +239,15 @@ This answers the question that had been open for days.
   one publish, C the repo checks itself). New page: `docs/steps/step-j-persona-page.html`
   (git blob `7d166a3`), checked in Chrome with sample, missing, hostile and empty data.
   The paste was handed to Phoenix at 5:20 pm. Nothing has to be bought for this step.
+- BACKEND PART 1 DONE at 5:45 pm Pacific: migration `event_labels_and_publish`, version
+  `20261212012154` (12 in the database), rollback test passed ("refused 26 of 26 |
+  problems: none", test at `docs/planning/harness/step-j/labels_test.sql`), applied,
+  function bodies match the file byte for byte, events 200, old 35 traits untouched and
+  hidden from `read` until the first publish. Edge Function `persona` is version 2 with
+  the ops `inputs`, `labels`, `publish`, `read`. It was pasted by hand from
+  `/tmp/jb/persona_index.ts`; the paste was not machine-compared with the file, so the
+  first HTTP call is the real check. Branch `step-j-backend` holds both, no pull request
+  yet (open it after part 2). BACKEND PART 2 (the stops, contract 1) is NOT started.
 - BACKEND STILL TO DO by the planning chat, both contracts are written in the brief:
   1. `dream`: table of stops per user and site; a stop recorded when an account_reader
      job ends blocked, or failed with signin_rejected, page_block_lost or
