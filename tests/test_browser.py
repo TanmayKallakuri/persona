@@ -1,18 +1,28 @@
-"""Step G: the restricted Kernel browser. No network: a fake client stands in for Kernel."""
+"""Step G: the restricted Kernel browser. Step L: a kept session in a Kernel profile.
+No network: a fake client stands in for Kernel."""
 
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import httpx
-from kernel import APIStatusError
+from kernel import APIStatusError, NotFoundError
 
 from persona import browser as browser_module
-from persona.browser import BrowserNotRestricted, kernel_browser
+from persona.browser import (
+    PROFILE_NAME,
+    BrowserNotRestricted,
+    NoKeptSession,
+    SessionNotKept,
+    kernel_browser,
+    signin_browser,
+)
 
 KEY = "FAKE-KERNEL-KEY-5d1e"
 CDP_URL = "wss://cdp.invalid/devtools/browser/made-up?token=FAKE-CDP-TOKEN"
 HOSTS = ["practicesoftwaretesting.com", "api.practicesoftwaretesting.com"]
+PROFILE = "persona-" + "4e5f" * 8
 
 
 def reply(**changes):
@@ -93,14 +103,41 @@ class FakeKernel:
         self.keys: list[str] = []
         self.created: list[dict] = []
         self.deleted: list[str] = []
-        self.browsers = SimpleNamespace(create=self.create, delete_by_id=self.deleted.append)
+        self.calls: list[str] = []  # the name of each call to Kernel, in order
+        self.retrieved: list[str] = []  # each profile name Kernel was asked about
+        self.saved: list[tuple] = []  # (browser id, keywords) of each save to a profile
+        self.profile_answer: object = None  # an error to raise when a profile is asked about
+        self.save_answer: object = None  # the reply to a save, or the error it raises
+        self.browsers = SimpleNamespace(
+            create=self.create, delete_by_id=self.delete, save_profile=self.save_profile
+        )
+        self.profiles = SimpleNamespace(retrieve=self.retrieve)
 
     def __call__(self, api_key):
         self.keys.append(api_key)
         return self
 
+    def delete(self, session_id):
+        self.calls.append("delete")
+        self.deleted.append(session_id)
+
+    def retrieve(self, name):
+        self.calls.append("retrieve")
+        self.retrieved.append(name)
+        if isinstance(self.profile_answer, BaseException):
+            raise self.profile_answer
+        return SimpleNamespace(id="made-up-profile-id", name=name)
+
+    def save_profile(self, session_id, **keywords):
+        self.calls.append("save_profile")
+        self.saved.append((session_id, keywords))
+        if isinstance(self.save_answer, BaseException):
+            raise self.save_answer
+        return self.save_answer
+
     def create(self, *arguments, **keywords):
         assert not arguments
+        self.calls.append("create")
         self.created.append(keywords)
         if isinstance(self.answer, BaseException):
             raise self.answer
@@ -366,6 +403,212 @@ class KernelBrowserTest(unittest.TestCase):
                     self.fail(f"the browser was yielded: {name}")
             self.assertEqual(str(raised.exception), f"{OPEN_TEXT} Not confirmed: {word}. Stopping.", name)
             self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+
+def kernel_error(status: int, cls=APIStatusError):
+    request = httpx.Request("POST", "https://api.invalid/x")
+    body = {"code": "made_up", "message": f"made-up body with {KEY} and {PROFILE}"}
+    return cls(f"Error code: {status} - {body}", response=httpx.Response(status, request=request), body=body)
+
+
+def with_profile(**changes):
+    """What Kernel answers for a restricted browser with the profile loaded as asked."""
+    fields = {
+        "profile": SimpleNamespace(id="made-up-profile-id", name=PROFILE),
+        "profile_save_changes": False,
+    }
+    fields.update(changes)
+    return reply(**fields)
+
+
+class KeptSessionBrowserTest(KernelBrowserTest):
+    """Step L: the connection's profile is loaded into the restricted browser and is not
+    written back."""
+
+    def test_the_profile_is_asked_about_then_loaded_and_never_written_back(self):
+        fake = self.use(with_profile())
+        with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
+            self.assertEqual(cdp_url, CDP_URL)
+        self.assertEqual(fake.calls, ["retrieve", "create", "delete"])
+        self.assertEqual(fake.retrieved, [PROFILE])
+        self.assertEqual(
+            fake.created,
+            [
+                {
+                    "headless": True,
+                    "captcha_solver": {"enabled": False},
+                    "network": {"allowed_hosts": HOSTS, "private_hosts": []},
+                    "profile": {"name": PROFILE, "save_changes": False},
+                }
+            ],
+        )
+        self.assertEqual(fake.saved, [])  # a reading browser never saves to the profile
+
+    def test_a_reply_that_does_not_confirm_the_profile_yields_nothing(self):
+        other = SimpleNamespace(id="x", name="persona-" + "0" * 32)
+        for name, changes in (
+            ("no profile in the reply", {"profile": None}),
+            ("another profile", {"profile": other}),
+            ("the profile as a dict with another name", {"profile": {"name": other.name}}),
+            ("no name", {"profile": SimpleNamespace(id="x", name=None)}),
+            ("written back when the browser ends", {"profile_save_changes": True}),
+            ("written back, as a word", {"profile_save_changes": "true"}),
+        ):
+            fake = self.use(with_profile(**changes))
+            with self.assertRaises(BrowserNotRestricted) as raised:
+                with kernel_browser(KEY, list(HOSTS), PROFILE):
+                    self.fail("the browser was yielded")
+            self.assertEqual(raised.exception.what, "profile", name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)  # it is still deleted
+        # The profile as a dict, and no word about writing back, are confirmed.
+        for changes in ({"profile": {"id": "x", "name": PROFILE}}, {"profile_save_changes": None}):
+            self.use(with_profile(**changes))
+            with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
+                self.assertEqual(cdp_url, CDP_URL)
+
+    def test_a_browser_asked_for_without_a_profile_must_not_show_one(self):
+        self.use(with_profile())
+        with self.assertRaises(BrowserNotRestricted) as raised:
+            with kernel_browser(KEY, list(HOSTS)):
+                self.fail("the browser was yielded")
+        self.assertEqual(raised.exception.what, "profile")
+
+    def test_the_other_checks_still_come_first(self):
+        self.use(with_profile(stealth=True, profile=None))
+        with self.assertRaises(BrowserNotRestricted) as raised:
+            with kernel_browser(KEY, list(HOSTS), PROFILE):
+                self.fail("the browser was yielded")
+        self.assertEqual(raised.exception.what, "stealth")
+
+    def test_a_profile_kernel_does_not_hold_is_no_kept_session_and_no_browser_is_made(self):
+        fake = self.use(with_profile())
+        fake.profile_answer = kernel_error(404, NotFoundError)
+        with self.assertRaises(NoKeptSession) as raised:
+            with kernel_browser(KEY, list(HOSTS), PROFILE):
+                self.fail("the browser was yielded")
+        self.assertEqual(str(raised.exception), "Kernel holds no kept session for this connection.")
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertEqual((fake.created, fake.deleted), ([], []))
+
+    def test_another_error_about_the_profile_shows_the_status_code_and_nothing_else(self):
+        fake = self.use(with_profile())
+        fake.profile_answer = kernel_error(500)
+        with self.assertRaises(BrowserNotRestricted) as raised:
+            with kernel_browser(KEY, list(HOSTS), PROFILE):
+                self.fail("the browser was yielded")
+        text = str(raised.exception)
+        self.assertIn("500", text)
+        for hidden in (KEY, PROFILE, "made-up body"):
+            self.assertNotIn(hidden, text)
+        self.assertEqual((fake.created, fake.deleted), ([], []))
+
+    def test_a_name_that_is_not_a_profile_name_never_reaches_kernel(self):
+        for name in ("", "persona-", PROFILE + "0", PROFILE.upper(), "other-" + "4e5f" * 8,
+                     PROFILE + "\n", 5, ["x"], b"persona-" + b"4e5f" * 8):  # fmt: skip
+            fake = self.use(with_profile())
+            with self.assertRaises(NoKeptSession):
+                with kernel_browser(KEY, list(HOSTS), name):
+                    self.fail("the browser was yielded")
+            self.assertEqual((fake.keys, fake.calls), ([], []), name)
+        self.assertTrue(PROFILE_NAME.fullmatch(PROFILE))
+
+    def test_a_profile_is_never_loaded_into_a_browser_with_no_host_list(self):
+        fake = self.use(with_profile())
+        with self.assertRaises(ValueError):
+            with kernel_browser(KEY, None, PROFILE):
+                self.fail("the browser was yielded")
+        self.assertEqual((fake.keys, fake.calls), ([], []))
+
+    def test_nothing_downloads_a_profile(self):
+        source = Path(browser_module.__file__).read_text(encoding="utf-8")
+        self.assertNotIn(".download(", source)
+        self.assertNotIn("profiles.delete", source)
+
+
+class SigninBrowserTest(KernelBrowserTest):
+    """Step L: the welcome's browser. Restricted, no profile loaded, kept only on keep()."""
+
+    def test_it_is_created_restricted_with_no_profile_and_deleted_on_exit(self):
+        fake = self.use(reply())
+        with signin_browser(KEY, list(HOSTS)) as browser:
+            self.assertEqual(browser.cdp_url, CDP_URL)
+            self.assertNotIn(CDP_URL, repr(browser))
+        self.assertEqual(fake.calls, ["create", "delete"])
+        self.assertEqual(
+            fake.created,
+            [
+                {
+                    "headless": True,
+                    "captcha_solver": {"enabled": False},
+                    "network": {"allowed_hosts": HOSTS, "private_hosts": []},
+                }
+            ],
+        )
+        self.assertEqual((fake.saved, fake.deleted), ([], ["made-up-session"]))
+
+    def test_keep_saves_the_session_to_the_profile_by_name(self):
+        fake = self.use(reply())
+        fake.save_answer = SimpleNamespace(id="made-up-profile-id", name=PROFILE)
+        with signin_browser(KEY, list(HOSTS)) as browser:
+            self.assertIsNone(browser.keep(PROFILE))
+        self.assertEqual(fake.saved, [("made-up-session", {"name": PROFILE})])
+        self.assertEqual(fake.calls, ["create", "save_profile", "delete"])
+
+    def test_a_save_kernel_does_not_confirm_is_not_kept(self):
+        for name, answer in (
+            ("no reply", None),
+            ("another profile", SimpleNamespace(id="x", name="persona-" + "0" * 32)),
+            ("no name", SimpleNamespace(id="x", name=None)),
+        ):
+            fake = self.use(reply())
+            fake.save_answer = answer
+            with signin_browser(KEY, list(HOSTS)) as browser:
+                with self.assertRaises(SessionNotKept) as raised:
+                    browser.keep(PROFILE)
+            self.assertEqual(str(raised.exception), "Kernel did not keep the session.", name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+    def test_an_error_from_the_save_shows_the_status_code_and_nothing_else(self):
+        fake = self.use(reply())
+        fake.save_answer = kernel_error(409)
+        with signin_browser(KEY, list(HOSTS)) as browser:
+            with self.assertRaises(SessionNotKept) as raised:
+                browser.keep(PROFILE)
+        text = str(raised.exception)
+        self.assertEqual(text, "Kernel did not keep the session. HTTP 409.")
+        self.assertIsNone(raised.exception.__cause__)
+        self.assertTrue(raised.exception.__suppress_context__)
+
+    def test_a_name_that_is_not_a_profile_name_is_never_saved_to(self):
+        fake = self.use(reply())
+        with signin_browser(KEY, list(HOSTS)) as browser:
+            for name in ("", "my-profile", PROFILE + "0", None, 5):
+                with self.assertRaises(SessionNotKept):
+                    browser.keep(name)
+        self.assertEqual(fake.saved, [])
+
+    def test_a_reply_that_does_not_confirm_the_restriction_yields_nothing(self):
+        for changes, word in (
+            ({"stealth": True}, "stealth"),
+            ({"captcha_solver": SimpleNamespace(enabled=True)}, "captcha_solver"),
+            ({"network": SimpleNamespace(allowed_hosts=[HOSTS[0]], private_hosts=[])}, "allowed_hosts"),
+            ({"proxy": {"id": "made-up"}}, "proxy (selected)"),
+            ({"profile": SimpleNamespace(id="x", name=PROFILE)}, "profile"),
+        ):
+            fake = self.use(reply(**changes))
+            with self.assertRaises(BrowserNotRestricted) as raised:
+                with signin_browser(KEY, list(HOSTS)):
+                    self.fail("the browser was yielded")
+            self.assertEqual(raised.exception.what, word)
+            self.assertEqual(fake.deleted, ["made-up-session"], word)
+
+    def test_a_bad_host_list_raises_before_any_call_to_kernel(self):
+        for hosts in (None, [], ["*.com"]):
+            fake = self.use(reply())
+            with self.assertRaises(BrowserNotRestricted):
+                with signin_browser(KEY, hosts):
+                    self.fail("the browser was yielded")
+            self.assertEqual((fake.keys, fake.calls), ([], []), hosts)
 
 
 if __name__ == "__main__":

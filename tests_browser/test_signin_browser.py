@@ -15,7 +15,7 @@ from playwright.sync_api import sync_playwright
 
 from persona import signin
 from persona.login_store import Login
-from persona.signin import SIGNED_IN, sign_in
+from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in
 
 HOST = "shop.test"
 OTHER = "other.test"
@@ -137,11 +137,13 @@ class BrowserCase(unittest.TestCase):
     def answer(self, route, request):
         parts = urlsplit(request.url)
         self.requests.append((parts.hostname or "", parts.path, request.post_data or ""))
-        body = self.pages.get(f"https://{parts.netloc}{parts.path}")
+        address = f"https://{parts.netloc}{parts.path}"
+        body = self.pages.get(address)
         if body is None:
             route.fulfill(status=404, content_type="text/html", body="")
         else:
-            route.fulfill(status=200, content_type="text/html", body=body)
+            status = getattr(self, "statuses", {}).get(address, 200)
+            route.fulfill(status=status, content_type="text/html", body=body)
 
     def posted(self, host: str) -> str:
         """Everything sent to a host: each request's path and posted text."""
@@ -265,6 +267,63 @@ class TypingCallTest(BrowserCase):
             handle.evaluate(signin._TYPE_JS, [MARKER, HOST, ""])
         self.assertEqual(page.locator("#pw").input_value(), "")
         self.assertNotIn(MARKER, self.everything_sent())
+
+
+ORDERS_URL = f"https://{HOST}/account/orders"
+ORDERS = "<h1>Your orders</h1><a href='/account/orders/1'>Order 1</a>"
+# What a single-page app does for a visitor who is not signed in: the page loads, and its
+# own script then moves to the sign-in form.
+MOVES_TO_SIGN_IN = ORDERS + "<script>setTimeout(() => { location.href = '/login'; }, 300);</script>"
+# A page that reports itself on every load, the way an analytics script does.
+REPORTS = ORDERS + "<script>navigator.sendBeacon('/track', 'seen');</script>"
+
+
+class SessionCheckBrowserTest(BrowserCase):
+    """Step L: the check of a kept session in a real browser."""
+
+    def check(self, pages: dict[str, str], statuses: dict[str, int] | None = None):
+        self.statuses = statuses or {}
+        page = self.open({SIGNIN_URL: ONE_STEP, **pages})
+        result = check_session(page, ORDERS_URL, HOST)
+        self.assertEqual([row["tool"] for row in result.steps], ["session_check"])
+        self.assertEqual(result.steps[0]["args_redacted"], {"url": ORDERS_URL})
+        # The check types nothing: neither made-up login value went anywhere.
+        self.assertNotIn(MARKER, self.everything_sent())
+        self.assertNotIn(USERNAME, self.everything_sent())
+        return page, result
+
+    def test_1_an_orders_page_that_stays_open_is_signed_in(self):
+        page, result = self.check({ORDERS_URL: ORDERS})
+        self.assertEqual((result.outcome, result.error_class), (SIGNED_IN, ""))
+        self.assertEqual(page.url, ORDERS_URL)
+        self.assertEqual(result.steps[0]["url"], ORDERS_URL)
+
+    def test_2_a_page_whose_script_moves_to_the_sign_in_form_is_not_signed_in(self):
+        page, result = self.check({ORDERS_URL: MOVES_TO_SIGN_IN})
+        self.assertEqual(result.outcome, NOT_SIGNED_IN)
+        self.assertEqual(page.url, SIGNIN_URL)
+        self.assertEqual(result.steps[0]["reason_code"], NOT_SIGNED_IN)
+        # Nothing was typed into the form it landed on and nothing was submitted.
+        self.assertEqual(page.locator('input[type="password"]').input_value(), "")
+        self.assertNotIn("/done", [path for _, path, _ in self.requests])
+
+    def test_3_the_same_address_showing_a_password_field_is_not_signed_in(self):
+        _, result = self.check({ORDERS_URL: ONE_STEP})
+        self.assertEqual(result.outcome, NOT_SIGNED_IN)
+
+    def test_4_a_block_is_a_danger_kind(self):
+        _, result = self.check({ORDERS_URL: ORDERS}, {ORDERS_URL: 403})
+        self.assertEqual((result.outcome, result.danger_kind), ("http_403", "http_403"))
+        _, result = self.check({ORDERS_URL: ORDERS}, {ORDERS_URL: 429})
+        self.assertEqual(result.outcome, "http_429")
+        _, result = self.check({ORDERS_URL: ORDERS + CAPTCHA_FRAME})
+        self.assertEqual((result.outcome, result.danger_kind), ("captcha", "captcha"))
+
+    def test_5_the_check_itself_sends_no_write(self):
+        self.check({ORDERS_URL: REPORTS})
+        # The page's own beacon is the only thing posted: the check pressed and typed nothing.
+        posts = [(host, path) for host, path, text in self.requests if text]
+        self.assertEqual(posts, [(HOST, "/track")])
 
 
 if __name__ == "__main__":

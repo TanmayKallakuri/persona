@@ -1,0 +1,401 @@
+"""Step L: the welcome sign-in. No browser, no Kernel and no network: a fake backend, a
+fake browser and a fake sign-in."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import httpx
+
+from persona.browser import BrowserConnectError, BrowserNotRestricted, SessionNotKept
+from persona.config import Config
+from persona.dream_store import DreamStore, DreamStoreError, dream_url
+from persona.login_store import Login, LoginStoreError, MemoryLoginStore
+from persona.signin import SIGNED_IN, SignInResult
+from persona.welcome import run_welcome
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+spec = importlib.util.spec_from_file_location("welcome_script", SCRIPTS / "welcome.py")
+welcome_script = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(welcome_script)
+
+USER = "11111111-2222-4333-8444-555555555555"
+SITE = "practicesoftwaretesting"
+SITE_HOST = "practicesoftwaretesting.com"
+HOSTS = [SITE_HOST, f"api.{SITE_HOST}"]
+TOKEN = "FAKE-INGEST-TOKEN-456"
+MARKER = "PASSWORD-MARKER-2b8d"
+USERNAME = "made-up-user@example.com"
+KEY = "FAKE-KERNEL-KEY-9a1c"
+CDP_URL = "wss://cdp.invalid/devtools/browser/made-up?token=FAKE-CDP-TOKEN"
+CONNECTION = "77777777-2222-4333-8444-555555555555"
+PROFILE = "persona-" + "6a7b" * 8
+RUN = "99999999-2222-4333-8444-555555555555"
+LOGIN = Login(
+    username=USERNAME,
+    password=MARKER,
+    signin_url=f"https://{SITE_HOST}/auth/login",
+    check_url=f"https://{SITE_HOST}/account",
+)
+CONFIG = Config(
+    tinfoil_api_key="dummy-tinfoil",
+    kernel_api_key=KEY,
+    ingest_url="https://backend.invalid/functions/v1/ingest",
+    ingest_token=TOKEN,
+)
+STOP_OUTCOMES = ("signin_rejected", "captcha", "http_403", "http_429", "unexpected_mfa")
+
+
+def rows(count: int = 5, failed_with: str | None = None) -> list[dict]:
+    tools = ["signin_open", "signin_fill_username", "signin_fill_password", "signin_submit", "signin_check"]
+    made = []
+    for number, tool in enumerate(tools[:count], start=1):
+        last = number == count and failed_with is not None
+        made.append({
+            "step": number, "tool": tool, "args_redacted": {}, "url": LOGIN.signin_url,
+            "allowed": not last, "reason_code": failed_with if last else None, "latency_ms": 3,
+            "tokens_in": 0, "tokens_out": 0,
+        })  # fmt: skip
+    return made
+
+
+class WelcomeCase(unittest.TestCase):
+    def setUp(self):
+        self.calls: list[dict] = []  # every body the backend got
+        self.events: list[str] = []  # what happened, in order
+        self.printed: list[str] = []
+        self.logins = MemoryLoginStore()
+        self.logins.set(SITE, LOGIN)
+        self.signed = SignInResult(SIGNED_IN, rows())
+        self.open_reply: tuple[int, dict] = (200, {
+            "connection_id": CONNECTION, "site": SITE, "profile_name": PROFILE,
+            "status": "new", "allowed_hosts": list(HOSTS),
+        })  # fmt: skip
+        self.signin_status = 200
+        self.restricted = True
+        self.not_confirmed: str | None = None
+        self.connects = True
+        self.keeps = True
+        self.kept: list[str] = []
+        self.browser_calls: list[tuple] = []
+        self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=self.post)
+        self.addCleanup(self.assert_nothing_leaked)
+
+    def assert_nothing_leaked(self):
+        """Nothing printed and nothing sent holds the password, the username, a key, the
+        token or the connection URL."""
+        text = "\n".join(self.printed) + json.dumps(self.calls)
+        for hidden in (MARKER, USERNAME, KEY, TOKEN, CDP_URL, "FAKE-CDP-TOKEN"):
+            self.assertNotIn(hidden, text)
+
+    def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
+        self.assertEqual((url, token), ("https://backend.invalid/functions/v1/dream", TOKEN))
+        self.calls.append(body)
+        if body["op"] == "connection_open":
+            self.events.append("connection opened")
+            return self.open_reply[0], json.dumps(self.open_reply[1])
+        self.assertEqual(body["op"], "connection_signin")
+        self.events.append("result recorded")
+        if self.signin_status != 200:
+            return self.signin_status, json.dumps({"error": f"made-up refusal with {TOKEN}"})
+        signed_in = body["outcome"] == "signed_in"
+        return 200, json.dumps({
+            "connection_id": body["connection_id"], "status": "signed_in" if signed_in else "new",
+            "stopped": body["outcome"] in STOP_OUTCOMES, "stored": {},
+        })  # fmt: skip
+
+    @contextlib.contextmanager
+    def browser(self, *arguments):
+        self.browser_calls.append(arguments)
+        if not self.restricted:
+            raise BrowserNotRestricted(what=self.not_confirmed)
+        self.events.append("browser started")
+        case = self
+
+        class Restricted:
+            cdp_url = CDP_URL
+
+            def keep(self, profile_name):
+                # The save restarts the browser: Playwright has to be gone by now.
+                case.assertEqual(case.events[-1], "playwright disconnected")
+                case.events.append("session kept")
+                if not case.keeps:
+                    raise SessionNotKept(409)
+                case.kept.append(profile_name)
+
+        try:
+            yield Restricted()
+        finally:
+            self.events.append("browser deleted")
+
+    @contextlib.contextmanager
+    def page(self, cdp_url):
+        self.assertEqual(cdp_url, CDP_URL)
+        if not self.connects:
+            raise BrowserConnectError("Could not connect to the Kernel browser.")
+        self.events.append("playwright connected")
+        try:
+            yield "the page"
+        finally:
+            self.events.append("playwright disconnected")
+
+    def signin(self, page, login, site_host):
+        self.assertEqual((page, site_host), ("the page", SITE_HOST))
+        self.assertIs(login, LOGIN)
+        self.events.append("sign-in")
+        return self.signed
+
+    def welcome(self, logins=None) -> int:
+        return run_welcome(
+            CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
+            browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
+            out=self.printed.append,
+        )  # fmt: skip
+
+    def recorded(self) -> list[dict]:
+        return [body for body in self.calls if body["op"] == "connection_signin"]
+
+
+class WelcomeTest(WelcomeCase):
+    def test_a_good_welcome_signs_in_once_keeps_the_session_and_records_it(self):
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(
+            self.events,
+            ["connection opened", "browser started", "playwright connected", "sign-in",
+             "playwright disconnected", "session kept", "browser deleted", "result recorded"],
+        )  # fmt: skip
+        self.assertEqual(self.browser_calls, [(KEY, HOSTS)])  # restricted to the approved hosts
+        self.assertEqual(self.kept, [PROFILE])
+        self.assertEqual(self.calls[0], {"op": "connection_open", "user_id": USER, "site": SITE})
+        self.assertEqual(
+            self.recorded(),
+            [{
+                "op": "connection_signin", "connection_id": CONNECTION, "run_id": RUN,
+                "outcome": "signed_in", "trace_steps": rows(),
+            }],
+        )  # fmt: skip
+        self.assertEqual(
+            self.printed,
+            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in"],
+        )
+
+    def test_a_sign_in_that_fails_keeps_nothing_and_is_recorded_once(self):
+        for outcome in (*STOP_OUTCOMES, "signin_form_unclear", "signin_wrong_host",
+                        "signin_not_confirmed", "signin_error"):  # fmt: skip
+            self.setUp()
+            self.signed = SignInResult(outcome, rows(3, outcome), "MadeUpError")
+            self.assertEqual(self.welcome(), 1, outcome)
+            self.assertNotIn("session kept", self.events, outcome)
+            self.assertEqual(self.kept, [], outcome)
+            self.assertEqual(self.events.count("sign-in"), 1, outcome)  # one pass, no second try
+            self.assertEqual(len(self.recorded()), 1, outcome)
+            self.assertEqual(self.recorded()[0]["outcome"], outcome)
+            self.assertEqual(self.recorded()[0]["trace_steps"], rows(3, outcome))
+            self.assertEqual(self.printed[0], f"Welcome sign-in: {SITE}, {outcome}, steps 3")
+            self.assertEqual(self.printed[1], "Connection status: new")
+            stopped = "The site is now stopped for this user. Only a founder clears a stop."
+            self.assertEqual(stopped in self.printed, outcome in STOP_OUTCOMES, outcome)
+            self.assert_nothing_leaked()
+
+    def test_a_session_kernel_did_not_keep_is_recorded_as_not_kept(self):
+        self.keeps = False
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept")
+        self.assertEqual(self.recorded()[0]["trace_steps"], rows())
+        self.assertEqual(self.printed[0], f"Welcome sign-in: {SITE}, session_not_kept, steps 5")
+        self.assertEqual(self.events[-2:], ["browser deleted", "result recorded"])
+
+    def test_a_browser_playwright_cannot_reach_is_a_sign_in_error_with_no_steps(self):
+        self.connects = False
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.events, ["connection opened", "browser started", "browser deleted", "result recorded"])
+        self.assertEqual(self.recorded()[0]["outcome"], "signin_error")
+        self.assertNotIn("trace_steps", self.recorded()[0])
+
+    def test_a_refused_connection_opens_nothing(self):
+        for status, reply in (
+            (400, {"error": "this site is stopped"}),
+            (400, {"error": "the site is not approved for a signed-in read"}),
+            (401, {"error": f"invalid token {TOKEN}"}),
+        ):
+            self.setUp()
+            self.open_reply = (status, reply)
+            self.assertEqual(self.welcome(), 1)
+            self.assertEqual(self.events, ["connection opened"])
+            self.assertEqual(self.browser_calls, [])
+            self.assertIn(f"The dream endpoint replied {status}", self.printed[0])
+            self.assertEqual(self.printed[1], "Stopped. Nothing was opened.")
+            self.assert_nothing_leaked()
+
+    def test_a_reply_that_cannot_be_used_opens_nothing(self):
+        good = self.open_reply[1]
+        for name, changes in (
+            ("no profile name", {"profile_name": None}),
+            ("a name that is no profile name", {"profile_name": "my-profile"}),
+            ("an upper-case name", {"profile_name": PROFILE.upper()}),
+            ("no hosts", {"allowed_hosts": None}),
+            ("a host list that covers everything", {"allowed_hosts": ["*.com"]}),
+            ("an empty connection id", {"connection_id": ""}),
+            ("a connection id that is not text", {"connection_id": 5}),
+        ):
+            self.setUp()
+            self.open_reply = (200, {**good, **changes})
+            self.assertEqual(self.welcome(), 1, name)
+            self.assertEqual((self.events, self.browser_calls), (["connection opened"], []), name)
+            self.assertEqual(
+                self.printed, ["The reply to connection_open cannot be used. Stopped. Nothing was opened."]
+            )
+
+    def test_no_browser_when_no_login_is_saved(self):
+        class Unreadable:
+            def get(self, site):
+                raise LoginStoreError(f"The stored login for {site} cannot be read.")
+
+        for logins in (MemoryLoginStore(), Unreadable()):
+            self.setUp()
+            self.assertEqual(self.welcome(logins), 1)
+            self.assertEqual((self.events, self.browser_calls), (["connection opened"], []))
+            self.assertEqual(self.recorded(), [])
+            self.assertEqual(
+                self.printed,
+                [f"No login is saved for {SITE}. A founder saves one with scripts/set_login.py."],
+            )
+
+    def test_a_browser_kernel_did_not_confirm_types_nothing_and_records_nothing(self):
+        self.restricted, self.not_confirmed = False, "proxy (default)"
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.events, ["connection opened"])
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(
+            self.printed,
+            ["Kernel did not confirm a browser restricted to the approved hosts.",
+             "Kernel did not confirm: proxy (default)", "Stopped. Nothing was opened."],
+        )  # fmt: skip
+
+    def test_a_result_the_backend_refuses_is_said_plainly(self):
+        self.signin_status = 400
+        self.assertEqual(self.welcome(), 1)
+        self.assertIn("The dream endpoint replied 400", self.printed[0])
+        self.assertEqual(self.printed[1], "The sign-in ended signed_in and was not recorded.")
+
+    def test_an_odd_status_in_the_reply_is_printed_as_unknown(self):
+        def post(url, token, body):
+            self.calls.append(body)
+            if body["op"] == "connection_open":
+                return self.open_reply[0], json.dumps(self.open_reply[1])
+            return 200, json.dumps({"status": f"Signed In {MARKER}", "stopped": "yes"})
+
+        self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=post)
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(self.printed[-1], "Connection status: unknown")
+
+
+class ConnectionOpsTest(unittest.TestCase):
+    def store(self, status: int, reply: object) -> tuple[DreamStore, list[dict]]:
+        calls: list[dict] = []
+
+        def post(url, token, body):
+            calls.append(body)
+            return status, reply if isinstance(reply, str) else json.dumps(reply)
+
+        return DreamStore("https://backend.invalid/functions/v1/dream", TOKEN, post=post), calls
+
+    def test_connection_open_sends_the_user_and_the_site(self):
+        store, calls = self.store(200, {"connection_id": CONNECTION, "profile_name": PROFILE})
+        self.assertEqual(store.connection_open(USER, SITE)["profile_name"], PROFILE)
+        self.assertEqual(calls, [{"op": "connection_open", "user_id": USER, "site": SITE}])
+
+    def test_connection_signin_leaves_out_an_empty_trace(self):
+        store, calls = self.store(200, {"status": "new", "stopped": False})
+        store.connection_signin(CONNECTION, RUN, "signin_error", [])
+        self.assertNotIn("trace_steps", calls[0])
+        store.connection_signin(CONNECTION, RUN, "signed_in", rows())
+        self.assertEqual(calls[1]["trace_steps"], rows())
+
+    def test_a_reply_without_the_needed_key_is_an_error_with_no_token(self):
+        for reply in ({}, [], "not json", {"jobs": []}):
+            store, _ = self.store(200, reply)
+            with self.assertRaises(DreamStoreError) as raised:
+                store.connection_open(USER, SITE)
+            self.assertNotIn(TOKEN, str(raised.exception))
+            with self.assertRaises(DreamStoreError):
+                store.connection_signin(CONNECTION, RUN, "signed_in")
+
+    def test_a_refusal_carries_the_backends_words_without_the_token(self):
+        store, _ = self.store(400, {"error": f"this site is stopped {TOKEN}"})
+        with self.assertRaises(DreamStoreError) as raised:
+            store.connection_open(USER, SITE)
+        self.assertEqual(raised.exception.status, 400)
+        self.assertIn("this site is stopped", raised.exception.text)
+        self.assertNotIn(TOKEN, str(raised.exception))
+
+    def test_a_lost_connection_is_not_tried_again(self):
+        calls: list[dict] = []
+
+        def post(url, token, body):
+            calls.append(body)
+            raise httpx.ConnectError("made-up connection failure")
+
+        store = DreamStore("https://backend.invalid/functions/v1/dream", TOKEN, post=post)
+        with self.assertRaises(DreamStoreError):
+            store.connection_signin(CONNECTION, RUN, "signed_in")
+        self.assertEqual(len(calls), 1)
+
+
+class Capture(io.StringIO):
+    def reconfigure(self, **kwargs):  # the scripts call this on the real streams
+        pass
+
+
+class WelcomeScriptTest(WelcomeCase):
+    def main(self, *arguments: str) -> tuple[int, str]:
+        printed = Capture()
+        with (
+            mock.patch.object(welcome_script, "load_config", lambda: CONFIG),
+            mock.patch.object(welcome_script, "DreamStore", lambda url, token: self.store),
+            mock.patch.object(welcome_script, "KeyringLoginStore", lambda: self.logins),
+            mock.patch.object(
+                welcome_script,
+                "run_welcome",
+                lambda config, store, logins, user, site: run_welcome(
+                    config, store, logins, user, site, browser=self.browser, page=self.page,
+                    signin=self.signin, new_run_id=lambda: RUN,
+                ),
+            ),
+            contextlib.redirect_stdout(printed),
+            contextlib.redirect_stderr(printed),
+        ):
+            try:
+                code = welcome_script.main(list(arguments))
+            except SystemExit as stop:
+                code = stop.code
+        self.printed.append(printed.getvalue())
+        return code, printed.getvalue()
+
+    def test_the_script_runs_one_welcome_and_prints_two_lines(self):
+        code, text = self.main("--user", USER, "--site", SITE)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            text.splitlines(),
+            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in"],
+        )
+        self.assertEqual(self.kept, [PROFILE])
+
+    def test_a_user_that_is_no_uuid_and_an_unknown_site_are_refused(self):
+        for arguments in (("--user", "someone", "--site", SITE), ("--user", USER, "--site", "amazon")):
+            code, _ = self.main(*arguments)
+            self.assertEqual(code, 2)
+            self.assertEqual(self.calls, [])
+
+    def test_the_script_takes_no_login_on_the_command_line(self):
+        source = (SCRIPTS / "welcome.py").read_text(encoding="utf-8")
+        for word in ("getpass", "input(", "--password", "--username"):
+            self.assertNotIn(word, source)
+
+
+if __name__ == "__main__":
+    unittest.main()

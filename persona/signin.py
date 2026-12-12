@@ -1,8 +1,11 @@
-"""Step E: sign a browser in to a site with a saved login, by code.
+"""Step E: sign a browser in to a site with a saved login, by code. Step L: check whether
+a kept session is still signed in.
 
-This runs in the main process with no gateway and no worker started, so no model call
-can happen while a password is typed. It types only on the host of the sign-in address a
-person saved with the login. One pass: no retry, no second form, nothing solved.
+Signing in runs in the main process with no gateway and no worker started, so no model
+call can happen while a password is typed. It types only on the host of the sign-in
+address a person saved with the login. One pass: no retry, no second form, nothing solved.
+It is the welcome's step. A dream never signs in: it calls check_session, which opens one
+approved address and types nothing.
 
 The password appears in nothing this module returns or raises. An error from the page is
 turned into the outcome `signin_error`, carrying only the error's class name, because a
@@ -21,6 +24,7 @@ from persona.guards import host_of, text_for_trace
 from persona.login_store import Login
 
 SIGNED_IN = "signed_in"
+NOT_SIGNED_IN = "session_not_signed_in"
 DANGER_KINDS = ("http_403", "http_429", "captcha", "unexpected_mfa")
 
 FIELD_WAIT_MS = 15_000
@@ -187,6 +191,45 @@ def _type(locator, value: str, host: str, port: str):
     return handle
 
 
+def _stayed_open(page, address: str, site_host: str) -> bool:
+    """Is the page on the site's host and the address's port, on the address's own path,
+    with no password field showing. A page that sends a visitor who is not signed in to
+    its sign-in form fails this."""
+    wanted, loaded = urlsplit(address), urlsplit(page.url)
+    return (
+        _on_host(page.url, site_host, _port_of(address))
+        and loaded.path.rstrip("/") == wanted.path.rstrip("/")
+        and page.locator(PASSWORD_FIELD).count() == 0
+    )
+
+
+def check_session(page, address: str, site_host: str) -> SignInResult:
+    """Open one approved address and say whether the browser's kept session is signed in.
+    Nothing is typed and nothing is pressed. The outcome is SIGNED_IN, NOT_SIGNED_IN, a
+    danger kind, or session_error with the class name of the page's error."""
+    trace = _Trace(page)
+    error_class = ""
+    try:
+        trace.begin("session_check", address)
+        if not _on_host(address, site_host):
+            raise _Stop(NOT_SIGNED_IN)  # the address is not on the site: not opened
+        response = page.goto(address)
+        status = response.status if response is not None else 0
+        if status in (403, 429):
+            raise _Stop(f"http_{status}")
+        _settle(page)
+        if _captcha_visible(page):
+            raise _Stop("captcha")
+        outcome = SIGNED_IN if _stayed_open(page, address, site_host) else NOT_SIGNED_IN
+    except _Stop as stop:
+        outcome = str(stop)
+    except Exception as error:
+        # Only the class name is kept, as in sign_in.
+        outcome, error_class = "session_error", type(error).__name__
+    trace.end(None if outcome == SIGNED_IN else outcome)
+    return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
+
+
 def sign_in(page, login: Login, site_host: str) -> SignInResult:
     """Sign the page's browser in with the login. Returns the outcome and the trace rows."""
     trace = _Trace(page)
@@ -268,12 +311,6 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
         raise _Stop("signin_not_confirmed")  # the check address is not on the site: not opened
     page.goto(login.check_url)
     _settle(page)
-    wanted, loaded = urlsplit(login.check_url), urlsplit(page.url)
-    confirmed = (
-        _on_host(page.url, site_host)
-        and loaded.path.rstrip("/") == wanted.path.rstrip("/")
-        and page.locator(PASSWORD_FIELD).count() == 0
-    )
-    if not confirmed:
+    if not _stayed_open(page, login.check_url, site_host):
         raise _Stop("signin_not_confirmed")
     return SIGNED_IN

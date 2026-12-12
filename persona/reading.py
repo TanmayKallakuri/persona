@@ -1,17 +1,20 @@
-"""One reading job: sign a browser in by code, send the account_reader agent over the
-site's approved addresses, then give the text of each order page it read to the extractor.
-The dream loop calls it.
+"""One reading job: load the connection's kept session into a restricted browser, check
+that it is still signed in, send the account_reader agent over the site's approved
+addresses, then give the text of each order page it read to the extractor. The dream loop
+calls it.
 
 The job returns the same parts as a mapping job, with events and no site record. The page
 texts are held in memory for the job and are gone when it ends.
 
-While the worker runs, the main process asks the page block whether it is still in place.
+The job never signs in and never reads a login. The user signed in at the welcome. When
+the kept session is no longer signed in, the job ends failed with session_not_signed_in
+and the site waits for the user.
+
+The page block is set before any page is opened and stays until the walk ends. While the
+worker runs, the main process asks the page block whether it is still in place.
 When it is not, the worker is stopped at once and the job ends failed with page_block_lost.
 Nothing is kept from a read whose page block was not in place when it ended: no extractor
 call, no page, no event. That holds in every state. A walk that ended blocked stays blocked.
-
-The password is typed by sign_in before the worker or the gateway exists. It is in no
-result, row, error or printed line.
 """
 
 from __future__ import annotations
@@ -21,19 +24,24 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Callable
 
-from persona.browser import BrowserConnectError, BrowserNotRestricted, kernel_browser, open_page
+from persona.browser import (
+    BrowserConnectError,
+    BrowserNotRestricted,
+    NoKeptSession,
+    kernel_browser,
+    open_page,
+)
 from persona.config import Config
 from persona.extract import ROLE as EXTRACTOR_ROLE
 from persona.extract import PageCollector, extract_page
 from persona.gateway import ModelCaller, caller_for, job_rule_caller
-from persona.guards import allowed_hosts_ok, host_of
-from persona.login_store import LoginStoreError
+from persona.guards import allowed_hosts_ok, approved_address, host_of
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
 from persona.rules import JOB_RULES
 from persona.runner import WorkerRun, run_worker
-from persona.signin import SIGNED_IN, sign_in
+from persona.signin import SIGNED_IN, check_session
 from persona.spend import SpendGuard
 
 ROLE = "account_reader"
@@ -87,17 +95,18 @@ def run_reading(
     site: str,
     read_addresses: list[str],
     allowed_hosts: list[str],
-    store,
+    profile_name: str,
     run: Callable[..., WorkerRun] = run_worker,
     browser: Callable = kernel_browser,
     page: Callable = open_page,
-    signin: Callable = sign_in,
+    check: Callable = check_session,
     block: Callable = page_guard,
     make_caller: Callable[..., ModelCaller] = caller_for,
     today: date | None = None,
 ) -> ReadingResult:
-    """Sign in, walk the approved addresses and extract the order pages that were read.
-    Returns the job's end state and the parts to store. store is the login store."""
+    """Check the kept session, walk the approved addresses and extract the order pages
+    that were read. Returns the job's end state and the parts to store. profile_name is
+    the name of the connection's Kernel profile."""
     model = models.model_for(ROLE)
     rule = None
     if model.id.startswith(RULE_PREFIX):
@@ -110,42 +119,50 @@ def run_reading(
     if not allowed_hosts_ok(allowed_hosts):
         return failed_reading("hosts_not_approved")
 
-    try:
-        login = store.get(site)
-    except LoginStoreError:
-        login = None  # a saved login that cannot be read is no login
-    if login is None:
-        return failed_reading("no_login_stored")
+    # The check opens the first address, so it has to be an address and not a pattern.
+    if not read_addresses or not approved_address(read_addresses[0], read_addresses):
+        return failed_reading("address_not_approved")
 
     collector = PageCollector(read_addresses)
-    # One browser for the whole job, restricted to the approved hosts. It is deleted
-    # whatever happens.
+    # One browser for the whole job, restricted to the approved hosts, with the
+    # connection's kept session loaded. It is deleted whatever happens.
     with ExitStack() as stack:
         try:
-            cdp_url = stack.enter_context(browser(config.kernel_api_key, allowed_hosts))
+            cdp_url = stack.enter_context(
+                browser(config.kernel_api_key, allowed_hosts, profile_name)
+            )
+        except NoKeptSession:
+            return failed_reading("no_kept_session")
         except BrowserNotRestricted as error:
             return failed_reading("browser_not_restricted", detail=getattr(error, "what", None))
-        try:
-            with page(cdp_url) as signin_page:
-                signed = signin(signin_page, login, host_of(SITES[site]))
-        except BrowserConnectError:
-            return failed_reading("signin_error")
-        # Playwright has disconnected. The tab stays open and signed in.
 
-        trace = [dict(row, step=number) for number, row in enumerate(signed.steps, start=1)]
-        if signed.outcome != SIGNED_IN:
-            if signed.danger_kind:
-                danger = [{"kind": signed.danger_kind, "detail": {}}]
-                return ReadingResult("blocked", signed.danger_kind, _counts(trace), trace, danger)
-            return failed_reading(signed.outcome, trace)
-
-        # The page block: from here to the end of the walk, the page can only read. It is
-        # not on during sign-in, which is itself a write. It is left before the browser
-        # is deleted.
+        # The page block: from before the first page is opened to the end of the walk, the
+        # page can only read. It is left before the browser is deleted.
         try:
             blocked = stack.enter_context(block(cdp_url))
         except PageGuardError:
-            return failed_reading("page_block_not_set", trace)
+            return failed_reading("page_block_not_set")
+
+        try:
+            with page(cdp_url) as check_page:
+                checked = check(check_page, read_addresses[0], host_of(SITES[site]))
+        except BrowserConnectError:
+            return failed_reading("session_error")
+        # Playwright has disconnected. The tab stays open.
+
+        trace = [dict(row, step=number) for number, row in enumerate(checked.steps, start=1)]
+        block_held = blocked.healthy()
+        if checked.outcome != SIGNED_IN or not block_held:
+            if checked.danger_kind:
+                # A check that ended blocked stays blocked, as a blocked walk does.
+                danger = [{"kind": checked.danger_kind, "detail": {}}]
+                ended = ReadingResult("blocked", checked.danger_kind, _counts(trace), trace, danger)
+            elif not block_held:
+                ended = failed_reading("page_block_lost", trace)
+            else:
+                ended = failed_reading(checked.outcome, trace)
+            ended.counts["writes_blocked"] = blocked.refused_count
+            return ended
 
         worker = run(
             config,

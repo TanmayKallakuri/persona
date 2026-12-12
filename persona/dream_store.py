@@ -1,8 +1,8 @@
 """Stores a dreaming phase through the dream endpoint: one function per op.
 
 The endpoint sits beside ingest: same host, same x-ingest-token header, same token. Every
-200 reply is the read-back of the dream, except the reply to clear_stop. The token is
-never printed or put in an error.
+200 reply is the read-back of the dream, except the replies to clear_stop and to the two
+connection ops. The token is never printed or put in an error.
 """
 
 from __future__ import annotations
@@ -162,6 +162,39 @@ class DreamStore:
 
     def state(self, dream_id: str) -> dict:
         return self._call({"op": "state", "dream_id": dream_id})
+
+    def _object(self, body: dict, needed: str) -> dict:
+        """One op whose 200 reply is an object that holds the needed key."""
+        text = self._send(body)
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            reply = None
+        if not isinstance(reply, dict) or needed not in reply:
+            raise DreamStoreError(200, f"the reply holds no {needed}")
+        return reply
+
+    def connection_open(self, user_id: str, site: str) -> dict:
+        """Make the user's connection to the site, or return the one there is. The reply
+        holds connection_id, site, profile_name, status and allowed_hosts."""
+        return self._object(
+            {"op": "connection_open", "user_id": user_id, "site": site}, "connection_id"
+        )
+
+    def connection_signin(
+        self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None
+    ) -> dict:
+        """Record what a welcome sign-in ended with. The reply holds the connection's
+        status and whether the site is now stopped."""
+        body: dict = {
+            "op": "connection_signin",
+            "connection_id": connection_id,
+            "run_id": run_id,
+            "outcome": outcome,
+        }
+        if trace_steps:
+            body["trace_steps"] = trace_steps
+        return self._object(body, "status")
 
     def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
         """Clear the stop on a site for a user. Returns the number of stops cleared."""
