@@ -110,8 +110,19 @@ Deno.serve(async (req: Request) => {
       fn = 'dream_state'
       args = { p_dream_id: value('dream_id') }
       break
+    case 'clear_stop':
+      // Only a person clears a stop. The pipeline's own code never sends this.
+      fn = 'site_stop_clear'
+      args = {
+        p_user_id: value('user_id'),
+        p_site: value('site'),
+        p_cleared_by: value('cleared_by'),
+      }
+      break
     default:
-      return reply(400, { error: 'op must be one of open, start_job, finish_job, finish, state' })
+      return reply(400, {
+        error: 'op must be one of open, start_job, finish_job, finish, state, clear_stop',
+      })
   }
 
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, databaseSecretKey(), {
@@ -121,6 +132,6 @@ Deno.serve(async (req: Request) => {
   // One database call, one transaction: if any part is refused, nothing is written.
   const { data, error } = await admin.rpc(fn, args)
   if (error) return reply(400, { error: error.message })
-  if (data === null) return reply(404, { error: 'dream not found' })
+  if (data === null) return reply(404, { error: 'not found' })
   return reply(200, data)
 })
