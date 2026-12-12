@@ -195,6 +195,36 @@ class BuildEventsTest(unittest.TestCase):
         )
         self.assertNotIn("madeup repeat", json.dumps(events))
 
+    def test_a_bad_row_does_not_hide_a_later_good_row_with_the_same_query_id(self):
+        bad = {"First Search Time (GMT)": "2026-01-02 03:04:05", "Keywords": "madeup bad row"}
+        rows = [made_up_row(1, **bad), made_up_row(1, **{"Keywords": "madeup good row"})]
+        events, skipped = build_events(rows)
+        self.assertEqual([event["item_ref"] for event in events], ["query:madeup-query-1"])
+        self.assertEqual(events[0]["payload"]["keywords"], "madeup good row")
+        self.assertEqual(
+            skipped,
+            {SKIP_EMPTY_QUERY_ID: 0, SKIP_BAD_FIRST_SEARCH_TIME: 1, SKIP_REPEATED_QUERY_ID: 0},
+        )
+        self.assertNotIn("madeup bad row", json.dumps(events))
+
+    def test_a_repeat_of_a_good_row_is_still_skipped_as_repeated(self):
+        bad = {"First Search Time (GMT)": "not a time"}
+        rows = [
+            made_up_row(1, **bad),
+            made_up_row(1, **{"Keywords": "madeup first good"}),
+            made_up_row(1, **{"Keywords": "madeup repeat"}),
+            made_up_row(1, **bad),  # a bad row after the good one is counted as a bad row
+            made_up_row(1, **{"Keywords": "madeup repeat"}),
+            made_up_row(2, **bad),
+            made_up_row(2, **bad),
+        ]
+        events, skipped = build_events(rows)
+        self.assertEqual([event["payload"]["keywords"] for event in events], ["madeup first good"])
+        self.assertEqual(
+            skipped,
+            {SKIP_EMPTY_QUERY_ID: 0, SKIP_BAD_FIRST_SEARCH_TIME: 4, SKIP_REPEATED_QUERY_ID: 2},
+        )
+
 
 class ScriptTest(unittest.TestCase):
     def setUp(self):

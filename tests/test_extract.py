@@ -226,6 +226,62 @@ class EventsFromReplyTest(unittest.TestCase):
         self.assertEqual((keys(extraction), extraction.items_kept, extraction.items_dropped), ([KEYS[2]], 1, 1))
         self.assertEqual(extraction.events[0]["payload"]["quantity"], 1)
 
+    TWO_LINES = (
+        "Invoice Date: 2026-11-03 14:22:10\n"
+        "Quantity\tProduct\tPrice\tTotal\n"
+        "1\tThor Hammer\t$11.14\t$11.14\n"
+        "2\tCombination Pliers\t$14.15\t$28.30\n"
+        "1\tThor Hammer\t$11.14\t$11.14\n"
+    )
+
+    def test_two_lines_with_one_name_give_two_events_with_different_keys(self):
+        twice = [item("Thor Hammer", 1, "$ 11.14"), item("Combination Pliers", 2), item("thor hammer", 1, "$11.14")]
+        extraction = read(reply(twice), self.TWO_LINES)
+        self.assertEqual(keys(extraction), [KEYS[2], KEYS[0], f"{KEYS[2]}:2"])
+        self.assertEqual((extraction.items_kept, extraction.items_dropped), (3, 0))
+        # The first keeps the key it had before this rule.
+        self.assertEqual(KEYS[2], item_key(PAGE_URL, "Thor Hammer"))
+        self.assertEqual(
+            [event["payload"] for event in extraction.events if "Thor" in event["payload"]["name"]],
+            [{"name": "Thor Hammer", "quantity": 1, "price": "$11.14"}] * 2,
+        )
+        # Reading the page twice gives the same two keys.
+        again = read(reply(twice), self.TWO_LINES)
+        self.assertEqual(keys(again), keys(extraction))
+        self.assertEqual(again.events, extraction.events)
+        # Listed in another order, the keys are the same.
+        other = read(reply(list(reversed(twice))), self.TWO_LINES)
+        self.assertEqual(sorted(keys(other)), sorted(keys(extraction)))
+
+    def test_an_item_listed_more_often_than_the_page_shows_it_is_still_dropped(self):
+        thrice = [item("Thor Hammer", 1, "$ 11.14")] * 3
+        extraction = read(reply(thrice), self.TWO_LINES)
+        self.assertEqual(keys(extraction), [KEYS[2], f"{KEYS[2]}:2"])
+        self.assertEqual((extraction.items_kept, extraction.items_dropped), (2, 1))
+        # Three lines keep three, and the third key ends in 3.
+        three_lines = self.TWO_LINES + "4\tThor Hammer\t$11.14\t$44.56\n"
+        extraction = read(reply(thrice), three_lines)
+        self.assertEqual(keys(extraction), [KEYS[2], f"{KEYS[2]}:2", f"{KEYS[2]}:3"])
+        # A line with the name and no price beside it is not a line the item is shown on.
+        no_price = self.TWO_LINES.replace("1\tThor Hammer\t$11.14\t$11.14\n", "Thor Hammer\n", 1)
+        extraction = read(reply(thrice), no_price)
+        self.assertEqual((keys(extraction), extraction.items_dropped), ([KEYS[2]], 2))
+
+    def test_each_same_name_line_is_taken_once_with_its_own_price(self):
+        page = self.TWO_LINES.replace("1\tThor Hammer\t$11.14\t$11.14\n", "1\tThor Hammer\t$9.99\t$9.99\n", 1)
+        both = [item("Thor Hammer", 1, "$ 11.14"), item("Thor Hammer", 1, "$ 9.99")]
+        extraction = read(reply(both), page)
+        self.assertEqual(keys(extraction), [KEYS[2], f"{KEYS[2]}:2"])
+        self.assertEqual([event["payload"]["price"] for event in extraction.events], ["$11.14", "$9.99"])
+        # The same price twice, where the page shows two prices: one line fits, so one is kept.
+        same = [item("Thor Hammer", 1, "$ 9.99")] * 2
+        extraction = read(reply(same), page)
+        self.assertEqual((keys(extraction), extraction.items_dropped), ([KEYS[2]], 1))
+        # Another name on a line already taken for a name is not dropped for that.
+        shared = "Invoice Date: 2026-11-03\nThor Hammer\tBolt Cutters\t$11.14\n"
+        pair = [item("Thor Hammer", 1, "$ 11.14"), item("Bolt Cutters", 1, "$ 11.14")]
+        self.assertEqual(read(reply(pair, "2026-11-03"), shared).items_kept, 2)
+
     def test_a_name_over_200_characters_is_dropped(self):
         long_name = "x" * 201
         page = f"Invoice Date 2026-11-03\n1\t{long_name}\t$ 1.00\n1\t{'y' * 200}\t$ 2.00\n"
@@ -481,6 +537,15 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(len(pages), 8)
         self.assertEqual(pages[2], (f"{INVOICES}/3", "newer text"))
         self.assertEqual([address for address, _ in pages], [f"{INVOICES}/{n}" for n in range(1, 9)])
+
+    def test_drop_lets_go_of_every_held_page(self):
+        collector = PageCollector(ADDRESSES)
+        collector.take(PAGE_URL, PAGE)
+        collector.take(HOSTILE_URL, HOSTILE)
+        collector.drop()
+        self.assertEqual(collector.pages(), [])
+        collector.drop()  # with nothing held it does nothing
+        self.assertEqual(collector.pages(), [])
 
 
 class GatewayPageTest(unittest.TestCase):

@@ -28,11 +28,27 @@ class BrowserNotRestricted(RuntimeError):
         super().__init__(text)
 
 
+def _challenge_handling_on(browser) -> bool:
+    """Whether Kernel's reply shows challenge_handling switched on: the value true, or an
+    object whose enabled is true."""
+    handling = getattr(browser, "challenge_handling", None)
+    if handling is True:
+        return True
+    if isinstance(handling, dict):
+        return handling.get("enabled") is True
+    return getattr(handling, "enabled", None) is True
+
+
 def _restricted(browser, allowed_hosts: list[str]) -> bool:
-    """Whether Kernel's reply confirms the host list, no proxy, no stealth and no solver."""
+    """Whether Kernel's reply confirms the host list, no proxy, no stealth, no solver and
+    no challenge handling."""
     if getattr(browser, "stealth", None) is not False:
         return False
     if getattr(browser, "proxy_id", None) is not None:
+        return False
+    if getattr(browser, "proxy", None) is not None:
+        return False
+    if _challenge_handling_on(browser):
         return False
     solver = getattr(browser, "captcha_solver", None)
     if solver is None or getattr(solver, "enabled", None) is not False:
@@ -61,8 +77,16 @@ def kernel_browser(api_key: str, allowed_hosts: list[str] | None = None) -> Iter
         # Headless, stealth off. With stealth off Kernel adds no proxy and no CAPTCHA solver.
         browser = kernel.browsers.create(headless=True, stealth=False)
         try:
-            if browser.stealth or browser.proxy_id:
-                raise RuntimeError("Kernel started the browser with stealth or a proxy. Stopping.")
+            if (
+                browser.stealth
+                or browser.proxy_id
+                or getattr(browser, "proxy", None) is not None
+                or _challenge_handling_on(browser)
+            ):
+                raise RuntimeError(
+                    "Kernel started the browser with stealth, a proxy or challenge handling. "
+                    "Stopping."
+                )
             yield browser.cdp_ws_url
         finally:
             kernel.browsers.delete_by_id(browser.session_id)

@@ -7,9 +7,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qsl, urlsplit
 
 from persona.browser import kernel_browser
@@ -22,6 +24,8 @@ WORKER_SCRIPT = REPO_ROOT / "worker" / "run.py"
 WORKER_TIMEOUT_SECONDS = 20 * 60
 # The worker's own wait for one model reply. The gateway's limit is lower.
 WORKER_MODEL_TIMEOUT_SECONDS = 90
+# How long the main process waits between two questions to the page block's healthy().
+GUARD_CHECK_SECONDS = 0.5
 
 # The operating-system variables a Python process needs to start. No keys, and none of
 # the proxy or certificate variables from CLAUDE.md rule 9. The temp folder is set per run.
@@ -40,6 +44,31 @@ class WorkerRun:
     tokens_in: int
     tokens_out: int
     cost_usd: float
+    guard_lost: bool = False  # the worker was stopped because the page block was lost
+
+
+def _run_guarded(command: list[str], healthy: Callable[[], bool], timeout: float, **keywords) -> bool:
+    """Run the worker and ask healthy() every GUARD_CHECK_SECONDS while it runs.
+
+    Returns False when the worker ended by itself. When healthy() is false the worker is
+    stopped at once and True is returned. Raises subprocess.TimeoutExpired after timeout
+    seconds, with the worker stopped, the way subprocess.run does."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, **keywords) as process:
+        try:
+            while True:
+                if not healthy():
+                    process.kill()
+                    return True
+                try:
+                    process.wait(timeout=GUARD_CHECK_SECONDS)
+                    return False
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(command, timeout) from None
+        except BaseException:
+            process.kill()  # leaving the with block waits for it to end
+            raise
 
 
 def worker_python() -> Path:
@@ -99,6 +128,7 @@ def run_worker(
     role_caller: ModelCaller | None = None,
     read_addresses: list[str] | None = None,
     pages=None,
+    healthy: Callable[[], bool] | None = None,
 ) -> WorkerRun:
     """Start the browser and the gateway, run the worker, and clean up whatever happens.
 
@@ -107,7 +137,9 @@ def run_worker(
     cdp_url is a browser that is already open: the run starts none and deletes none.
     role_caller answers for the role in place of the provider's own caller. read_addresses
     puts the worker in reader mode. pages is the job's page collector: the gateway gives
-    it the text of the pages the worker read.
+    it the text of the pages the worker read. healthy is the page block's question: it
+    is asked at least once a second while the worker runs, and when it is false the worker
+    is stopped at once, the way a timeout stops it.
     """
     if not worker_python().is_file():
         raise RuntimeError("The worker environment .venv-bu is missing. See the README.")
@@ -124,20 +156,21 @@ def run_worker(
         workdir = Path(folder)
         worker_temp_folder(workdir).mkdir()
         log_path = workdir / "worker.log"
-        timed_out = False
+        timed_out = guard_lost = False
         with log_path.open("wb") as log:
+            command = [str(worker_python()), "-P", str(WORKER_SCRIPT), *extra_args]
+            keywords = dict(
+                env=worker_environment(cdp_url, gateway, site, start_url, workdir, read_addresses),
+                cwd=workdir,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
             try:
-                subprocess.run(
-                    [str(worker_python()), "-P", str(WORKER_SCRIPT), *extra_args],
-                    env=worker_environment(
-                        cdp_url, gateway, site, start_url, workdir, read_addresses
-                    ),
-                    cwd=workdir,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    timeout=WORKER_TIMEOUT_SECONDS,
-                )
+                if healthy is None:
+                    subprocess.run(command, timeout=WORKER_TIMEOUT_SECONDS, **keywords)
+                else:
+                    guard_lost = _run_guarded(command, healthy, WORKER_TIMEOUT_SECONDS, **keywords)
             except subprocess.TimeoutExpired:
                 timed_out = True
 
@@ -164,6 +197,8 @@ def run_worker(
         tail = "\n".join(log_text.splitlines()[-40:])
         if timed_out:
             tail += f"\nThe worker was stopped after {WORKER_TIMEOUT_SECONDS} seconds."
+        if guard_lost:
+            tail += "\nThe worker was stopped because the page block was lost."
 
     # The gateway has closed, so the totals include a call that finished while it closed.
     return WorkerRun(
@@ -174,4 +209,5 @@ def run_worker(
         gateway.tokens_in,
         gateway.tokens_out,
         gateway.cost_usd,
+        guard_lost,
     )
