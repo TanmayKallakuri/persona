@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 5:30 pm Pacific (clock checked; some earlier times in this file ran about 20 minutes fast).
+the conversation is cut. Last updated: 11 December 2026, 5:08 pm Pacific (clock checked with `date`; times written into this file between 4:40 pm and 5:25 pm ran up to 35 minutes fast).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -228,7 +228,7 @@ This answers the question that had been open for days.
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
 
-## The combined plan: DONE at 5:30 pm Pacific, 11 December
+## The combined plan: DONE at 5:08 pm Pacific, 11 December
 
 - `docs/planning/PLAN.md` on this branch is the plan. The same text is the tab
   "Plan, 11 December" in the spec doc (tab `fc62e62b-391f`, body node `28ea3827-d8e6`,
