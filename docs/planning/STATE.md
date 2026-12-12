@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 2:44 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 9:01 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -195,6 +195,34 @@ back clean?"
   merge it; laptop back on `main`; row K in the spec.
 - Safe meanwhile: main's code ignores the new `sitting` field, and a publish from main
   would only add the seventh counted trait.
+
+### Step K: PUBLISHED and MERGED at 9:01 am Pacific, 12 December
+
+Phoenix, 8:58 am: "check now". His laptop was connected again.
+
+- Laptop: `persona` was on `main` at `7ab05bc`, clean. Checked out `step-k` at `f3e5d4a`
+  (file blob ids equal the commit's). Main suite 426, passing.
+- Trait run, exit 0, 17 s: `Searches read: 165, already labelled: 165`, `Labelled now: 0
+  in 0 calls`, `Subject traits: 20, brand traits: 10`, `Published: 7 counted and 30
+  labelled traits from 162 searches, 5 left out`. No model call.
+- Page, exit 0, 3 s: `Wrote out\persona.html: 37 traits from 162 events`.
+- Database, by count and shape: 37 traits (7, 20, 10), 857 evidence ids, none on a
+  sensitive search; one `shopping_sittings` (67 sittings for 162 searches, 2.42 in each,
+  34 single, 13 longest, 3.3 minutes); all 30 labelled traits carry `sittings` and each
+  equals a recount in the database; subjects by sittings 4, 7, 9 (one, two, three or
+  more), brands 4, 3, 3; price `basis` present; scoped read 37; events 213, labels 165,
+  jobs 9, stops 0.
+- Pull request 27 merged as `8db0841`. Main's tree equals `step-k`'s tree. 14 migration
+  files on main, 14 in the database. Laptop back on `main` at `8db0841`, clean.
+- Spec: row K in the build-order table, a "Step K is merged" paragraph on the main tab,
+  the plan tab's status line. `docs/planning/PLAN.md` has the same status.
+- The check-in scheduled for 10:30 am (`trig_01CdPhRD1aHe7gU4HrB328UZ`) is no longer
+  needed. Deleting a scheduled task needs his word; asked in the 9:05 am reply.
+- **Open for the founders:** whether a subject seen in one sitting should count for less.
+  No score uses sittings.
+- **Next unblocked work:** none in steps 3, 4 or 5 (they wait on him). The rest of step 6
+  needs a live trial (Tinfoil's decisions endpoint), a rule he has not set (validity
+  dates) or a second provider's account.
 
 ## Roles
 
