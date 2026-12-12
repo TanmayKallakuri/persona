@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 10:53 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 10:56 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -275,6 +275,9 @@ Phoenix, 9:28 am: "Keep merging and cancel the check in and do u need anything f
   unlimited seats and crons, 30 days of logs, static IP proxy. CPU $0.0000131 a core a
   second, memory $0.00000222 a GiB a second (pricing page, read 12 December).
 - Recorded under the decisions table in `PLAN.md` and in the spec's plan tab.
+- Phoenix, 10:56 am: "just focus on iphone for now". Android is out of every design
+  until he says otherwise. The iOS build itself (plan step 8) has not started; he asked
+  to be told before it does, because he buys an iPhone then.
 
 ## Roles
 
