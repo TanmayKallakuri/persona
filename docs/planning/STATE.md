@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 11 December 2026, 5:25 pm Pacific.
+the conversation is cut. Last updated: 11 December 2026, 5:30 pm Pacific (clock checked; some earlier times in this file ran about 20 minutes fast).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -228,7 +228,22 @@ This answers the question that had been open for days.
   and whatever the report changes), and a trial of Kernel's sign-in on the test store.
   For that trial Phoenix stores the test login in Kernel himself; no password in chat.
 
-## NEXT, asked by Phoenix at 4:52 pm Pacific, 11 December: one combined plan
+## The combined plan: DONE at 5:30 pm Pacific, 11 December
+
+- `docs/planning/PLAN.md` on this branch is the plan. The same text is the tab
+  "Plan, 11 December" in the spec doc (tab `fc62e62b-391f`, body node `28ea3827-d8e6`,
+  rev 3, placed second with order `a05`). The research report is at
+  `docs/planning/research/Persona buy or build services.md` and was sent to Phoenix as a
+  file. All six researchers and the report writer are finished; none is running.
+- The plan lists seven decisions for the founders (first way in for data; the sign-in
+  promise; Kernel's built-in anti-detection; sensitive activity; encryption; Knot;
+  logins on the iPhone) and eight steps of work. NONE of the seven is answered yet.
+- Next for the planning chat, in the plan's order: (1) check which Supabase keys the
+  three functions use and move to named keys before 31 December (ask before changing
+  anything live); (2) the brief and backend step for the review's fixes; (3) the Kernel
+  sign-in proof on the practice store.
+
+## How the plan was asked for (4:52 pm Pacific, 11 December)
 
 - His words: "after the reasearch report comes in cmbine everything from that and trrhe
   md i shared so the plan is clear". So: when the report writer finishes
