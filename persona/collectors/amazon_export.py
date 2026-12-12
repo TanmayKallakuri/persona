@@ -114,15 +114,15 @@ def build_events(rows: Iterable[Mapping[str, str | None]]) -> tuple[list[dict], 
         if query_id is None:
             skipped[SKIP_EMPTY_QUERY_ID] += 1
             continue
-        repeated = query_id in seen
-        seen.add(query_id)
         occurred_at = _time(row.get(FIRST_SEARCH_TIME))
         if occurred_at is None:
             skipped[SKIP_BAD_FIRST_SEARCH_TIME] += 1
             continue
-        if repeated:
+        if query_id in seen:
             skipped[SKIP_REPEATED_QUERY_ID] += 1
             continue
+        # Marked as seen only now: a row that failed a check does not hide a later good row.
+        seen.add(query_id)
 
         payload: dict = {}
         for rule, columns in (

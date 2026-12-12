@@ -1,7 +1,8 @@
 """Stores a dreaming phase through the dream endpoint: one function per op.
 
 The endpoint sits beside ingest: same host, same x-ingest-token header, same token. Every
-200 reply is the read-back of the dream. The token is never printed or put in an error.
+200 reply is the read-back of the dream, except the reply to clear_stop. The token is
+never printed or put in an error.
 """
 
 from __future__ import annotations
@@ -65,8 +66,8 @@ class DreamStore:
     def _clean(self, text: str) -> str:
         return text.replace(self._token, "<token redacted>") if self._token else text
 
-    def _call(self, body: dict, tries: int = 1) -> dict:
-        """One op. A 200 returns the read-back; anything else raises DreamStoreError."""
+    def _send(self, body: dict, tries: int = 1) -> str:
+        """One op. A 200 returns the reply's text; anything else raises DreamStoreError."""
         for attempt in range(1, tries + 1):
             try:
                 status, text = self._post(self._url, self._token, body)
@@ -84,6 +85,11 @@ class DreamStore:
             except ValueError:
                 pass
             raise DreamStoreError(status, self._clean(text)[:800])
+        return text
+
+    def _call(self, body: dict, tries: int = 1) -> dict:
+        """One op. A 200 returns the read-back; anything else raises DreamStoreError."""
+        text = self._send(body, tries)
         try:
             readback = json.loads(text)
         except ValueError:
@@ -156,3 +162,17 @@ class DreamStore:
 
     def state(self, dream_id: str) -> dict:
         return self._call({"op": "state", "dream_id": dream_id})
+
+    def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
+        """Clear the stop on a site for a user. Returns the number of stops cleared."""
+        text = self._send(
+            {"op": "clear_stop", "user_id": user_id, "site": site, "cleared_by": cleared_by}
+        )
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            reply = None
+        cleared = reply.get("cleared") if isinstance(reply, dict) else None
+        if isinstance(cleared, bool) or not isinstance(cleared, int):
+            raise DreamStoreError(200, "the reply holds no cleared count")
+        return cleared

@@ -29,6 +29,24 @@ def reply(**changes):
     return SimpleNamespace(**fields)
 
 
+# Step J: what a reply may show for challenge handling and a proxy.
+SWITCHED_ON = {
+    "challenge_handling true": {"challenge_handling": True},
+    "challenge_handling enabled": {"challenge_handling": SimpleNamespace(enabled=True)},
+    "challenge_handling enabled, as a dict": {"challenge_handling": {"enabled": True}},
+    "a proxy": {"proxy": SimpleNamespace(id="made-up-proxy", mode="default", name=None)},
+    "a proxy with nothing in it": {"proxy": SimpleNamespace(id=None, mode=None, name=None)},
+    "a proxy, as a dict": {"proxy": {"mode": "direct"}},
+}
+SWITCHED_OFF = {
+    "neither field": {},
+    "both None": {"challenge_handling": None, "proxy": None},
+    "challenge_handling false": {"challenge_handling": False},
+    "challenge_handling not enabled": {"challenge_handling": SimpleNamespace(enabled=False)},
+    "challenge_handling not enabled, as a dict": {"challenge_handling": {"enabled": False}},
+}
+
+
 class FakeKernel:
     def __init__(self, answer):
         self.answer = answer  # the reply to create, or the error it raises
@@ -74,6 +92,50 @@ class KernelBrowserTest(unittest.TestCase):
                     self.fail("the browser was yielded")
             self.assertNotIsInstance(raised.exception, BrowserNotRestricted)
             self.assertEqual(fake.deleted, ["made-up-session"])
+
+    def test_with_no_hosts_challenge_handling_or_a_proxy_in_the_reply_stops_the_run(self):
+        for name, changes in SWITCHED_ON.items():
+            fake = self.use(reply(**changes))
+            with self.assertRaises(RuntimeError, msg=name) as raised:
+                with kernel_browser(KEY):
+                    self.fail(f"the browser was yielded: {name}")
+            self.assertNotIsInstance(raised.exception, BrowserNotRestricted, name)
+            self.assertNotIn("cdp.invalid", str(raised.exception))
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+        for name, changes in SWITCHED_OFF.items():
+            fake = self.use(reply(**changes))
+            with kernel_browser(KEY) as cdp_url:
+                self.assertEqual(cdp_url, CDP_URL, name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+    def test_a_reply_with_challenge_handling_on_or_a_proxy_yields_nothing(self):
+        for name, changes in SWITCHED_ON.items():
+            fake = self.use(reply(**changes))
+            with self.assertRaises(BrowserNotRestricted, msg=name) as raised:
+                with kernel_browser(KEY, list(HOSTS)):
+                    self.fail(f"the browser was yielded: {name}")
+            self.assertEqual(len(fake.created), 1, name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+            self.assertEqual(str(raised.exception), str(BrowserNotRestricted()), name)
+
+    def test_a_reply_with_challenge_handling_off_and_no_proxy_is_confirmed(self):
+        for name, changes in SWITCHED_OFF.items():
+            fake = self.use(reply(**changes))
+            with kernel_browser(KEY, list(HOSTS)) as cdp_url:
+                self.assertEqual(cdp_url, CDP_URL, name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+
+    def test_creating_a_browser_never_asks_for_stealth_a_proxy_or_challenge_handling(self):
+        for hosts in (None, list(HOSTS)):
+            fake = self.use(reply())
+            with kernel_browser(KEY, hosts):
+                pass
+            (asked,) = fake.created
+            self.assertIsNot(asked.get("stealth"), True)
+            self.assertNotIn("proxy", asked)
+            self.assertNotIn("proxy_id", asked)
+            handling = asked.get("challenge_handling")
+            self.assertIn(handling, (None, False, {"enabled": False}))
 
     def test_with_hosts_the_browser_is_created_restricted_and_deleted_on_exit(self):
         fake = self.use(reply())

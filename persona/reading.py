@@ -5,6 +5,10 @@ The dream loop calls it.
 The job returns the same parts as a mapping job, with events and no site record. The page
 texts are held in memory for the job and are gone when it ends.
 
+While the worker runs, the main process asks the page block whether it is still in place.
+When it is not, the worker is stopped at once and the job ends failed with page_block_lost.
+Nothing is kept from a job that ends that way: no extractor call, no page, no event.
+
 The password is typed by sign_in before the worker or the gateway exists. It is in no
 result, row, error or printed line.
 """
@@ -150,8 +154,9 @@ def run_reading(
             role_caller=job_rule_caller(rule(read_addresses)),
             read_addresses=read_addresses,
             pages=collector,
+            healthy=blocked.healthy,
         )
-        block_held = blocked.healthy()
+        block_held = blocked.healthy() and not worker.guard_lost
         refused, writes_blocked = list(blocked.refused), blocked.refused_count
 
     result = worker.result
@@ -204,6 +209,10 @@ def run_reading(
 
     # The worker has ended and the browser is deleted. One extractor call for each page
     # that was held, in the order the pages were taken, whatever state the walk ended in.
+    # A read whose page block was lost is the one exception: its pages are dropped, no
+    # extractor call is made and it returns no events. Its trace rows stay.
+    if code == "page_block_lost":
+        collector.drop()
     held = collector.pages()
     events: list[dict] = []
     calls = []

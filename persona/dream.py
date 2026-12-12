@@ -24,6 +24,19 @@ from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 MAPPER_ROLE = "site_mapper"
 READER_ROLE = "account_reader"
 MAX_ATTEMPTS = 2
+# The codes of a failed account_reader job that may be tried once more. Any other code,
+# known or not, gets no second attempt.
+READER_RETRY_CODES = frozenset(
+    {
+        "worker_no_result",
+        "reader_not_finished",
+        "no_page_opened",
+        "order_page_not_read",
+        "extract_failed",
+    }
+)
+# A job that ended with one of these had no page block: nothing it read is kept.
+NO_GUARD_CODES = frozenset({"page_block_lost", "page_block_not_set"})
 MAX_READ_ADDRESSES = 20
 STOP = "stop"
 
@@ -45,8 +58,22 @@ COUNT_NAMES = (
 _JOB_KEYS = ("seq", "role", "site", "attempt", "state", "reason_code", "counts")
 
 
+def _stopped_sites(readback: dict) -> list[str]:
+    """The site keys that have a stop for the dream's user. A missing key is an empty list."""
+    stopped = readback.get("stopped_sites")
+    if not isinstance(stopped, list):
+        return []
+    return [site for site in stopped if isinstance(site, str)]
+
+
 def build_candidates(readback: dict) -> list[dict]:
-    """The jobs that may run next, in the order of the dream's sites."""
+    """The jobs that may run next, in the order of the dream's sites.
+
+    A site named in stopped_sites is never a candidate for account_reader. A second
+    attempt at an account_reader job is allowed only when the earlier one ended failed
+    with one of READER_RETRY_CODES. Mapper jobs get a second attempt unless the first
+    ended done or blocked.
+    """
     jobs = readback.get("jobs") or []
     if (
         readback.get("status") != "open"
@@ -57,14 +84,22 @@ def build_candidates(readback: dict) -> list[dict]:
     reader_sites = readback.get("reader_sites")  # a missing key is an empty list
     if not isinstance(reader_sites, list):
         reader_sites = []
+    stopped_sites = _stopped_sites(readback)
     candidates: list[dict] = []
     for site in readback.get("sites") or []:
         role = READER_ROLE if site in reader_sites else MAPPER_ROLE
+        if role == READER_ROLE and site in stopped_sites:
+            continue  # a stop stays until a founder clears it
         earlier = [job for job in jobs if job.get("site") == site and job.get("role") == role]
         if any(job.get("state") in ("done", "blocked") for job in earlier):
             continue
         if len(earlier) >= MAX_ATTEMPTS:
             continue
+        if role == READER_ROLE and not all(
+            job.get("state") == "failed" and job.get("reason_code") in READER_RETRY_CODES
+            for job in earlier
+        ):
+            continue  # no blind second try
         candidates.append(
             {
                 "id": f"c{len(candidates) + 1}",
@@ -235,6 +270,9 @@ def run_dream(
         out(f"Dream status: {readback.get('status')}")
         for job in readback.get("jobs") or []:
             out("  " + job_line(job))
+        stopped = _stopped_sites(readback)
+        if stopped:
+            out(f"Stopped sites: {', '.join(stopped)}")
         return code
 
     try:
@@ -272,6 +310,9 @@ def run_dream(
             if not isinstance(job_id, str) or not job_id:
                 raise DreamStoreError(200, "the reply to start_job holds no job_id")
             result = run_job(candidate, started)
+            events = getattr(result, "events", None)
+            if result.reason_code in NO_GUARD_CODES:
+                events = None  # nothing is kept from a job with no guard
             readback = store.finish_job(
                 job_id,
                 result.state,
@@ -280,7 +321,7 @@ def run_dream(
                 result.trace_steps,
                 result.danger,
                 result.site_record,
-                getattr(result, "events", None),
+                events,
             )
             jobs_run += 1
             finished = [job for job in readback["jobs"] if job.get("job_id") == job_id]
