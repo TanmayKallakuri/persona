@@ -231,7 +231,11 @@ Checked on 12 December 2026 (UTC) in a transaction that was rolled back, on the 
 
 ## The persona from purchases (step O)
 
-Migration `persona_from_purchases`. NOT APPLIED YET: its file is `PENDING_persona_from_purchases.sql` until it is.
+Migration `20261213081536_persona_from_purchases`, applied on 13 December 2026.
+
+Checked in the project right after: each of the nine functions is the file's own text (compared by fingerprint), each runs with the caller's rights, and only the service role may call them.
+
+Checked the same day in a transaction that was rolled back, with a made-up account that had six made-up purchases in four orders on a site that is no practice store, one purchase with no page address, one with no name, one search, and one purchase on a practice store: eight items could be labelled (seven purchases and the search); a purchase the reader read had no slot and kept its own month, and only the search had a sitting; eight labels were stored, one of them sensitive; the publish counted 6 purchases in 4 orders and made the three buying traits, with the sensitive purchase left out; the order size was taken from the 3 orders that were whole and said 1 order had an item left out; the days were UTC days; the founder's rows were as before (226 events, 37 traits, 165 labels).
 
 Persona asks no user for an export, so a user's persona has to come from what the reader stores, and that is purchases. Before this step only a search could be labelled and every trait was counted from searches.
 
