@@ -410,7 +410,7 @@ Phoenix, 4:59 pm: "What is next man, just keep going".
   table privileges dropped, a queue of Kernel profiles to delete, `persona/forget.py`
   and `scripts/forget_kept_sessions.py`, two runner ops on the `dream` endpoint.
   556 tests here.
-- **Its migration is NOT APPLIED.** `apply_migration` was called once at about 5:10 pm.
+- **Its migration is NOT APPLIED.** `apply_migration` was called once, a few minutes after 5:00 pm.
   The Supabase connector asked Phoenix to confirm and got no answer in 120 s. Checked
   after: nothing was applied (last migration `20261212230607`, 7 policies, no queue
   table, no `app_` function). The file is `supabase/migrations/PENDING_app_door.sql`.
@@ -423,7 +423,7 @@ Phoenix, 4:59 pm: "What is next man, just keep going".
 - Choices made in step N that he can reverse: a signed-in user reads no table directly;
   one dream start a day from the app; "delete everything" deletes the account too
   (Apple requires in-app account deletion for apps that make accounts).
-- Claude Code's review of step N was started on the laptop at about 5:20 pm, output to
+- Claude Code's review of step N was started on the laptop at about 5:08 pm, output to
   `out\review-step-n.txt`. The laptop's `persona` folder is on `step-n` for that. Put it
   back on `main` afterwards.
 - Told him: the iPhone app is the next piece after this door, which is the heads-up he
