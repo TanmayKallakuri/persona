@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 6:00 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 7:38 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -487,6 +487,51 @@ Phoenix, 4:59 pm: "What is next man, just keep going".
   (if `/tmp/pg` is gone: `initdb -D /tmp/pg -U postgres --auth=trust -E UTF8` first).
 - The laptop's `persona` folder is back on `main` (`e3f2eea`). Claude Code's two reviews
   are in `out\review-step-n.txt` and `out\review-step-n2.txt` there.
+
+### No exports: the agent reads the account. Step O built (7:38 pm, 12 December)
+
+Phoenix, 7:16 pm: "I have requested you orderes results, but let me be clear we can't
+request user these information as the agents have to figure out when they get into the
+user account".
+
+- **Product rule, his:** Persona never asks a user for an export. What it knows comes
+  from what the agent reads inside the account after the one sign-in at the welcome.
+- **What it changes.** Plan decision 1 is decided: the browser is the way in, not
+  exports. Plan step 4 (exports, eBay API) is out of the product. No importer is built
+  for his orders export: when it arrives it is an answer key for his own account only,
+  to grade what the agent read. Uber and DoorDash parsers are dropped.
+- **What I told him, 7:25 pm:** (1) exports are out; (2) today's persona does not meet
+  the rule: all 37 traits come from his Amazon search export, and no trait used a
+  purchase; (3) real sites are now the only road and unproven, and the decision that
+  unlocks them is still open with Sidd: how the user signs in at the welcome when a site
+  asks for a code.
+- **Read from the project, nothing changed (7:40 pm):** 167 searches, all with words;
+  59 purchases, all on the practice store (0 outside practice sites), 30 order pages;
+  every purchase has its price as text and no amount; last migration `20261212230607`.
+- **Step O, branch `step-o`, head `568b426`, pull request 33 (draft, base `step-n`):
+  the persona from what the reader reads.**
+  - SQL `PENDING_persona_from_purchases.sql`, NOT APPLIED: `persona_purchases`,
+    `persona_words`, `persona_bought`, `traits_compute_buying` (maker `sql:buying_v1`:
+    `buying_cadence`, `order_size`, `buying_days`, from three orders on); `persona_events`
+    scopes purchases by label like searches; `trait_inputs_page` replies `items` with
+    `kind` and `words`; `labels_store` and `persona_publish` cover purchases.
+  - Python: `persona/traits.py` (items, `label_items`, value has `searches` and
+    `purchases`, `LABEL_VERSION` 3, new prompt), `scripts/traits.py`, the check page.
+  - Checked here: 575 / 47 / 71; SQL tests 18 (step N's 28 still pass); planted faults
+    45 of 45 in the SQL, 23 of 23 in the Python and the page.
+  - NOT checked: nothing ran on Supabase, a model or a real site. No real purchase
+    exists to run it on. The new prompt has been sent to no model.
+  - The SQL and `scripts/traits.py` change together (`items` in place of `searches`):
+    apply the migration and merge at the same time. The first run after it labels all
+    167 searches again (label version 3).
+  - Claude Code's review was started on the laptop at about 7:38 pm: output in
+    `out\review-step-o.txt`. The laptop's `persona` folder is on `step-o` for it. Put it
+    back on `main` afterwards.
+- **Still the gate for real accounts (founders):** the welcome stops at a sign-in code.
+  Kernel's sign-in page needs an exception to rule 11. Not yet looked at: the user
+  signing in by hand in a live view of our own restricted browser, which would keep
+  rule 11 and change rule 10. Read Kernel's kit for the live view before proposing it.
+- **Step N** still waits for his yes to the database change.
 
 ## Roles
 
