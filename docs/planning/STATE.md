@@ -481,6 +481,10 @@ Phoenix, 4:59 pm: "What is next man, just keep going".
   user's token works until it expires; Supabase Auth's audit log is not touched; nothing
   runs `forget_kept_sessions.py` on a schedule (it belongs with the runner, plan step 5);
   who may sign up is a Supabase Auth setting, set when the app's sign-in is built.
+- The spec's plan tab has a paragraph for step N (rev 17, block `m4d640kgwec.10669`).
+- The local Postgres is stopped. Start it again with
+  `su postgres -c "/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pg -o '-c listen_addresses= -c unix_socket_directories=/tmp/pgsock -p 54329 -c fsync=off' -l /tmp/pg/log -w start"`
+  (if `/tmp/pg` is gone: `initdb -D /tmp/pg -U postgres --auth=trust -E UTF8` first).
 - The laptop's `persona` folder is back on `main` (`e3f2eea`). Claude Code's two reviews
   are in `out\review-step-n.txt` and `out\review-step-n2.txt` there.
 
