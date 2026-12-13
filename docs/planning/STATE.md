@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 3:13 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 5:08 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -396,6 +396,38 @@ then go ahead and merge". Then, 3:03 pm, after eBay showed his keyset as disable
   profile check is the one to watch: if Kernel's reply leaves the write-back field out,
   the job ends `browser_not_restricted` with the word `profile`.
 - Nothing is scheduled.
+
+### Pull request 31 merged; step N built, its database change waits for his confirm (5:08 pm, 12 December)
+
+Phoenix, 4:59 pm: "What is next man, just keep going".
+
+- **Pull request 31 MERGED** on that word (it was the question pending): main is
+  `e3f2eea`, equal to the tested branch. The laptop pulled it; 545 tests pass there.
+- The practice store is STILL STOPPED (he has not cleared it). No Amazon export yet.
+- **Step N, branch `step-n`, head `5ab48b1`, NO pull request yet: the app's door.**
+  Four functions a signed-in user may call (`app_state`, `app_connect`,
+  `app_start_dream`, `app_delete_everything`), the signed-in role's read policies and
+  table privileges dropped, a queue of Kernel profiles to delete, `persona/forget.py`
+  and `scripts/forget_kept_sessions.py`, two runner ops on the `dream` endpoint.
+  556 tests here.
+- **Its migration is NOT APPLIED.** `apply_migration` was called once at about 5:10 pm.
+  The Supabase connector asked Phoenix to confirm and got no answer in 120 s. Checked
+  after: nothing was applied (last migration `20261212230607`, 7 policies, no queue
+  table, no `app_` function). The file is `supabase/migrations/PENDING_app_door.sql`.
+  When he is there to confirm: apply it, rename the file to the version, deploy the
+  `dream` function from the laptop, then test the four functions in a rolled-back
+  transaction with `request.jwt.claims` set (state for a user with nothing, connect,
+  start with no signed-in site, start twice, start within a day, delete everything on a
+  made-up user with rows in every table, and that the founder's rows are untouched).
+  Fill in the checks in `supabase/README.md`, then open the pull request.
+- Choices made in step N that he can reverse: a signed-in user reads no table directly;
+  one dream start a day from the app; "delete everything" deletes the account too
+  (Apple requires in-app account deletion for apps that make accounts).
+- Claude Code's review of step N was started on the laptop at about 5:20 pm, output to
+  `out\review-step-n.txt`. The laptop's `persona` folder is on `step-n` for that. Put it
+  back on `main` afterwards.
+- Told him: the iPhone app is the next piece after this door, which is the heads-up he
+  asked for before iOS starts.
 
 ## Roles
 
