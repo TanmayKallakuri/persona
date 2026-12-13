@@ -712,6 +712,42 @@ far away from the app building because I'll buy an iPhone then".
 - **Still to ask (asked again in the 10:05 pm reply):** deploying the `dream` function
   with its two new ops once step N is applied, and the first traits run after step O.
 
+### Research: which model Persona can train (10:45 pm, 12 December)
+
+Phoenix, 10:10 pm: "Send a research agent on the hunt for which model can we train for
+our project". Five researchers, one report: `docs/planning/research/Trainable models
+for Persona.md`. Its key numbers were checked against the researchers' notes; Tinfoil's
+token prices in it match `models.toml`. It is research, not a decision. HE AND SIDD
+DECIDE.
+
+- Kimi K3.1 Pro (2.8T parameters), GLM-5.3 (about 750B) and DeepSeek V4.1 Flash (552B)
+  have open weights and licences that allow tuning, but the only do-it-yourself recipes
+  for that class need 64 to 144 H100s, and a tuned copy needs several large GPUs to
+  serve. Tinfoil's inference API takes no adapter and no custom weights; that goes
+  through Tinfoil Containers (GPU access on request, H200 $5.90 an hour on a monthly
+  commitment).
+- "GLM is easy to tune": not supported for GLM-5.3. Together tunes it at $40 per million
+  training tokens against $1.05 for Qwen3.8-27B.
+- What a two-person team can train: Qwen3.8-27B (dense 27B, Apache 2.0, QLoRA in 24 GB),
+  Qwen3.5-9B, the 4B extractor NuExtract3, and an encoder under 500M for labels.
+- Today's data is too little to train any of the three jobs. Site mapper: about 40
+  trajectories against about 700 where a gain first shows. Labeller: about 100 labels
+  per task. Extractor: test untrained NuExtract3 beside DeepSeek first.
+- Browser Use's own benchmark (29 October 2026): Kimi K3.1 Pro 76.7 at $1.89 a task,
+  DeepSeek V4.1 Flash 75.0 at 22 cents. No self-hostable model is on that board.
+- A model per user is not supported at our data size: retrieval +14.92%, per-user LoRA
+  +1.07% in the one head-to-head found. The persona as data (statistics, text
+  propositions, retrieval) fed to a shared model is what the evidence backs.
+- The deciding cost is hosting: the cheapest self-serve attested GPU found for our own
+  weights is Phala's H200 at $5.50 an hour with a 24-hour minimum, about $4,000 a month
+  always on. Modal or RunPod cost a few dollars a night but are not attested: whether
+  that meets our private-only rule is a founders' call.
+- DeepSeek's platform terms allow using its outputs to train other models. Z.ai's API
+  terms bar it. Tinfoil's terms on this were NOT read.
+- NOT confirmed (in the report's own section): whether Tinfoil grants Containers GPUs
+  without a call; tool calling on a self-hosted Qwen3.8-27B; any small model inside
+  Browser Use; the terms were read through a summarising tool.
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
