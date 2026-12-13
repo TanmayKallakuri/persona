@@ -236,11 +236,12 @@ Migration `persona_from_purchases`. NOT APPLIED YET: its file is `PENDING_person
 Persona asks no user for an export, so a user's persona has to come from what the reader stores, and that is purchases. Before this step only a search could be labelled and every trait was counted from searches.
 
 - `persona_purchases` gives a user's purchases that have an item name, outside practice sites. `persona_words` gives those and the searches that have words: what a model may label.
-- With the label scope set, `persona_events` keeps a purchase that has a name only when it carries a label of state `labelled`, as it already did for a search. An event with no words cannot be labelled and is kept.
+- With the label scope set, `persona_events` keeps a purchase only when it carries a label of state `labelled`. A purchase with no name cannot be labelled, so it is left out. A search is treated as before: one with no words is kept.
 - `inputs` returns `{"items": [...]}` in place of `{"searches": [...]}`. Each item has `id`, `kind` (`searched` or `purchased`), `words`, `month`, `slot`, `sitting` and `label`. A purchase the session reader stored has no slot, and its month is the month of the date the page showed, in no time zone. Only a search has a sitting.
 - `labels` takes a label for a purchase.
-- `publish` checks the 80% over searches and purchases together, and counts the buying traits with the behaviour traits. Its reply adds `purchases` and `orders`, and `counted` is the sum of both kinds.
-- `traits_compute_buying` makes three traits with the maker `sql:buying_v1`, from three orders on: `buying_cadence`, `order_size` and `buying_days`. An order is a site and the address of the page its items were read on. A date the reader read is not moved into the user's time zone; a purchase stored with its time is.
+- `publish` checks the 80% over searches and purchases together, and counts the buying traits with the behaviour traits. Its reply adds `purchases` and `orders`, the purchases and orders the buying traits were counted from, and `counted` is the sum of both kinds.
+- `traits_compute_buying` makes up to three traits with the maker `sql:buying_v1`, from three orders on: `buying_cadence`, `order_size` and `buying_days`. An order is a site and the address of the page its items were read on (`raw_ref`); a purchase stored with no such address is in none of them. `order_size` is taken from the orders with no item left out and needs three of those. A date the reader read is not moved into the user's time zone; a purchase stored with its time is.
+- `persona_read` shows UTC days whatever the time zone of the session that asks. A date the reader read is stored at midnight UTC, and a session west of UTC showed it as the day before.
 - The label rule changed with the prompt, so the label version is 3. The first run after this labels every stored search again.
 
 `supabase/tests/test_persona_from_purchases.py` tests it against a throwaway Postgres, like `test_app_door.py`.

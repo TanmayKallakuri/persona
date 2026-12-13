@@ -87,7 +87,7 @@ class MessagesTest(unittest.TestCase):
         without = [{key: value for key, value in s.items() if key != "slot"} for s in searches]
         self.assertEqual(with_slots, messages_for(without))
 
-    def test_the_label_version_is_2(self):
+    def test_the_label_version_is_3(self):
         self.assertEqual(LABEL_VERSION, 3)
 
     def test_with_no_subjects_in_use_there_is_no_subjects_message(self):

@@ -49,12 +49,12 @@ class PersonaFromPurchases(unittest.TestCase):
         self.db.execute("set local role service_role")
         return user
 
-    def search(self, user: str, words: str, at: str, site: str = "shop-a") -> str:
+    def search(self, user: str, words: str | None, at: str, site: str = "shop-a") -> str:
         return str(
             self.one(
-                "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
-                " values (%s, %s, 'export', 'searched', %s, %s, %s) returning id",
-                user, site, at, uuid.uuid4().hex, json.dumps({"keywords": words}),
+                "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload, raw_ref)"
+                " values (%s, %s, 'export', 'searched', %s, %s, %s, 'searches.csv') returning id",
+                user, site, at, uuid.uuid4().hex, json.dumps({"keywords": words} if words is not None else {}),
             )
         )  # fmt: skip
 
@@ -183,18 +183,65 @@ class PersonaFromPurchases(unittest.TestCase):
         self.label(user, ids[5:6], state="sensitive")
         self.label(user, ids[6:7], state="unknown")  # the only item of the fourth order
         reply = self.publish(user)
-        self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (5, 3, 3))
+        # Two orders are whole and the third lost an item, so no order size is counted.
+        self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (5, 3, 2))
         self.assertEqual(reply["left_out"], {"sensitive": 1, "unknown": 1, "unlabelled": 0})
+        self.assertEqual(set(self.traits(user)), {"buying_cadence", "buying_days"})
         self.assertEqual(self.traits(user)["buying_cadence"]["value"]["items"], 5)
-        self.assertEqual(self.traits(user)["buying_cadence"]["evidence"], 5)
+        for name in ("buying_cadence", "buying_days"):
+            evidence = self.one("select evidence::text[] from public.traits where user_id = %s and name = %s", user, name)
+            self.assertEqual(sorted(evidence), sorted(ids[:5]))
 
-    def test_a_purchase_with_no_name_cannot_be_labelled_and_is_still_counted(self):
+    def test_what_is_read_back_holds_nothing_of_a_purchase_that_is_left_out(self):
+        user = self.new_user()
+        kept = self.four_orders(user)
+        secret = [
+            self.purchase(user, "Sensitive thing", "2026-05-01", "5"),
+            self.purchase(user, "Unknown thing", "2026-05-02", "6"),
+            self.purchase(user, "Unlabelled thing", "2026-05-03", "7"),
+            self.purchase(user, None, "2026-05-04", "8"),
+        ]
+        self.label(user, kept)
+        self.label(user, secret[:1], state="sensitive")
+        self.label(user, secret[1:2], state="unknown")
+        trait = {"kind": "interest", "name": "interest:hand tools", "value": {"purchases": 7},
+                 "confidence": 0.7, "evidence": kept}  # fmt: skip
+        self.publish(user, [trait])
+        read = self.one("select public.persona_read_scoped(%s)", user)
+        text = json.dumps(read)
+        for hidden in ("Sensitive thing", "Unknown thing", "Unlabelled thing", *secret):
+            self.assertNotIn(hidden, text)
+        self.assertEqual(
+            read["sources"],
+            [{"site": "shop-a", "type": "purchased", "collector": "session", "events": 7,
+              "first": "2026-03-02", "last": "2026-04-12"}],
+        )  # fmt: skip
+        self.assertEqual(read["left_out"], {"sensitive": 1, "unknown": 1, "unlabelled": 1})
+        cadence = next(t for t in read["traits"] if t["name"] == "buying_cadence")
+        self.assertEqual((cadence["value"]["orders"], cadence["value"]["last"], cadence["evidence_count"]), (4, "2026-04-12", 7))
+        # The days shown are the days the pages showed, whatever this session's time zone.
+        self.assertEqual((cadence["from"], cadence["to"]), ("2026-03-02", "2026-04-12"))
+        self.assertEqual(
+            sorted({e["date"] for e in cadence["evidence"]}), ["2026-03-02", "2026-03-07", "2026-04-12"]
+        )
+        self.assertNotEqual(self.one("show timezone"), "UTC")  # or the three lines above prove nothing
+        # A sensitive purchase cannot be handed in as evidence either.
+        trait["evidence"] = kept + secret[:1]
+        self.refused(
+            "a trait holds evidence that its labels do not support",
+            "select public.persona_publish(%s, 'UTC', %s, %s, %s)", user, MAKER, VERSION, json.dumps([trait]),
+        )  # fmt: skip
+
+    def test_a_purchase_that_cannot_be_labelled_is_in_no_trait(self):
         user = self.new_user()
         ids = self.four_orders(user)
-        self.purchase(user, None, "2026-04-20", "5")
+        for name in (None, "   ", 7, {"text": "Claw hammer"}):
+            self.purchase(user, name, "2026-04-20", "5")
         self.label(user, ids)
         reply = self.publish(user)
-        self.assertEqual((reply["purchases"], reply["orders"]), (8, 5))
+        self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (7, 4, 3))
+        self.assertEqual(self.traits(user)["buying_cadence"]["value"]["last"], "2026-04-12")
+        self.assertEqual(reply["left_out"], {"sensitive": 0, "unknown": 0, "unlabelled": 0})
 
     def test_labels_have_to_cover_four_fifths_of_searches_and_purchases_together(self):
         user = self.new_user()
@@ -203,7 +250,10 @@ class PersonaFromPurchases(unittest.TestCase):
         self.label(user, searches + ids[:4])
         self.refused("labels cover 7 of 10 searches and purchases", "select public.persona_publish(%s, 'UTC', %s, %s, '[]')", user, MAKER, VERSION)
         self.label(user, ids[4:5], state="sensitive")
-        self.assertEqual(self.publish(user)["left_out"], {"sensitive": 1, "unknown": 0, "unlabelled": 2})
+        reply = self.publish(user)
+        self.assertEqual(reply["left_out"], {"sensitive": 1, "unknown": 0, "unlabelled": 2})
+        # The two purchases with no label are counted nowhere.
+        self.assertEqual((reply["purchases"], reply["orders"], reply["searches"]), (4, 3, 3))
 
     # -- the buying traits ---------------------------------------------------------------
 
@@ -231,8 +281,8 @@ class PersonaFromPurchases(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(
             traits["order_size"]["value"],
-            {"orders": 4, "items_median": 1.5, "items_most": 3, "units_median": 2.0, "units_most": 4,
-             "single_item_orders": 2, "single_item_share": 0.5},
+            {"orders": 4, "orders_with_an_item_left_out": 0, "items_median": 1.5, "items_most": 3,
+             "units_median": 2.0, "units_most": 4, "single_item_orders": 2, "single_item_share": 0.5},
         )  # fmt: skip
         self.assertEqual(
             traits["buying_days"]["value"],
@@ -309,15 +359,51 @@ class PersonaFromPurchases(unittest.TestCase):
         self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (0, 0, 0))
         self.assertEqual(self.inputs(user)["total"], 0)
 
-    def test_the_same_order_reference_on_two_sites_is_two_orders(self):
-        """A collector that stores no page address is told apart by the item's reference,
-        and two sites can use the same one."""
+    def test_the_size_of_an_order_is_taken_only_from_orders_with_no_item_left_out(self):
+        user = self.new_user()
+        ids = self.four_orders(user)
+        big = [self.purchase(user, f"Item {n}", "2026-04-20", "5") for n in range(6)]
+        self.label(user, ids + big[:5])
+        self.label(user, big[5:], state="sensitive")
+        self.publish(user)
+        traits = self.traits(user)
+        self.assertEqual(traits["buying_cadence"]["value"]["orders"], 5)
+        size = traits["order_size"]
+        self.assertEqual(
+            (size["value"]["orders"], size["value"]["orders_with_an_item_left_out"], size["value"]["items_most"]),
+            (4, 1, 3),  # not the 5 items that are left of the order of 6
+        )
+        self.assertEqual(size["confidence"], 0.2)
+
+    def test_a_purchase_stored_with_no_page_address_is_in_no_buying_trait(self):
+        """Nothing says which such purchases belong to one order. The eBay reader stores
+        none: each line of an order would otherwise count as an order."""
         user = self.new_user()
         ids = [
             str(
                 self.one(
-                    "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
-                    " values (%s, %s, 'api', 'purchased', '2026-03-02T10:00:00Z', 'line:1', %s) returning id",
+                    "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload, raw_ref)"
+                    " values (%s, 'shop-a', 'api', 'purchased', '2026-03-02T10:00:00Z', %s, %s, %s) returning id",
+                    user, f"line:{n}", json.dumps({"name": "Item"}), raw_ref,
+                )
+            )
+            for n, raw_ref in enumerate([None, None, None, "", "  "])
+        ]  # fmt: skip
+        self.label(user, ids)
+        reply = self.publish(user)
+        self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (0, 0, 0))
+        # They still stand behind a subject.
+        trait = {"kind": "interest", "name": "interest:hand tools", "value": {"purchases": 5},
+                 "confidence": 0.5, "evidence": ids}  # fmt: skip
+        self.assertEqual(self.publish(user, [trait])["stored"], 1)
+
+    def test_the_same_page_address_on_two_sites_is_two_orders(self):
+        user = self.new_user()
+        ids = [
+            str(
+                self.one(
+                    "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload, raw_ref)"
+                    " values (%s, %s, 'session', 'purchased', '2026-03-02T00:00:00Z', 'a', %s, '/orders/1') returning id",
                     user, site, json.dumps({"name": "Item"}),
                 )
             )
@@ -374,7 +460,29 @@ class PersonaFromPurchases(unittest.TestCase):
 
     # -- what did not change ---------------------------------------------------------------
 
-    def test_a_persona_made_from_searches_alone_is_counted_as_before(self):
+    def test_a_search_with_no_words_is_kept_or_left_out_exactly_as_before(self):
+        """Blank words: kept, it cannot be labelled. No keywords at all: left out. Neither
+        changed in this step, and the stored searches all have words."""
+        user = self.new_user()
+        worded = self.search(user, "cordless drill", "2026-03-01T18:00:00Z")
+        self.search(user, "  ", "2026-03-02T18:00:00Z")
+        self.search(user, None, "2026-03-03T18:00:00Z")
+        self.label(user, [worded])
+        self.publish(user)
+        read = self.one("select public.persona_read_scoped(%s)", user)
+        self.assertEqual([(s["type"], s["events"], s["last"]) for s in read["sources"]], [("searched", 2, "2026-03-02")])
+
+    def test_the_new_functions_run_for_the_pipeline_and_for_no_signed_in_user_or_visitor(self):
+        self.db.execute("reset role")
+        for function in ("persona_purchases(uuid)", "persona_words(uuid)", "persona_bought(uuid, text)",
+                         "traits_compute_buying(uuid, text)"):  # fmt: skip
+            may = [
+                self.one("select has_function_privilege(%s, %s, 'execute')", role, f"public.{function}")
+                for role in ("service_role", "authenticated", "anon")
+            ]
+            self.assertEqual(may, [True, False, False], function)
+
+    def test_a_persona_made_from_searches_alone_still_gets_its_behaviour_traits(self):
         user = self.new_user()
         ids = [self.search(user, f"search {n}", f"2026-03-{1 + n % 20:02d}T10:00:00Z") for n in range(25)]
         self.label(user, ids)

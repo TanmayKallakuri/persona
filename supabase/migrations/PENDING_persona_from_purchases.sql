@@ -7,9 +7,10 @@
 --
 -- 1. persona_purchases gives a user's purchases that have an item name, outside practice
 --    sites. persona_words gives searches and purchases together: what a model may label.
--- 2. persona_events, with the label scope set, keeps a purchase that has a name only
---    when it carries a label of state labelled, as it already does for a search. A
---    purchase a model marked sensitive stays out of every trait.
+-- 2. persona_events, with the label scope set, keeps a purchase only when it carries a
+--    label of state labelled. A purchase a model marked sensitive stays out of every
+--    trait, and so does one that cannot be labelled because it has no name. A search is
+--    treated as before.
 -- 3. trait_inputs_page hands out purchases with the searches, under the key items. A
 --    purchase the reader read has no slot: the reader reads an order's date, not its
 --    time. Only a search has a sitting.
@@ -18,8 +19,12 @@
 --    counts the buying traits with the behaviour traits.
 -- 6. traits_compute_buying counts three traits from the purchases: how often the user
 --    buys, how much is in an order, and on which days. It counts nothing from fewer than
---    three orders. No trait is made from prices: the reader keeps a price as the page
---    shows it, with no amount and no currency.
+--    three orders. An order is known by the address of the page its items were read on,
+--    so a purchase stored with no such address is in none of the three. The size of an
+--    order is taken only from orders with no item left out. No trait is made from prices:
+--    the reader keeps a price as the page shows it, with no amount and no currency.
+-- 7. persona_read shows UTC days whatever the session's time zone, so that a date the
+--    reader read is not shown as the day before.
 --
 -- Nothing stored changes until the next publish.
 
@@ -53,9 +58,9 @@ as $$
 $$;
 
 -- A user's events that may go into a persona. With the setting persona.label_scope set
--- to '<maker>|<version>' for the transaction, a search that has words or a purchase that
--- has a name is kept only when it carries a label of state labelled for that maker and
--- version.
+-- to '<maker>|<version>' for the transaction, a search that has words is kept only when
+-- it carries a label of state labelled for that maker and version, and so is every
+-- purchase. A purchase with no name cannot be labelled, so the scope leaves it out.
 create or replace function public.persona_events(p_user_id uuid)
 returns setof public.events
 language sql stable security invoker set search_path = ''
@@ -67,17 +72,11 @@ as $$
     )
     and (
       coalesce(current_setting('persona.label_scope', true), '') = ''
-      -- An event with no words cannot be labelled and is kept. The coalesce makes a
-      -- payload without the key count as no words, not as unknown.
-      or not coalesce(
-        (e.type = 'searched'
-         and jsonb_typeof(e.payload->'keywords') = 'string'
-         and btrim(e.payload->>'keywords') <> '')
-        or
-        (e.type = 'purchased'
-         and jsonb_typeof(e.payload->'name') = 'string'
-         and btrim(e.payload->>'name') <> ''),
-        false)
+      or e.type not in ('searched', 'purchased')
+      -- A search with no words, exactly as before this step.
+      or (e.type = 'searched'
+          and not (jsonb_typeof(e.payload->'keywords') = 'string'
+                   and btrim(e.payload->>'keywords') <> ''))
       or exists (
         select 1 from public.event_labels l
         where l.event_id = e.id and l.state = 'labelled'
@@ -197,8 +196,10 @@ begin
 end;
 $$;
 
--- The purchases in a persona, each with the day and the order it belongs to. The label
--- scope applies: it reads persona_events.
+-- The purchases in a persona whose order is known, each with its day and its order. The
+-- label scope applies: it reads persona_events. An order is the page its items were read
+-- on. A purchase stored with no page address is left out: nothing says which of them
+-- belong together, and each would otherwise count as an order of its own.
 create or replace function public.persona_bought(p_user_id uuid, p_tz text)
 returns table (id uuid, occurred_at timestamptz, day date, order_key text, units integer)
 language sql stable security invoker set search_path = ''
@@ -206,14 +207,13 @@ as $$
   select e.id, e.occurred_at,
          -- A date the reader read is the date the page showed, in no time zone.
          (e.occurred_at at time zone (case when e.collector = 'session' then 'UTC' else p_tz end))::date,
-         -- The reader stores the address of the order's page with each item it read there.
-         e.site || ' ' || coalesce(e.raw_ref, e.item_ref),
+         e.site || ' ' || e.raw_ref,
          case when jsonb_typeof(e.payload->'quantity') = 'number'
                    and (e.payload->>'quantity')::numeric between 1 and 1000
               then floor((e.payload->>'quantity')::numeric)::integer
               else 1 end
   from public.persona_events(p_user_id) e
-  where e.type = 'purchased';
+  where e.type = 'purchased' and btrim(coalesce(e.raw_ref, '')) <> '';
 $$;
 
 create or replace function public.traits_compute_buying(p_user_id uuid, p_tz text default 'UTC')
@@ -224,6 +224,7 @@ declare
   c_maker constant text := 'sql:buying_v1';
   v_items int;
   v_orders int;
+  v_whole int;
   v_first timestamptz;
   v_last timestamptz;
   v_window tstzrange;
@@ -280,25 +281,39 @@ begin
   values (p_user_id, 'buying_cadence', 'behaviour', c_maker, v_value, v_confidence, v_recent, v_window);
   v_made := v_made + 1;
 
-  -- 2. How much is in an order: its different items, and the units of all of them.
+  -- 2. How much is in an order: its different items, and the units of all of them. Only
+  -- an order with no item left out is measured: the others would read smaller than they
+  -- were.
   with o as (
     select b.order_key, count(*) as items, sum(b.units) as units
     from public.persona_bought(p_user_id, p_tz) b group by 1
+  ), stored as (
+    select e.site || ' ' || e.raw_ref as order_key, count(*) as items
+    from public.events e
+    where e.user_id = p_user_id and e.type = 'purchased' and btrim(coalesce(e.raw_ref, '')) <> ''
+    group by 1
+  ), whole as (
+    select o.items, o.units from o join stored on stored.order_key = o.order_key
+    where stored.items = o.items
   )
-  select jsonb_build_object(
-      'orders', count(*),
-      'items_median', round((percentile_cont(0.5) within group (order by o.items))::numeric, 1),
-      'items_most', max(o.items),
-      'units_median', round((percentile_cont(0.5) within group (order by o.units))::numeric, 1),
-      'units_most', max(o.units),
-      'single_item_orders', count(*) filter (where o.items = 1),
-      'single_item_share', round(count(*) filter (where o.items = 1)::numeric / count(*), 3)
-    )
-  into v_value
-  from o;
-  insert into public.traits (user_id, name, kind, maker, value, confidence, evidence, time_window)
-  values (p_user_id, 'order_size', 'behaviour', c_maker, v_value, v_confidence, v_recent, v_window);
-  v_made := v_made + 1;
+  select count(*),
+         jsonb_build_object(
+           'orders', count(*),
+           'orders_with_an_item_left_out', v_orders - count(*),
+           'items_median', round((percentile_cont(0.5) within group (order by whole.items))::numeric, 1),
+           'items_most', max(whole.items),
+           'units_median', round((percentile_cont(0.5) within group (order by whole.units))::numeric, 1),
+           'units_most', max(whole.units),
+           'single_item_orders', count(*) filter (where whole.items = 1),
+           'single_item_share', round(count(*) filter (where whole.items = 1)::numeric / nullif(count(*), 0), 3)
+         )
+  into v_whole, v_value
+  from whole;
+  if v_whole >= 3 then
+    insert into public.traits (user_id, name, kind, maker, value, confidence, evidence, time_window)
+    values (p_user_id, 'order_size', 'behaviour', c_maker, v_value, least(1, v_whole / 20.0), v_recent, v_window);
+    v_made := v_made + 1;
+  end if;
 
   -- 3. On which days they order. Weekdays are 1 (Monday) to 7 (Sunday).
   with o as (
@@ -402,6 +417,51 @@ begin
                             'purchases', v_buying->'purchases', 'orders', v_buying->'orders',
                             'left_out', v_left);
 end;
+$$;
+
+-- The days persona_read shows are UTC days, whatever the time zone of the session that
+-- asks. A date the reader read is stored at midnight UTC, and a session west of UTC
+-- showed it as the day before. Nothing else in the function changed.
+create or replace function public.persona_read(p_user_id uuid)
+returns jsonb
+language sql stable security invoker set search_path = ''
+as $$
+  select jsonb_build_object(
+    'user_id', p_user_id,
+    'read_at', now(),
+    'sources', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'site', s.site, 'type', s.type, 'collector', s.collector,
+               'events', s.n, 'first', s.first_day, 'last', s.last_day)
+             order by s.site, s.type, s.collector)
+      from (
+        select e.site, e.type, e.collector, count(*) as n,
+               min(e.occurred_at at time zone 'UTC')::date as first_day,
+               max(e.occurred_at at time zone 'UTC')::date as last_day
+        from public.persona_events(p_user_id) e group by 1, 2, 3
+      ) s), '[]'::jsonb),
+    'traits', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'name', t.name, 'kind', t.kind, 'maker', t.maker, 'value', t.value,
+               'confidence', round(t.confidence::numeric, 2),
+               'computed_at', t.computed_at,
+               'from', (lower(t.time_window) at time zone 'UTC')::date,
+               'to', (upper(t.time_window) at time zone 'UTC')::date,
+               'evidence_count', cardinality(t.evidence),
+               'evidence', coalesce((
+                 select jsonb_agg(jsonb_build_object(
+                          'id', e.id, 'site', e.site, 'type', e.type,
+                          'date', (e.occurred_at at time zone 'UTC')::date,
+                          'label', left(coalesce(e.payload->>'keywords', e.payload->>'name', ''), 120))
+                        order by e.occurred_at desc)
+                 from (
+                   select e2.* from public.persona_events(p_user_id) e2
+                   where e2.id = any (t.evidence)
+                   order by e2.occurred_at desc limit 12
+                 ) e), '[]'::jsonb))
+             order by t.kind, t.confidence desc, t.name)
+      from public.traits t where t.user_id = p_user_id), '[]'::jsonb)
+  );
 $$;
 
 comment on table public.persona_published is

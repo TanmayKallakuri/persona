@@ -224,7 +224,7 @@ class LeftOutTest(PersonaPageCase):
         self.assertEqual(self.errors, [])
         self.assertEqual(
             page.locator("#leftout").text_content(),
-            "Left out of every trait: practice sites used for testing, 1 searches and purchases a model marked "
+            "Left out of every trait: practice sites used for testing, 1 search or purchase a model marked "
             "sensitive, 40 it could not label and 317 not labelled yet.",
         )
 
@@ -406,11 +406,48 @@ class PurchasesPageTest(PersonaPageCase):
             self.assertIn(part, text)
         self.assertNotIn("{", text)  # not the plain list of a trait the page does not know
 
-    def test_3_hostile_values_set_nothing_and_add_no_element(self):
+    def test_3_one_of_each_reads_right_and_a_gap_that_is_not_known_is_not_written(self):
+        cadence = {"orders": 1, "items": 1, "days_with_an_order": 1, "span_days": 1, "longest_gap_days": 0,
+                   "median_gap_days": None, "by_month": {"2026-03": 1}}  # fmt: skip
+        size = {"orders": 1, "orders_with_an_item_left_out": 1, "items_median": 1, "items_most": 1,
+                "single_item_orders": 1, "single_item_share": 1}  # fmt: skip
+        days = {"orders": 1, "by_weekday": [0, 0, 1, 0, 0, 0, 0], "busiest_weekday": 3, "weekend_share": 0}
+        page = self.open(
+            persona_of(
+                [trait("buying_cadence", "behaviour", cadence), trait("order_size", "behaviour", size),
+                 trait("buying_days", "behaviour", days)]
+            )
+        )  # fmt: skip
+        self.assertEqual(self.errors, [])
+        text = " ".join(page.locator("#behaviour").inner_text().split())
+        for part in (
+            "1 order with 1 item, on 1 day out of 1.",
+            "1 item in the middle order, out of 1 order. The largest held 1 item. Not measured: 1 order with an item that is left out.",
+            "Wednesday is the day with the most of 1 order. 0% were placed on a Saturday or a Sunday.",
+        ):
+            self.assertIn(part, text)
+        self.assertNotIn("middle gap", text)
+        self.assertNotIn("null", text)
+
+    def test_4_the_part_of_the_week_is_said_to_be_the_searches_own_when_purchases_stand_with_them(self):
+        mixed = {**self.TOPIC, "searches": 1, "purchases": 9, "slots": {"night": 1}, "busiest_slot": "night"}
+        page = self.open(persona_of([trait("interest:hand tools", "interest", mixed)]))
+        self.assertEqual(page.locator("#interests .card .more").first.inner_text(), "Searched mostly night")
+        alone = {**self.TOPIC, "searches": 10, "purchases": 0, "slots": {"night": 10}, "busiest_slot": "night"}
+        page = self.open(persona_of([trait("interest:hand tools", "interest", alone)]))
+        self.assertEqual(page.locator("#interests .card .more").first.inner_text(), "Mostly night")
+        self.assertEqual(self.errors, [])
+
+    def test_5_a_brand_card_sits_under_a_heading_that_fits_a_brand_that_was_only_bought(self):
+        page = self.open(persona_of([trait("brand:zorblat", "brand", {**self.TOPIC, "searches": 0, "purchases": 2})]))
+        self.assertEqual(page.locator("#brand-section h2").inner_text(), "Brands by name")
+        self.assertEqual(self.errors, [])
+
+    def test_6_hostile_values_set_nothing_and_add_no_element(self):
         markup = "<img src=x onerror=window.HACKED=1>"
         hostile = [
             trait("buying_cadence", "behaviour", {"orders": markup, "by_month": {markup: markup, "2026-03": markup}, "median_gap_days": markup}),
-            trait("order_size", "behaviour", {"items_median": markup, "single_item_share": markup}),
+            trait("order_size", "behaviour", {"items_median": markup, "single_item_share": markup, "orders_with_an_item_left_out": markup}),
             trait("buying_days", "behaviour", {"by_weekday": [markup] * 7, "busiest_weekday": markup, "weekend_share": markup}),
             trait("buying_days", "behaviour", {"by_weekday": markup, "busiest_weekday": 99}),
             trait("interest:hand tools", "interest", {"searches": markup, "purchases": markup}),

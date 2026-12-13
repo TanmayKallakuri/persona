@@ -83,7 +83,7 @@
   </section>
 
   <section id="brand-section">
-    <h2>Brands searched by name</h2>
+    <h2>Brands by name</h2>
     <p class="sub">Counted only when the brand's name is in the search itself, or in the name of the item that was bought.</p>
     <div class="grid" id="brands"></div>
   </section>
@@ -204,7 +204,8 @@
     if (num(v.purchases)) made.push(plural(num(v.purchases), "purchase"));
     card.appendChild(el("p", "line", made.join(" and ") + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
     card.appendChild(bar(Math.min(1, num(v.share) * 4)));
-    if (slotName(v.busiest_slot)) card.appendChild(el("p", "more", "Mostly " + slotName(v.busiest_slot)));
+    // The part of the week is known for a search only: the reader reads an order's date, not its time.
+    if (slotName(v.busiest_slot)) card.appendChild(el("p", "more", (num(v.purchases) ? "Searched mostly " : "Mostly ") + slotName(v.busiest_slot)));
     card.appendChild(evidence(trait));
     return card;
   }
@@ -290,7 +291,9 @@
       var v = t.value || {};
       head(card, "How much is in an order", t, true);
       card.appendChild(el("p", "big", plural(num(v.items_median), "item")));
-      card.appendChild(el("p", "line", "in the middle order, out of " + plural(num(v.orders), "order") + ". The largest held " + plural(num(v.items_most), "item") + "."));
+      var line = "in the middle order, out of " + plural(num(v.orders), "order") + ". The largest held " + plural(num(v.items_most), "item") + ".";
+      if (num(v.orders_with_an_item_left_out)) line += " Not measured: " + plural(num(v.orders_with_an_item_left_out), "order") + " with an item that is left out.";
+      card.appendChild(el("p", "line", line));
       var row = el("div", "row");
       row.appendChild(el("span", "", "One item only")); row.appendChild(bar(v.single_item_share)); row.appendChild(el("span", "", num(v.single_item_orders) + " · " + pct(v.single_item_share)));
       card.appendChild(row);
@@ -360,7 +363,7 @@
   } else byId("sources").appendChild(el("p", "empty", "No events have been collected yet."));
   byId("made").textContent = "Read on " + day(data.read_at) + ". Subjects and brands were labelled by a model running in a private enclave; the rest was counted.";
   var out = data.left_out && typeof data.left_out === "object" ? data.left_out : null;
-  if (out) byId("leftout").textContent = "Left out of every trait: practice sites used for testing, " + num(out.sensitive) + " searches and purchases a model marked sensitive, " + num(out.unknown) + " it could not label and " + num(out.unlabelled) + " not labelled yet.";
+  if (out) byId("leftout").textContent = "Left out of every trait: practice sites used for testing, " + plural(num(out.sensitive), "search or purchase", "searches and purchases") + " a model marked sensitive, " + num(out.unknown) + " it could not label and " + num(out.unlabelled) + " not labelled yet.";
 })();
 </script>
 </body>
