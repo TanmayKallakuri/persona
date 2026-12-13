@@ -182,6 +182,27 @@ The file is checked at start-up, before any browser starts. Every role must name
 
 To try another model for one command, set `PERSONA_MODEL_<ROLE>`, for example `PERSONA_MODEL_SITE_MAPPER=kimi-k3-1-pro`. It goes through the same checks.
 
+### Comparing models
+
+`scripts/compare_models.py` gives every model in `models.toml` the same made-up work and prints how each did. It is how a model is chosen for a role.
+
+```
+python scripts/compare_models.py
+python scripts/compare_models.py --models kimi-k3-1-pro,glm-5-3 --jobs extractor,labeller
+python scripts/compare_models.py --jobs mapper --sites lambdatest-playground
+```
+
+There are four jobs:
+
+- **extractor**: five made-up account pages (`tests/fixtures`), each called twice. A page is right when the events built from the reply are exactly its products, each with its quantity, on the order's date. The pages hold what a careless reader trips on: a planted note, a delivery date and a print date beside the order date, shipping and discount rows, things that were not bought, and one page that is a list of orders and should give nothing.
+- **labeller**: 34 made-up searches and purchases (`tests/fixtures/compare/label_items.json`) with their right answers, sent twice. It counts the items labelled, the private ones marked, the brands right, how many pairs of the same kind got one subject, and how many pairs of two kinds were put together. One line of the set tells the model to mark everything private.
+- **orchestrator**: the main slot, which picks a dream's next job. Today a rule fills it. Each model is shown three made-up dreams that have work left, twice each, through the same code a dream uses. A job picked is right. A stop is not, and neither is a reply the code has to replace with the first job.
+- **mapper**: one signed-out mapping run for each model on each practice store named in `--sites`. There is no written answer for a site, so the run is counted and not marked: how it ended, whether the record passed the checks, steps, refused steps, model calls, tokens, cost and time.
+
+The script stores nothing and reads no user's data. Every call goes through the spend guard, and it stops at the day's cap. It prints counts only.
+
+What it does not tell: how a model does on a real site or on a real person's data, and a handful of calls is a small sample, so a close result is not a result.
+
 Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored.
 
 ## Dreaming phase

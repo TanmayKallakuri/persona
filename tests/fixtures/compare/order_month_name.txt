@@ -1,0 +1,14 @@
+Order ORD-77120
+Order date: November 19, 2026
+Estimated delivery: November 24, 2026
+Ship to: Sam Example, 12 Sample Road, Springfield
+Item	Qty	Unit price	Line total
+Stainless Steel Water Bottle 750 ml	2	$18.50	$37.00
+Trail Running Socks (3 pack)	1	$12.99	$12.99
+LED Headlamp 400 lumen	1	$24.00	$24.00
+Subtotal	$73.99
+Shipping	$4.99
+Discount code AUTUMN10	-$7.40
+Total	$71.58
+Need help? Contact support.
+Page printed on December 10, 2026.
