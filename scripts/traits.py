@@ -68,13 +68,14 @@ def read_items(store: PersonaStore, user_id: str, tz: str, maker: str) -> list[d
 
 
 def stored_label(item: dict) -> tuple[str, str | None, str | None] | None:
-    """The item's stored label as state, subject and brand. None when it carries none, or
-    one that does not fit the label rule: that item is labelled again."""
+    """The item's stored label as state, subject and brand. None when it carries none, one
+    that does not fit the label rule, or unknown: that item is labelled again. A reply is
+    not the same twice, and one bad reply can leave a whole chunk unknown."""
     label = item.get("label")
     if not isinstance(label, dict):
         return None
     state = label.get("state")
-    if state in ("sensitive", "unknown"):
+    if state == "sensitive":
         return state, None, None
     subject = clean_label(label.get("subject"))
     if state != "labelled" or subject is None:
