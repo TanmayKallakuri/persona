@@ -69,6 +69,42 @@ python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
 The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
 It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
 
+## The app's door
+
+The phone app signs the user in with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
+
+| Function | What it does |
+|---|---|
+| `app_state()` | Which sites can be connected, each connection's status, whether a site is paused, and whether a dream is running. Statuses and counts only |
+| `app_connect(site)` | Makes the user's connection to a site. Refused for a site that is not approved or is stopped |
+| `app_start_dream()` | Opens a dream over the user's signed-in sites. One open dream at a time, and one start a day |
+| `app_delete_everything()` | Deletes the user's account, and every row of the user goes with it |
+
+A signed-in user can read no table directly: not their events, their traits, the trace or the site records. Nobody is shown the persona.
+
+A dream the app opens waits until a runner picks it up. Today that is a founder's laptop: `python scripts/dream.py --user <uuid> --dream <id>`.
+
+The signed-in sessions kept at Kernel are outside the database. When a connection's row is deleted, the name of its Kernel profile is queued, and the runner deletes the queued profiles at Kernel:
+
+```
+python scripts/forget_kept_sessions.py
+```
+
+It prints counts only and exits 1 when a delete or a mark failed. Until it runs, a deleted user's kept session still exists at Kernel.
+
+An entry is not marked done in its first hour. A welcome that was already running when its user deleted everything could still write the profile after the first delete, so the entry is counted as `waiting` and a run after the hour deletes once more. The welcome also asks for its connection again just before it saves a session, and saves nothing when the connection is gone. The script has to be run again after the hour: nothing runs it on a schedule yet.
+
+What deleting everything does not do:
+
+- A stop goes with the account. A person who deletes everything and signs up again starts with no stop.
+- The user's access token works until it expires. With the account gone it can read the list of sites and nothing else.
+- A dream that is running reads on until its job ends. Nothing it read is stored.
+- Supabase Auth keeps its own audit log. It holds no rows today, and whether an entry that names a deleted user would stay has not been checked.
+
+Who may sign up is a setting of Supabase Auth and is not in this repository. It is set when the app's sign-in is built.
+
+The SQL of this step has its own tests, against a throwaway Postgres and never against Supabase: see the top of `supabase/tests/test_app_door.py`.
+
 ## eBay orders
 
 `scripts/import_ebay_orders.py` reads the account holder's own eBay orders through eBay's Trading API (the call `GetOrders`, buyer role) and turns each order line into a `purchased` event. It uses no model, no browser and no worker. eBay gives the last 90 days and no further back.

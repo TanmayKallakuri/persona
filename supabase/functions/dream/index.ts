@@ -133,11 +133,20 @@ Deno.serve(async (req: Request) => {
         p_trace_steps: value('trace_steps'),
       }
       break
+    case 'kept_sessions_pending':
+      // Sent by the runner: the Kernel profiles to delete for users who deleted everything.
+      fn = 'kept_sessions_pending'
+      args = { p_after: value('after') }
+      break
+    case 'kept_session_done':
+      fn = 'kept_session_done'
+      args = { p_id: value('id') }
+      break
     default:
       return reply(400, {
         error:
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
-          'connection_open, connection_signin',
+          'connection_open, connection_signin, kept_sessions_pending, kept_session_done',
       })
   }
 

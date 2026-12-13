@@ -1,0 +1,565 @@
+"""Step N: the app's door, tested against a throwaway Postgres.
+
+Not part of the three suites: it needs a Postgres server it may create and drop a database
+on, and the driver (pip install "psycopg[binary]"). It never touches Supabase.
+
+    PERSONA_SQL_TEST_DSN="host=/tmp/pgsock port=54329 user=postgres dbname=postgres" \
+        python supabase/tests/test_app_door.py
+
+It makes the database persona_sql_test from bootstrap.sql (a stand-in for what a Supabase
+project has before the first migration) and every file in supabase/migrations, in order.
+"""
+
+import json
+import os
+import sys
+import threading
+import unittest
+import uuid
+from pathlib import Path
+
+import psycopg
+
+HERE = Path(__file__).resolve().parent
+MIGRATIONS = HERE.parent / "migrations"
+DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
+DATABASE = "persona_sql_test"
+USER_TABLES = (
+    "account_connections", "danger_ledger", "dreams", "event_labels", "events",
+    "persona_published", "site_stops", "trace_steps", "traits",
+)  # fmt: skip
+APP_FUNCTIONS = {"app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()"}
+
+
+def test_dsn() -> str:
+    return psycopg.conninfo.make_conninfo(DSN, dbname=DATABASE)
+
+
+def build_database() -> None:
+    with psycopg.connect(DSN, autocommit=True) as admin:
+        admin.execute(f"drop database if exists {DATABASE} with (force)")
+        admin.execute(f"create database {DATABASE}")
+    # Dated files in order, then any that is not applied to the project yet.
+    files = sorted(MIGRATIONS.glob("2*.sql")) + sorted(MIGRATIONS.glob("PENDING_*.sql"))
+    with psycopg.connect(test_dsn(), autocommit=True) as db:
+        db.execute((HERE / "bootstrap.sql").read_text(encoding="utf-8"))
+        for file in files:
+            db.execute(file.read_text(encoding="utf-8"))
+        db.execute(
+            """
+            insert into public.site_registry
+              (site, approved_by, approved_at, read_addresses, allowed_hosts, hosts_approved_by, hosts_approved_at)
+            values
+              ('shop-a', 'test', now(), '["https://shop-a.invalid/orders"]', '["shop-a.invalid"]', 'test', now()),
+              ('shop-b', 'test', now(), '["https://shop-b.invalid/orders"]', '["shop-b.invalid"]', 'test', now()),
+              ('shop-c', null, null, '[]', '[]', null, null)
+            """
+        )
+
+
+def profile() -> str:
+    return "persona-" + uuid.uuid4().hex
+
+
+class Door(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        build_database()
+
+    def setUp(self):
+        self.db = psycopg.connect(test_dsn())
+        self.addCleanup(self.db.close)  # closing rolls back whatever a test left open
+
+    # -- helpers ---------------------------------------------------------------------
+
+    def one(self, query: str, *args):
+        return self.db.execute(query, args).fetchone()[0]
+
+    def as_user(self, user: str | None, db=None) -> None:
+        db = db or self.db
+        db.execute("set local role authenticated")
+        claims = json.dumps({"sub": user, "role": "authenticated"}) if user else ""
+        db.execute("select set_config('request.jwt.claims', %s, true)", (claims,))
+
+    def as_owner(self, db=None) -> None:
+        (db or self.db).execute("reset role")
+
+    def call(self, user: str | None, query: str, *args):
+        """Run one query as the signed-in user, then go back to the owner."""
+        self.as_user(user)
+        try:
+            return self.one(query, *args)
+        finally:
+            if self.db.info.transaction_status != psycopg.pq.TransactionStatus.INERROR:
+                self.as_owner()
+
+    def refused(self, user: str | None, query: str, message: str, *args) -> None:
+        """The query fails with the message, and the transaction goes on."""
+        with self.assertRaises(psycopg.Error) as caught:
+            with self.db.transaction():
+                self.as_user(user)
+                self.db.execute(query, args)
+        self.assertIn(message, str(caught.exception))
+
+    def new_user(self, db=None) -> str:
+        user = str(uuid.uuid4())
+        (db or self.db).execute("insert into auth.users (id) values (%s)", (user,))
+        return user
+
+    def connect_site(self, user: str, site: str, status: str = "signed_in", db=None) -> tuple[str, str]:
+        name = profile()
+        row = (db or self.db).execute(
+            "insert into public.account_connections (user_id, site, profile_name, status, signed_in_at)"
+            " values (%s, %s, %s, %s, now()) returning id",
+            (user, site, name, status),
+        ).fetchone()
+        return str(row[0]), name
+
+    def full_user(self, db=None) -> tuple[str, list[str]]:
+        """A user with a row in every table that holds user rows."""
+        db = db or self.db
+        user = self.new_user(db)
+        connection, first = self.connect_site(user, "shop-a", db=db)
+        _, second = self.connect_site(user, "shop-b", "needs_sign_in", db=db)
+        dream = str(uuid.uuid4())
+        db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status, created_at)"
+            " values (%s, %s, array['shop-a'], 2, 'finished', now() - interval '2 days')",
+            (dream, user),
+        )
+        job = db.execute(
+            "insert into public.jobs (dream_id, seq, role, site, attempt, state, chosen_by, connection_id)"
+            " values (%s, 1, 'account_reader', 'shop-a', 1, 'done', 'rule:test', %s) returning id",
+            (dream, connection),
+        ).fetchone()[0]
+        event = db.execute(
+            "insert into public.events (user_id, site, collector, type, occurred_at, item_ref)"
+            " values (%s, 'shop-a', 'session', 'searched', now(), %s) returning id",
+            (user, uuid.uuid4().hex),
+        ).fetchone()[0]
+        db.execute(
+            "insert into public.event_labels (event_id, user_id, maker, version, state)"
+            " values (%s, %s, 'model:test', 1, 'unknown')",
+            (event, user),
+        )
+        db.execute(
+            "insert into public.traits (user_id, name, value, confidence, kind, maker)"
+            " values (%s, 'test', '{}', 0.5, 'interest', 'rule:test')",
+            (user,),
+        )
+        db.execute(
+            "insert into public.trace_steps (user_id, run_id, site, step, tool, allowed)"
+            " values (%s, gen_random_uuid(), 'shop-a', 1, 'goto', true)",
+            (user,),
+        )
+        db.execute("insert into public.danger_ledger (user_id, site, kind) values (%s, 'shop-a', 'captcha')", (user,))
+        db.execute(
+            "insert into public.site_stops (user_id, site, reason_code, job_id) values (%s, 'shop-b', 'captcha', %s)",
+            (user, job),
+        )
+        db.execute(
+            "insert into public.persona_published (user_id, maker, version, tz, left_out)"
+            " values (%s, 'rule:test', 1, 'UTC', '{}')",
+            (user,),
+        )
+        return user, [first, second]
+
+    def rows_of(self, user: str, db=None) -> dict[str, int]:
+        db = db or self.db
+        counts = {
+            table: db.execute(f"select count(*) from public.{table} where user_id = %s", (user,)).fetchone()[0]
+            for table in USER_TABLES
+        }
+        counts["jobs"] = db.execute(
+            "select count(*) from public.jobs j join public.dreams d on d.id = j.dream_id where d.user_id = %s",
+            (user,),
+        ).fetchone()[0]
+        counts["auth.users"] = db.execute("select count(*) from auth.users where id = %s", (user,)).fetchone()[0]
+        return counts
+
+    def queued(self, names: list[str], db=None) -> int:
+        return (db or self.db).execute(
+            "select count(*) from public.kept_session_deletions where profile_name = any(%s) and done_at is null",
+            (names,),
+        ).fetchone()[0]
+
+    # -- who may do what ---------------------------------------------------------------
+
+    def test_a_signed_in_user_and_a_visitor_hold_no_table_privilege(self):
+        grants = self.db.execute(
+            "select grantee, table_name, privilege_type from information_schema.role_table_grants"
+            " where table_schema = 'public' and grantee in ('anon', 'authenticated', 'PUBLIC')"
+        ).fetchall()
+        self.assertEqual(grants, [])
+        self.assertEqual(self.one("select count(*) from pg_policies where schemaname = 'public'"), 0)
+        self.assertEqual(
+            self.one(
+                "select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace"
+                " and c.relkind = 'r' and not c.relrowsecurity"
+            ),
+            0,
+        )
+
+    def test_a_signed_in_user_may_run_the_four_functions_and_no_other(self):
+        def may_run(role: str) -> set[str]:
+            rows = self.db.execute(
+                "select p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' from pg_proc p"
+                " where p.pronamespace = 'public'::regnamespace and has_function_privilege(%s, p.oid, 'execute')",
+                (role,),
+            ).fetchall()
+            return {row[0].replace("p_site ", "") for row in rows}
+
+        self.assertEqual(may_run("authenticated"), APP_FUNCTIONS)
+        self.assertEqual(may_run("anon"), set())
+
+    def test_a_signed_in_user_reads_no_table(self):
+        user, _ = self.full_user()
+        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions"):
+            self.refused(user, f"select count(*) from public.{table}", "permission denied")
+
+    def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
+        for function in ("app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()"):
+            self.refused(None, f"select public.{function}", "sign in first")
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("set local role anon")
+                self.db.execute(f"select public.{function}")
+            self.assertIn("permission denied", str(caught.exception))
+
+    # -- app_state ---------------------------------------------------------------------
+
+    def test_state_of_a_new_user(self):
+        user = self.new_user()
+        state = self.call(user, "select public.app_state()")
+        self.assertEqual(
+            state,
+            {
+                "sites": [
+                    {"site": "shop-a", "status": "not_connected", "paused": False},
+                    {"site": "shop-b", "status": "not_connected", "paused": False},
+                ],
+                "dream": None,
+            },
+        )
+
+    def test_state_shows_only_the_callers_rows(self):
+        mine, _ = self.full_user()
+        # Another user's rows change nothing: a stop on the other site, and a newer dream.
+        other = self.new_user()
+        self.connect_site(other, "shop-b")
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')", (other,))
+        self.db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status, created_at)"
+            " values (gen_random_uuid(), %s, array['shop-b'], 2, 'open', now() + interval '1 minute')",
+            (other,),
+        )
+        state = self.call(mine, "select public.app_state()")
+        self.assertEqual(
+            state["sites"],
+            [
+                {"site": "shop-a", "status": "signed_in", "paused": False},
+                {"site": "shop-b", "status": "needs_sign_in", "paused": True},
+            ],
+        )
+        self.assertEqual(set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read"})
+        self.assertEqual((state["dream"]["status"], state["dream"]["sites"], state["dream"]["sites_read"]), ("finished", 1, 1))
+        self.assertNotIn("persona-", json.dumps(state))
+        self.assertNotIn(mine, json.dumps(state))
+
+    # -- app_connect -------------------------------------------------------------------
+
+    def test_connect_makes_one_connection_and_tells_no_profile_name(self):
+        user = self.new_user()
+        first = self.call(user, "select public.app_connect('shop-a')")
+        again = self.call(user, "select public.app_connect('shop-a')")
+        self.assertEqual(first, {"site": "shop-a", "status": "new"})
+        self.assertEqual(again, first)
+        self.assertEqual(self.rows_of(user)["account_connections"], 1)
+
+    def test_connect_refuses_a_site_that_is_not_approved_or_is_stopped(self):
+        user, _ = self.full_user()
+        self.refused(user, "select public.app_connect('shop-c')", "not approved")
+        self.refused(user, "select public.app_connect('nowhere')", "not approved")
+        self.refused(user, "select public.app_connect('shop-b')", "this site is stopped")
+
+    def test_connect_refuses_a_token_whose_account_is_gone(self):
+        self.refused(str(uuid.uuid4()), "select public.app_connect('shop-a')", "sign in first")
+
+    # -- app_start_dream ---------------------------------------------------------------
+
+    def test_start_needs_a_signed_in_site(self):
+        user = self.new_user()
+        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+        self.call(user, "select public.app_connect('shop-a')")  # connected, not signed in
+        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+
+    def test_start_opens_one_dream_over_the_signed_in_sites_that_are_not_stopped(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.connect_site(user, "shop-b")
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-b', 'captcha')", (user,))
+        state = self.call(user, "select public.app_start_dream()")
+        self.assertEqual((state["dream"]["status"], state["dream"]["sites"]), ("open", 1))
+        dream = self.db.execute("select sites, max_jobs, status from public.dreams where user_id = %s", (user,)).fetchall()
+        self.assertEqual(dream, [(["shop-a"], 2, "open")])
+        # A second tap is answered with the state and opens nothing.
+        again = self.call(user, "select public.app_start_dream()")
+        self.assertEqual(again["dream"]["status"], "open")
+        self.assertEqual(self.rows_of(user)["dreams"], 1)
+
+    def test_start_dreams_over_the_callers_sites_only(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        other = self.new_user()
+        self.connect_site(other, "shop-b")
+        self.call(user, "select public.app_start_dream()")
+        dreams = self.db.execute("select user_id::text, sites from public.dreams where user_id in (%s, %s)", (user, other)).fetchall()
+        self.assertEqual(dreams, [(user, ["shop-a"])])
+
+    def test_start_is_refused_within_a_day_and_allowed_after(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("update public.dreams set status = 'finished', finished_at = now() where user_id = %s", (user,))
+        self.refused(user, "select public.app_start_dream()", "less than a day ago")
+        self.db.execute("update public.dreams set created_at = now() - interval '25 hours' where user_id = %s", (user,))
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.rows_of(user)["dreams"], 2)
+
+    def test_a_stopped_site_alone_starts_nothing(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')", (user,))
+        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+
+    def test_two_taps_at_once_open_one_dream(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.db.commit()
+        self.as_user(user)
+        self.one("select public.app_start_dream()")  # holds the user's lock until the commit
+        second = psycopg.connect(test_dsn())
+        self.addCleanup(second.close)
+        answer: list = []
+
+        def tap():
+            self.as_user(user, second)
+            answer.append(second.execute("select public.app_start_dream()").fetchone()[0])
+            second.commit()
+
+        thread = threading.Thread(target=tap)
+        thread.start()
+        thread.join(1.0)
+        self.assertTrue(thread.is_alive())  # the second tap waits for the first
+        self.db.commit()
+        thread.join(10.0)
+        self.assertEqual(answer[0]["dream"]["status"], "open")
+        self.assertEqual(self.rows_of(user)["dreams"], 1)
+
+    # -- app_delete_everything ---------------------------------------------------------
+
+    def test_delete_everything_removes_the_callers_rows_and_account_and_no_one_elses(self):
+        mine, my_profiles = self.full_user()
+        other, other_profiles = self.full_user()
+        before = self.rows_of(other)
+        self.assertTrue(all(count >= 1 for count in self.rows_of(mine).values()))
+        self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
+        self.assertEqual(set(self.rows_of(mine).values()), {0})
+        self.assertEqual(self.rows_of(other), before)
+        self.assertEqual(self.queued(my_profiles), 2)
+        self.assertEqual(self.queued(other_profiles), 0)
+        # The queue keeps the profile names and nothing of the user.
+        columns = self.db.execute(
+            "select column_name from information_schema.columns where table_name = 'kept_session_deletions' order by 1"
+        ).fetchall()
+        self.assertEqual([c[0] for c in columns], ["done_at", "id", "profile_name", "requested_at"])
+        # The token outlives the account: a second call deletes nothing and fails nothing.
+        self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
+        self.assertEqual(self.rows_of(other), before)
+
+    def test_an_account_deleted_any_other_way_queues_its_kept_sessions_too(self):
+        user, profiles = self.full_user()
+        self.db.execute("delete from auth.users where id = %s", (user,))
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+        self.assertEqual(self.queued(profiles), 2)
+
+    def test_a_connection_deleted_by_a_role_that_cannot_write_the_queue_is_still_queued(self):
+        user = self.new_user()
+        _, name = self.connect_site(user, "shop-a")
+        self.db.execute("grant delete on public.account_connections to service_role")  # rolled back
+        self.db.execute("set local role service_role")
+        self.db.execute("delete from public.account_connections where user_id = %s", (user,))
+        self.as_owner()
+        self.assertEqual(self.queued([name]), 1)
+
+    def test_every_table_with_a_user_id_is_one_this_file_fills_and_checks(self):
+        """Deleting the account is the whole delete. A new table that holds user rows has
+        to be added to USER_TABLES and full_user, so the delete is checked for it."""
+        tables = self.db.execute(
+            "select table_name from information_schema.columns"
+            " where table_schema = 'public' and column_name = 'user_id' order by 1"
+        ).fetchall()
+        self.assertEqual([table[0] for table in tables], sorted(USER_TABLES))
+
+    def test_a_stop_or_a_published_persona_needs_an_account(self):
+        nobody = str(uuid.uuid4())
+        for query in (
+            "insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')",
+            "insert into public.persona_published (user_id, maker, version, tz, left_out) values (%s, 'rule:test', 1, 'UTC', '{}')",
+        ):
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation), self.db.transaction():
+                self.db.execute(query, (nobody,))
+
+    def racing_delete(self, user: str):
+        """Start app_delete_everything for the user on a second connection. It is expected
+        to wait for this test's open transaction."""
+        second = psycopg.connect(test_dsn())
+        self.addCleanup(second.close)
+
+        def delete():
+            self.as_user(user, second)
+            second.execute("select public.app_delete_everything()")
+            second.commit()
+
+        thread = threading.Thread(target=delete)
+        thread.start()
+        thread.join(1.0)
+        self.assertTrue(thread.is_alive())  # waiting for the row this test has not committed
+        return thread
+
+    def test_a_stop_written_while_the_delete_runs_goes_with_the_account(self):
+        user, _ = self.full_user()
+        self.db.commit()
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'http_403')", (user,))
+        thread = self.racing_delete(user)
+        self.db.commit()
+        thread.join(10.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+
+    def test_a_connection_made_while_the_delete_runs_is_deleted_and_queued(self):
+        user = self.new_user()
+        self.db.commit()
+        opened = self.one("select public.connection_open(%s, 'shop-a')", user)
+        thread = self.racing_delete(user)
+        self.db.commit()
+        thread.join(10.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+        self.assertEqual(self.queued([opened["profile_name"]]), 1)
+
+    def test_a_job_that_is_finishing_and_the_delete_do_not_stop_each_other(self):
+        """job_finish locks its job row and then writes rows for the user. The delete waits
+        for the job row before it locks the account, so Postgres finds no deadlock."""
+        user, _ = self.full_user()
+        # A job with no connection, so only the delete of the dream reaches it.
+        self.db.execute(
+            "insert into public.jobs (dream_id, seq, role, site, attempt, state, chosen_by)"
+            " select d.id, 2, 'extractor', 'shop-a', 1, 'running', 'rule:test' from public.dreams d where d.user_id = %s",
+            (user,),
+        )
+        self.db.commit()
+        self.db.execute(
+            "select j.id from public.jobs j join public.dreams d on d.id = j.dream_id"
+            " where d.user_id = %s and j.seq = 2 for update of j",
+            (user,),
+        )
+        thread = self.racing_delete(user)
+        self.db.execute(
+            "insert into public.events (user_id, site, collector, type, occurred_at, item_ref)"
+            " values (%s, 'shop-a', 'session', 'searched', now(), 'late')",
+            (user,),
+        )
+        self.db.commit()
+        thread.join(10.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+
+    def test_a_welcome_that_is_being_recorded_and_the_delete_do_not_stop_each_other(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.db.commit()
+        self.db.execute("select id from public.account_connections where user_id = %s for update", (user,))
+        thread = self.racing_delete(user)
+        self.db.execute(
+            "insert into public.trace_steps (user_id, run_id, site, step, tool, allowed)"
+            " values (%s, gen_random_uuid(), 'shop-a', 1, 'goto', true)",
+            (user,),
+        )
+        self.db.commit()
+        thread.join(10.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+
+    # -- the queue ---------------------------------------------------------------------
+
+    def test_the_runner_marks_an_entry_done_only_after_its_first_hour(self):
+        user, profiles = self.full_user()
+        self.call(user, "select public.app_delete_everything()")
+        self.db.execute("set local role service_role")
+        pending = self.one("select public.kept_sessions_pending()")["pending"]
+        mine = [entry for entry in pending if entry["profile_name"] in profiles]
+        self.assertEqual(len(mine), 2)
+        self.assertEqual(set(mine[0]), {"id", "profile_name"})
+        entry = mine[0]["id"]
+        self.assertEqual(self.one("select public.kept_session_done(%s)", entry), {"done": False})
+        self.as_owner()
+        self.db.execute(
+            "update public.kept_session_deletions set requested_at = now() - interval '61 minutes' where id = %s", (entry,)
+        )
+        self.db.execute("set local role service_role")
+        self.assertEqual(self.one("select public.kept_session_done(%s)", entry), {"done": True})
+        self.assertEqual(self.one("select public.kept_session_done(%s)", entry), {"done": False})
+        left = [e["id"] for e in self.one("select public.kept_sessions_pending()")["pending"]]
+        self.assertNotIn(entry, left)
+        self.assertIn(mine[1]["id"], left)
+
+    def test_the_queue_is_read_a_hundred_at_a_time_from_where_the_last_read_ended(self):
+        names = [profile() for _ in range(150)]
+        self.db.execute("insert into public.kept_session_deletions (profile_name) select unnest(%s::text[])", (names,))
+        total = self.one("select count(*) from public.kept_session_deletions where done_at is null")
+        self.assertLess(total, 200)
+        self.db.execute("set local role service_role")
+        first = self.one("select public.kept_sessions_pending()")["pending"]
+        ids = [entry["id"] for entry in first]
+        self.assertEqual((len(ids), ids), (100, sorted(ids)))
+        second = self.one("select public.kept_sessions_pending(%s)", ids[-1])["pending"]
+        self.assertEqual(len(second), total - 100)
+        self.assertGreater(second[0]["id"], ids[-1])
+        self.assertEqual(self.one("select public.kept_sessions_pending(null)")["pending"], first)
+        self.assertEqual(self.one("select public.kept_sessions_pending(%s)", second[-1]["id"])["pending"], [])
+
+    def test_the_runner_can_neither_add_to_the_queue_nor_delete_from_it(self):
+        for query in (
+            f"insert into public.kept_session_deletions (profile_name) values ('{profile()}')",
+            "delete from public.kept_session_deletions",
+        ):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(query)
+        # Nor change a name or a time: it could be made to delete a profile that is in use.
+        self.db.execute("insert into public.kept_session_deletions (profile_name, done_at) values (%s, now())", (profile(),))
+        for change in (f"profile_name = '{profile()}'", "requested_at = now() - interval '2 hours'"):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(f"update public.kept_session_deletions set {change}")
+        user = self.new_user()
+        for function in ("kept_sessions_pending()", "kept_sessions_pending(5)", "kept_session_done(1)"):
+            self.refused(user, f"select public.{function}", "permission denied")
+
+    def test_a_profile_name_queued_again_is_open_again(self):
+        user = self.new_user()
+        _, name = self.connect_site(user, "shop-a")
+        self.db.execute("delete from public.account_connections where user_id = %s", (user,))
+        self.db.execute("update public.kept_session_deletions set done_at = now() where profile_name = %s", (name,))
+        self.assertEqual(self.queued([name]), 0)
+        self.db.execute(
+            "insert into public.account_connections (user_id, site, profile_name) values (%s, 'shop-a', %s)", (user, name)
+        )
+        self.db.execute("delete from public.account_connections where user_id = %s", (user,))
+        self.assertEqual(self.queued([name]), 1)
+
+
+if __name__ == "__main__":
+    if not DSN:
+        sys.exit("Set PERSONA_SQL_TEST_DSN to a throwaway Postgres server. See the top of this file.")
+    unittest.main()
