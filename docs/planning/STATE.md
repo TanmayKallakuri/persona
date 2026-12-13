@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 5:08 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 6:00 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -428,6 +428,61 @@ Phoenix, 4:59 pm: "What is next man, just keep going".
   back on `main` afterwards.
 - Told him: the iPhone app is the next piece after this door, which is the heads-up he
   asked for before iOS starts.
+
+### Step N reviewed twice and fixed; pull request 32 is a draft; the database change still waits (6:00 pm, 12 December)
+
+- **Pull request 32** (draft), branch `step-n`, head `d1db1c7`. Three commits: the build
+  (`5ab48b1`), the answer to Claude Code's first review (`2824818`), the smaller points of
+  its second review (`d1db1c7`). Do NOT merge before the migration is applied and its file
+  has the version name.
+- **Claude Code's first review: "fix first".** Must fix: a kept session could stay at
+  Kernel with its queue entry done, when a welcome was running as its user deleted
+  everything. Should fix: rows of `site_stops` and `persona_published` left by a racing
+  write; the queue read stopped at 100; deleting everything sheds a stop.
+- **What changed in answer:**
+  - A trigger on `account_connections` queues the profile name whenever a row is
+    deleted, whichever way it goes.
+  - `kept_session_done` refuses in an entry's first hour. The runner deletes at Kernel
+    at once and once more after the hour.
+  - The welcome calls `connection_open` again just before `keep`, and saves nothing
+    when the connection is gone or the backend does not answer.
+  - `site_stops` and `persona_published` get a cascading foreign key to `auth.users`.
+    `app_delete_everything` deletes dreams, then connections, then the account. The
+    first two are for lock order only (they wait for a finishing job or a welcome being
+    recorded); the account delete is what removes everything.
+  - `kept_sessions_pending(after)` pages by id. The service role may select the queue
+    and update `done_at` only.
+  - `app_connect` answers `sign in first` to a token whose account is gone.
+- **Claude Code's second review: "apply", nothing that must be fixed.** Its smaller
+  points are in the third commit.
+- **Checked here:** main suite 565, `tests_browser` 44, `tests_bu` 71 (the last two at
+  `2824818`; the third commit touched no file they read). SQL tests
+  `supabase/tests/test_app_door.py`: 28, against a local Postgres 16 built from the
+  migration files (the project runs 17). Planted faults: 40 of 40 in the SQL, 29 of 29
+  in the Python. Tests on GitHub were green at `2824818`.
+- **Read from the project, nothing changed:** `postgres` holds DELETE on `auth.users`
+  and bypasses row security; `auth.users` has row security on, no policy, owner
+  `supabase_auth_admin`; no row of `site_stops` or `persona_published` lacks its user;
+  `auth.audit_log_entries` holds 0 rows; last migration still `20261212230607`.
+- **How to run the SQL tests** (session tools, not on the laptop): Postgres 16 is at
+  `/usr/lib/postgresql/16/bin`, run as the `postgres` user, data in `/tmp/pg`, socket
+  `/tmp/pgsock`, port 54329; `pip install "psycopg[binary]"`; then
+  `PERSONA_SQL_TEST_DSN="host=/tmp/pgsock port=54329 user=postgres dbname=postgres" python supabase/tests/test_app_door.py`.
+  The planted-fault lists are `/tmp/gen/sql_faults.py` and `/tmp/gen/py_faults_n.py`
+  (not in the repository; gone with the session).
+- **When Phoenix confirms the database change:** check again that no stop or published
+  row lacks its user; apply `app_door`; rename the file to its version; in a rolled-back
+  transaction with `request.jwt.claims` set, call the four functions as a made-up user
+  with rows in every table and check that user's `auth.users` row is gone, the founder's
+  rows are untouched, and `app_connect` works for a real user; deploy the `dream`
+  function from the laptop (two new ops, `after` on the read); fill in the checks in
+  `supabase/README.md`; mark the pull request ready; ask him to merge it by name.
+- **Written limits of step N** (in the README): a stop goes with the account; a deleted
+  user's token works until it expires; Supabase Auth's audit log is not touched; nothing
+  runs `forget_kept_sessions.py` on a schedule (it belongs with the runner, plan step 5);
+  who may sign up is a Supabase Auth setting, set when the app's sign-in is built.
+- The laptop's `persona` folder is back on `main` (`e3f2eea`). Claude Code's two reviews
+  are in `out\review-step-n.txt` and `out\review-step-n2.txt` there.
 
 ## Roles
 
