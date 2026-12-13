@@ -78,13 +78,13 @@
 
   <section>
     <h2>What they look for</h2>
-    <p class="sub">Subjects that come up again and again in the searches. Open any card to see the searches behind it.</p>
+    <p class="sub">Subjects that come up again and again in the searches and the purchases. Open any card to see what is behind it.</p>
     <div class="grid" id="interests"></div>
   </section>
 
   <section id="brand-section">
-    <h2>Brands searched by name</h2>
-    <p class="sub">Counted only when the brand's name is in the search itself.</p>
+    <h2>Brands by name</h2>
+    <p class="sub">Counted only when the brand's name is in the search itself, or in the name of the item that was bought.</p>
     <div class="grid" id="brands"></div>
   </section>
 
@@ -103,7 +103,7 @@
   <footer>
     <p>This page is for the founders, to check what the persona holds and why. Users are never shown it.</p>
     <p id="made"></p>
-    <p id="leftout">Left out of every trait: practice sites used for testing, searches a model marked sensitive, and searches it could not label.</p>
+    <p id="leftout">Left out of every trait: practice sites used for testing, searches and purchases a model marked sensitive, and those it could not label.</p>
     <p>A confidence mark shows how much activity stands behind a trait. It is not a measure of how right the trait is.</p>
   </footer>
 </div>
@@ -198,9 +198,14 @@
     var span = v.first_month && v.last_month && v.first_month !== v.last_month
       ? month(v.first_month) + " to " + month(v.last_month) : month(v.last_month || v.first_month);
     var sittings = typeof v.sittings === "number" && isFinite(v.sittings) && v.sittings > 0 ? " in " + plural(v.sittings, "sitting") : "";
-    card.appendChild(el("p", "line", plural(num(v.searches), "search", "searches") + sittings + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
+    // A purchase is in no sitting, so the sittings stand with the searches.
+    var made = [];
+    if (num(v.searches) || !num(v.purchases)) made.push(plural(num(v.searches), "search", "searches") + sittings);
+    if (num(v.purchases)) made.push(plural(num(v.purchases), "purchase"));
+    card.appendChild(el("p", "line", made.join(" and ") + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
     card.appendChild(bar(Math.min(1, num(v.share) * 4)));
-    if (slotName(v.busiest_slot)) card.appendChild(el("p", "more", "Mostly " + slotName(v.busiest_slot)));
+    // The part of the week is known for a search only: the reader reads an order's date, not its time.
+    if (slotName(v.busiest_slot)) card.appendChild(el("p", "more", (num(v.purchases) ? "Searched mostly " : "Mostly ") + slotName(v.busiest_slot)));
     card.appendChild(evidence(trait));
     return card;
   }
@@ -270,6 +275,36 @@
       if (typeof v.median_minutes === "number") more += " A sitting with more than one search lasted " + v.median_minutes + " minutes in the middle case.";
       card.appendChild(el("p", "more", more));
     },
+    buying_cadence: function (t, card) {
+      var v = t.value || {}, months = v.by_month && typeof v.by_month === "object" ? Object.keys(v.by_month).sort() : [];
+      head(card, "How often they buy", t, true);
+      card.appendChild(el("p", "big", plural(num(v.orders), "order")));
+      var line = "with " + plural(num(v.items), "item") + ", on " + plural(num(v.days_with_an_order), "day") + " out of " + num(v.span_days) + ".";
+      if (typeof v.median_gap_days === "number" && isFinite(v.median_gap_days)) line += " Between two days with an order, the middle gap was " + plural(v.median_gap_days, "day") + " and the longest " + plural(num(v.longest_gap_days), "day") + ".";
+      card.appendChild(el("p", "line", line));
+      if (months.length > 1) {
+        var values = months.map(function (m) { return v.by_month[m]; }), max = Math.max.apply(null, values.map(num));
+        card.appendChild(strip(values, months.map(month), [values.map(num).indexOf(max)]));
+      }
+    },
+    order_size: function (t, card) {
+      var v = t.value || {};
+      head(card, "How much is in an order", t, true);
+      card.appendChild(el("p", "big", plural(num(v.items_median), "item")));
+      var line = "in the middle order, out of " + plural(num(v.orders), "order") + ". The largest held " + plural(num(v.items_most), "item") + ".";
+      if (num(v.orders_with_an_item_left_out)) line += " Not measured: " + plural(num(v.orders_with_an_item_left_out), "order") + " with an item that is left out.";
+      card.appendChild(el("p", "line", line));
+      var row = el("div", "row");
+      row.appendChild(el("span", "", "One item only")); row.appendChild(bar(v.single_item_share)); row.appendChild(el("span", "", num(v.single_item_orders) + " · " + pct(v.single_item_share)));
+      card.appendChild(row);
+    },
+    buying_days: function (t, card) {
+      var v = t.value || {}, days = Array.isArray(v.by_weekday) ? v.by_weekday : [], top = num(v.busiest_weekday);
+      head(card, "On which days they order", t, true);
+      card.appendChild(el("p", "big", DAYS[top - 1] || ""));
+      card.appendChild(el("p", "line", "is the day with the most of " + plural(num(v.orders), "order") + ". " + pct(v.weekend_share) + " were placed on a Saturday or a Sunday."));
+      if (days.length === 7) card.appendChild(strip(days, DAYS.map(function (d) { return d.slice(0, 3); }), [top - 1]));
+    },
     search_cadence: function (t, card) {
       var v = t.value || {}, months = v.by_month && typeof v.by_month === "object" ? Object.keys(v.by_month).sort() : [];
       head(card, "How often they come to search", t, true);
@@ -328,7 +363,7 @@
   } else byId("sources").appendChild(el("p", "empty", "No events have been collected yet."));
   byId("made").textContent = "Read on " + day(data.read_at) + ". Subjects and brands were labelled by a model running in a private enclave; the rest was counted.";
   var out = data.left_out && typeof data.left_out === "object" ? data.left_out : null;
-  if (out) byId("leftout").textContent = "Left out of every trait: practice sites used for testing, " + plural(num(out.sensitive), "search", "searches") + " a model marked sensitive, " + num(out.unknown) + " it could not label and " + num(out.unlabelled) + " not labelled yet.";
+  if (out) byId("leftout").textContent = "Left out of every trait: practice sites used for testing, " + plural(num(out.sensitive), "search or purchase", "searches and purchases") + " a model marked sensitive, " + num(out.unknown) + " it could not label and " + num(out.unlabelled) + " not labelled yet.";
 })();
 </script>
 </body>
