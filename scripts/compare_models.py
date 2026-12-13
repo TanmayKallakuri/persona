@@ -160,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
                 labeller_rows.append(
                     run_labeller(guard, models.model_for(LABELLER), caller, gold, args.repeat)
                 )
-            print(f"Done with the made-up pages and items: {model_id}", flush=True)
+            if "extractor" in jobs or "labeller" in jobs:
+                print(f"Done with the made-up pages and items: {model_id}", flush=True)
         if "mapper" in jobs:
             for site in sites:
                 for model_id, models in by_model.items():

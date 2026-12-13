@@ -319,6 +319,8 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rows[GOOD][0].split(), "lambdatest-playground done yes 9 1 10 0 50000/2000 $0.0329 0".split())
         self.assertEqual(rows[BROKEN][1].split()[:4], ["automationexercise", "failed", "(no_site_record)", "no"])
         self.assertEqual(self.calls, [])
+        self.assertNotIn("made-up pages", out)
+        self.assertEqual(out.count("Done with the mapper:"), 4)
 
     def test_nothing_of_the_made_up_pages_or_items_is_printed(self):
         code, out, err = self.run_script()
