@@ -231,7 +231,11 @@ Checked on 12 December 2026 (UTC) in a transaction that was rolled back, on the 
 
 ## The persona from purchases (step O)
 
-Migration `persona_from_purchases`. NOT APPLIED YET: its file is `PENDING_persona_from_purchases.sql` until it is.
+Migration `20261213081536_persona_from_purchases`, applied on 13 December 2026.
+
+Checked in the project right after: each of the nine functions is the file's own text (compared by fingerprint), each runs with the caller's rights, and only the service role may call them.
+
+Checked the same day in a transaction that was rolled back, with a made-up account that had six made-up purchases in four orders on a site that is no practice store, one purchase with no page address, one with no name, one search, and one purchase on a practice store: eight items could be labelled (seven purchases and the search); a purchase the reader read had no slot and kept its own month, and only the search had a sitting; eight labels were stored, one of them sensitive; the publish counted 6 purchases in 4 orders and made the three buying traits, with the sensitive purchase left out; the order size was taken from the 3 orders that were whole and said 1 order had an item left out; the days were UTC days; the founder's rows were as before (226 events, 37 traits, 165 labels).
 
 Persona asks no user for an export, so a user's persona has to come from what the reader stores, and that is purchases. Before this step only a search could be labelled and every trait was counted from searches.
 
@@ -286,7 +290,11 @@ Not built: a consent version, an expiry and a way to revoke a connection. They b
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: with no connection the site was listed as waiting and a reader job was refused; `connection_open` made one connection and returned the same one again; a failed welcome left it `new` and stored its trace row; `signed_in` moved the site from waiting to reader sites; the job carried the connection's id and the reply named its profile; a job that ended `session_not_signed_in` set `needs_sign_in`, moved the site back to waiting, opened no stop and left no second job to start; a job that ended `done` kept `signed_in`; `no_kept_session` set `needs_sign_in`; `signin_rejected` opened a stop and a new `connection_open` was refused; `captcha` stored one danger row and opened a stop; an unapproved site and an outcome that is no reason code were both refused. After the migration was applied, the five function bodies match this folder's file byte for byte, the two new functions run for the service role only, the table has row level security on with no policy, and there are 0 connections, 213 events, 9 jobs, 8 dreams and 0 stops as before.
 ## The app's door (step N)
 
-Migration `app_door`. NOT APPLIED YET: its file is `PENDING_app_door.sql` until it is, and this section's checks are filled in then.
+Migration `20261213081153_app_door`, applied on 13 December 2026.
+
+Checked in the project right after: each of the seven functions is the file's own text (compared by fingerprint), no policy is left in `public`, the signed-in and anonymous roles hold no privilege on any table, the trigger and both foreign keys are there, and the service role holds a read of the queue and an update of `done_at` only.
+
+Checked the same day in a transaction that was rolled back, with a made-up account: `app_state` listed the one approved site as not connected with no dream; `app_connect` made the connection and returned only the site and its status; a site that is not approved was refused; a dream with no site signed in was refused; a table read and a read of the queue as the signed-in user were refused; `app_state` with no sign-in was refused; `app_delete_everything` removed the account and its connection, queued the one profile name and left the founder's rows as they were (226 events, 37 traits, 1 connection, 10 dreams, 1 stop); a call from the deleted account's token was refused; the service role read the one queued entry, could not mark it done in its first hour and could not change its time. Not checked in the project: two calls at once, which only the tests against a throwaway Postgres cover.
 
 - The seven read policies for the signed-in role are dropped, and that role's table privileges with them. After it, every table is the backend's only.
 - Four functions run for the signed-in role and no other: `app_state`, `app_connect`, `app_start_dream`, `app_delete_everything`. Each is `security definer`, reads the user from `auth.uid()` and raises `sign in first` without one.
