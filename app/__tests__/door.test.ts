@@ -1,0 +1,149 @@
+import { codeOf, DoorError, makeDoor, parseState, type DoorFunction } from '../src/door';
+
+const STATE = {
+  sites: [
+    { site: 'amazon', status: 'signed_in', paused: false },
+    { site: 'ebay', status: 'needs_sign_in', paused: true },
+  ],
+  dream: { status: 'open', started_at: '2026-12-12T20:00:00+00:00', finished_at: null, sites: 2, sites_read: 1 },
+};
+
+function doorWith(answer: (name: DoorFunction, args?: Record<string, string>) => unknown) {
+  const calls: [DoorFunction, Record<string, string> | undefined][] = [];
+  const door = makeDoor(async (name, args) => {
+    calls.push([name, args]);
+    const reply = answer(name, args);
+    if (reply instanceof Error) throw reply;
+    return reply as { data: unknown; error: { message?: string } | null };
+  });
+  return { door, calls };
+}
+
+async function codeFrom(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(DoorError);
+    return (error as DoorError).code;
+  }
+  return 'no error';
+}
+
+describe('parseState', () => {
+  test('reads the sites and the dream', () => {
+    expect(parseState(STATE)).toEqual({
+      sites: [
+        { site: 'amazon', status: 'signed_in', paused: false },
+        { site: 'ebay', status: 'needs_sign_in', paused: true },
+      ],
+      dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1 },
+    });
+  });
+
+  test('no dream is null', () => {
+    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null });
+    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null });
+  });
+
+  test('a status the app does not know is unknown, not an error', () => {
+    const state = parseState({
+      sites: [{ site: 'amazon', status: 'on_holiday', paused: 'yes' }],
+      dream: { status: 'napping', started_at: 'soon', finished_at: 7, sites: -1, sites_read: 1.5 },
+    });
+    expect(state.sites).toEqual([{ site: 'amazon', status: 'unknown', paused: false }]);
+    expect(state.dream).toEqual({ status: 'unknown', startedAt: null, finishedAt: null, sites: 0, sitesRead: 0 });
+  });
+
+  test('an entry that is no site is left out', () => {
+    const state = parseState({
+      sites: [null, 'amazon', { status: 'signed_in' }, { site: 'Bad Key!' }, { site: '<b>x</b>' }, { site: 'ebay', status: 'new' }],
+    });
+    expect(state.sites).toEqual([{ site: 'ebay', status: 'new', paused: false }]);
+  });
+
+  test('a reply that is no state is an error', () => {
+    for (const reply of [null, undefined, 'text', 7, [], {}, { sites: 'none' }]) {
+      expect(() => parseState(reply)).toThrow(DoorError);
+    }
+  });
+});
+
+describe('codeOf', () => {
+  test('knows each refusal of the backend', () => {
+    expect(codeOf('sign in first')).toBe('sign_in_first');
+    expect(codeOf('permission denied for function app_state')).toBe('sign_in_first');
+    expect(codeOf('JWT expired')).toBe('sign_in_first');
+    expect(codeOf('the site is not approved for a signed-in read')).toBe('not_approved');
+    expect(codeOf('this site is stopped')).toBe('site_stopped');
+    expect(codeOf('a dream was started less than a day ago')).toBe('one_dream_a_day');
+    expect(codeOf('no site is signed in')).toBe('no_site_signed_in');
+    expect(codeOf('TypeError: Network request failed')).toBe('offline');
+  });
+
+  test('anything else is unknown', () => {
+    for (const message of ['', 'insert or update on table violates foreign key constraint', undefined, 5, null]) {
+      expect(codeOf(message)).toBe('unknown');
+    }
+  });
+});
+
+describe('the door', () => {
+  test('state calls app_state with nothing', async () => {
+    const { door, calls } = doorWith(() => ({ data: STATE, error: null }));
+    expect((await door.state()).sites).toHaveLength(2);
+    expect(calls).toEqual([['app_state', undefined]]);
+  });
+
+  test('connect sends the site and nothing else', async () => {
+    const { door, calls } = doorWith(() => ({ data: { site: 'amazon', status: 'new' }, error: null }));
+    await door.connect('amazon');
+    expect(calls).toEqual([['app_connect', { p_site: 'amazon' }]]);
+  });
+
+  test('connect does not call the backend for something that is no site key', async () => {
+    const { door, calls } = doorWith(() => ({ data: null, error: null }));
+    for (const site of ['', 'Amazon', 'a b', "x'; drop table users", 'a'.repeat(80)]) {
+      expect(await codeFrom(door.connect(site))).toBe('not_approved');
+    }
+    expect(calls).toEqual([]);
+  });
+
+  test('starting a dream gives the new state', async () => {
+    const { door, calls } = doorWith(() => ({ data: STATE, error: null }));
+    expect((await door.startDream()).dream?.status).toBe('open');
+    expect(calls).toEqual([['app_start_dream', undefined]]);
+  });
+
+  test('deleting everything needs the backend to say it is deleted', async () => {
+    const { door, calls } = doorWith(() => ({ data: { deleted: true }, error: null }));
+    await door.deleteEverything();
+    expect(calls).toEqual([['app_delete_everything', undefined]]);
+    for (const data of [null, {}, { deleted: 'yes' }, { deleted: false }, 'ok']) {
+      const other = doorWith(() => ({ data, error: null }));
+      expect(await codeFrom(other.door.deleteEverything())).toBe('unknown');
+    }
+  });
+
+  test('a refusal comes back as its code and never as the backend text', async () => {
+    const { door } = doorWith(() => ({ data: null, error: { message: 'a dream was started less than a day ago' } }));
+    try {
+      await door.startDream();
+      throw new Error('no error');
+    } catch (error) {
+      expect((error as DoorError).code).toBe('one_dream_a_day');
+      expect((error as DoorError).message).toBe('one_dream_a_day');
+    }
+  });
+
+  test('a call that cannot reach the backend is offline', async () => {
+    for (const thrown of [new TypeError('Network request failed'), new Error('socket hang up')]) {
+      const { door } = doorWith(() => thrown);
+      expect(await codeFrom(door.state())).toBe('offline');
+    }
+  });
+
+  test('a reply that is no state is unknown', async () => {
+    const { door } = doorWith(() => ({ data: 'nonsense', error: null }));
+    expect(await codeFrom(door.state())).toBe('unknown');
+  });
+});

@@ -105,6 +105,46 @@ Who may sign up is a setting of Supabase Auth and is not in this repository. It 
 
 The SQL of this step has its own tests, against a throwaway Postgres and never against Supabase: see the top of `supabase/tests/test_app_door.py`.
 
+## The iPhone app
+
+`app/` is the phone app: Expo and React Native, iPhone only for now. This first part is the shell around the app's door. It does four things:
+
+1. Signs the user in to Persona with a code sent by email. There is no password.
+2. Shows the sites that can be connected and the state of each, and connects one.
+3. Starts a dream and shows that it is running. While a dream runs it reads the state again every half minute.
+4. Signs out, and deletes everything after the user types DELETE.
+
+What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
+
+What the app holds: the backend's address, the publishable key, and the user's own session. The session is encrypted on the phone with a key kept in the keychain. The app calls the four `app_` functions and Supabase Auth and nothing else: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
+
+To run it on an iPhone, with no Mac and no paid Apple account:
+
+```
+cd app
+npm install
+copy .env.example .env        # then fill in the two values
+npx expo login
+npx expo start
+```
+
+Install Expo Go from the App Store on the phone, sign in to the same Expo account there, and scan the code the last command shows. The phone and the computer have to be on the same network.
+
+The two values in `app/.env` are the project's address and its publishable key. Both are public by design, and the file is still kept out of git like every other `.env`.
+
+Before the first sign-in, two things have to be set in the Supabase dashboard, and neither is in this repository:
+
+- The email that Supabase Auth sends has to show the code (`{{ .Token }}`). Its default text holds only a link, which the app cannot use.
+- Who may sign up. Until an outsider is let in, sign-up should be closed to everyone but the founders' own addresses.
+
+```
+cd app
+npx tsc --noEmit
+npm test
+```
+
+The app's tests run on GitHub with the three suites. They use no phone, no network and no backend. Not checked: the app has not been opened on an iPhone, and has made no call to Supabase.
+
 ## eBay orders
 
 `scripts/import_ebay_orders.py` reads the account holder's own eBay orders through eBay's Trading API (the call `GetOrders`, buyer role) and turns each order line into a `purchased` event. It uses no model, no browser and no worker. eBay gives the last 90 days and no further back.
@@ -235,7 +275,7 @@ The page is written to `out/persona.html` unless `--out` names another path. `ou
 
 `tests_browser` runs the sign-in filler in a local headless Chrome against made-up pages on made-up hosts. It answers every request itself, and is skipped when no local Chrome is found.
 
-The three suites also run on GitHub on every pull request and on every push to `main` (`.github/workflows/tests.yml`), on a Windows runner with no secret. The workflow fails if Chrome cannot be started, so `tests_browser` is not skipped there.
+The three suites also run on GitHub on every pull request and on every push to `main` (`.github/workflows/tests.yml`), on a Windows runner with no secret. The app's type check and tests run there too, on a Linux runner. The workflow fails if Chrome cannot be started, so `tests_browser` is not skipped there.
 
 ## Ground rules
 

@@ -47,3 +47,8 @@
 16. The phone app reaches the backend only as the signed-in user, through the four `app_`
     functions. It never holds the ingest token, and no `app_` function takes a user id
     from its caller. A signed-in user is given no direct read of any table.
+17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
+    four `app_` functions and Supabase Auth are used. No key, token, password, user id or
+    Kernel profile name is written into the app's code: the address and the publishable
+    key come from `app/.env`, which stays git-ignored. A backend message is never shown
+    to the user. New libraries have to be ones Expo Go includes.

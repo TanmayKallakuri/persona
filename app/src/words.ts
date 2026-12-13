@@ -1,0 +1,100 @@
+/** What the app says. Plain sentences, and never a backend message. */
+
+import type { DoorCode, Dream, Site } from './door';
+
+const SITE_NAMES: Record<string, string> = {
+  amazon: 'Amazon',
+  ebay: 'eBay',
+  walmart: 'Walmart',
+  bestbuy: 'Best Buy',
+  amc: 'AMC',
+  fandango: 'Fandango',
+  practicesoftwaretesting: 'Practice store',
+};
+
+export function siteName(key: string): string {
+  return SITE_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+export function statusLine(site: Site): string {
+  if (site.paused) return 'Paused. Something went wrong on this site, so we stopped.';
+  switch (site.status) {
+    case 'signed_in':
+      return 'Signed in';
+    case 'new':
+      return 'Connected. Waiting for your sign-in.';
+    case 'needs_sign_in':
+      return 'Needs you to sign in again';
+    case 'not_connected':
+      return 'Not connected';
+    default:
+      return 'Status not known. Update the app.';
+  }
+}
+
+export function errorLine(code: DoorCode): string {
+  switch (code) {
+    case 'sign_in_first':
+      return 'Your session ended. Sign in again.';
+    case 'not_approved':
+      return 'This site is not available yet.';
+    case 'site_stopped':
+      return 'This site is paused.';
+    case 'one_dream_a_day':
+      return 'One dream a day. Try again tomorrow.';
+    case 'no_site_signed_in':
+      return 'Sign in to a site first.';
+    case 'offline':
+      return 'No connection. Check the internet and try again.';
+    default:
+      return 'That did not work. Try again.';
+  }
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** A moment in the phone's own time zone: "12 Dec, 9:05 pm". Empty when it is not known. */
+export function when(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const hour = d.getHours() % 12 === 0 ? 12 : d.getHours() % 12;
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${hour}:${minutes} ${d.getHours() < 12 ? 'am' : 'pm'}`;
+}
+
+function sitesRead(dream: Dream): string {
+  return `${dream.sitesRead} of ${dream.sites} ${dream.sites === 1 ? 'site' : 'sites'} read`;
+}
+
+export function dreamLines(dream: Dream | null): { title: string; detail: string } {
+  if (!dream) {
+    return {
+      title: 'No dream yet',
+      detail: 'Persona learns from your accounts while you are away. A dream takes about a day.',
+    };
+  }
+  const started = when(dream.startedAt);
+  if (dream.status === 'open') {
+    return {
+      title: 'Dreaming',
+      detail:
+        `${started ? `Started ${started}. ` : ''}${sitesRead(dream)} so far. ` +
+        'This takes about a day. You can close the app.',
+    };
+  }
+  const finished = when(dream.finishedAt);
+  if (dream.status === 'finished') {
+    return { title: 'Last dream finished', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
+  }
+  if (dream.status === 'stopped') {
+    return { title: 'Last dream stopped early', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
+  }
+  return { title: 'Dream status not known', detail: 'Update the app.' };
+}
+
+/** Whether a dream may be started from what the app can see. The backend decides. */
+export function canStartDream(sites: Site[], dream: Dream | null): boolean {
+  if (dream?.status === 'open') return false;
+  return sites.some((site) => site.status === 'signed_in' && !site.paused);
+}
