@@ -138,6 +138,23 @@ test('no quiet look goes out while a site is being connected, so its reply is th
   expect(door.state).toHaveBeenCalledTimes(3);
 });
 
+test('a quiet look does not take away what the user was told about their own tap', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(DREAMING);
+  door.connect.mockRejectedValueOnce(new DoorError('not_approved'));
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('This site is not available yet.');
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('alert')).toHaveTextContent('This site is not available yet.');
+  // The user's next pull takes it away.
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 test('an older reply that comes late does not replace a newer one', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);

@@ -11,8 +11,8 @@ import { AppState } from 'react-native';
 import type { Config } from './config';
 import { EncryptedStore } from './sessionStore';
 
-// The key that reads the session stays on this phone: it is in no backup, and it can be
-// read only while the phone is unlocked.
+// The key that reads the session stays on this phone: it does not move to another phone,
+// not even through a backup, and it can be read only while the phone is unlocked.
 const KEYCHAIN = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const keychain = {
   getItemAsync: (key: string) => SecureStore.getItemAsync(key, KEYCHAIN),

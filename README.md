@@ -118,9 +118,9 @@ What it does not do yet: sign the user in to a site. The welcome still runs from
 
 What the app holds: the backend's address, the publishable key, and the user's own session. The app calls the four `app_` functions and Supabase Auth and nothing else: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
 
-The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked and kept out of backups. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
+The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked. The key is set not to move to another phone, not even through a backup. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
 
-When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your sign-in" and goes back to the sign-in screen only when the phone holds no session at all.
+When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your sign-in", asks the sign-in service for a new token, and goes back to the sign-in screen only when the phone holds no session at all. One case is slow: an account deleted from somewhere else keeps showing that sentence on this phone until its token runs out (an hour, unless the project's setting was changed), and only then the sign-in screen. Signing out on the Account tab ends it at once. A signed-in call that the backend refuses for a missing privilege is shown as "That did not work", not as a sign-in matter.
 
 To run it on an iPhone, with no Mac and no paid Apple account:
 
@@ -152,7 +152,7 @@ The app's tests run on GitHub with the three suites. They use no phone, no netwo
 
 Not checked: the app has not been opened on an iPhone, and has made no call to Supabase. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do is not covered.
 
-The home screen does one thing at a time: while a site is being connected, a dream started or the state read, another tap or pull is ignored. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows "No connection".
+The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 
 ## eBay orders
 

@@ -14,7 +14,7 @@ function doorWith(answer: (name: DoorFunction, args?: Record<string, string>) =>
     calls.push([name, args]);
     const reply = answer(name, args);
     if (reply instanceof Error) throw reply;
-    return reply as { data: unknown; error: { message?: string; code?: string } | null };
+    return reply as { data: unknown; error: { message?: string; code?: string } | null; status?: number };
   });
   return { door, calls };
 }
@@ -81,8 +81,6 @@ describe('parseState', () => {
 describe('codeOf', () => {
   test('knows each refusal of the backend', () => {
     expect(codeOf('sign in first')).toBe('sign_in_first');
-    expect(codeOf('permission denied for function app_state')).toBe('sign_in_first');
-    expect(codeOf('JWT expired')).toBe('sign_in_first');
     expect(codeOf('the site is not approved for a signed-in read')).toBe('not_approved');
     expect(codeOf('this site is stopped')).toBe('site_stopped');
     expect(codeOf('a dream was started less than a day ago')).toBe('one_dream_a_day');
@@ -90,14 +88,27 @@ describe('codeOf', () => {
     expect(codeOf('TypeError: Network request failed')).toBe('offline');
   });
 
-  test('knows a call that came with no usable sign-in by the own code of the backend', () => {
-    for (const code of ['42501', 'PGRST301', 'PGRST302', 'PGRST303']) {
+  test('knows a call that came with no usable sign-in by the status and the code of the reply', () => {
+    // 401: no token, or one the backend did not take.
+    expect(codeOf('permission denied for function app_state', '42501', 401)).toBe('sign_in_first');
+    expect(codeOf('JWT expired', 'PGRST301', 401)).toBe('sign_in_first');
+    expect(codeOf('text in some other wording', undefined, 401)).toBe('sign_in_first');
+    for (const code of ['PGRST301', 'PGRST302', 'PGRST303']) {
       expect(codeOf('text in some other wording', code)).toBe('sign_in_first');
     }
     // A raised refusal has the code P0001 and is told apart by its words.
-    expect(codeOf('no site is signed in', 'P0001')).toBe('no_site_signed_in');
-    expect(codeOf('something else', 'P0001')).toBe('unknown');
-    expect(codeOf('something else', 42501)).toBe('unknown');
+    expect(codeOf('no site is signed in', 'P0001', 400)).toBe('no_site_signed_in');
+    expect(codeOf('something else', 'P0001', 400)).toBe('unknown');
+  });
+
+  test('a signed-in caller who lacks a privilege is our fault, not a sign-in that ended', () => {
+    // 403: the token was taken, and the role may not do this.
+    expect(codeOf('permission denied for function app_state', '42501', 403)).toBe('unknown');
+    expect(codeOf('permission denied for table dreams', '42501', 403)).toBe('unknown');
+    // Words alone do not make a refusal a sign-in matter.
+    expect(codeOf('permission denied for function app_state', '42501')).toBe('unknown');
+    expect(codeOf('JWT secret is missing', 'PGRST300', 500)).toBe('unknown');
+    expect(codeOf('something else', 42501, '401')).toBe('unknown');
   });
 
   test('anything else is unknown', () => {
@@ -144,9 +155,12 @@ describe('the door', () => {
     }
   });
 
-  test('a reply with the code of a call that was not signed in is that refusal', async () => {
-    const { door } = doorWith(() => ({ data: null, error: { message: 'permission denied for function app_state', code: '42501' } }));
-    expect(await codeFrom(door.state())).toBe('sign_in_first');
+  test('a reply to a call that was not signed in is that refusal, and one to a caller without the privilege is not', async () => {
+    const error = { message: 'permission denied for function app_state', code: '42501' };
+    const anon = doorWith(() => ({ data: null, error, status: 401 }));
+    expect(await codeFrom(anon.door.state())).toBe('sign_in_first');
+    const signedIn = doorWith(() => ({ data: null, error, status: 403 }));
+    expect(await codeFrom(signedIn.door.state())).toBe('unknown');
   });
 
   test('a refusal comes back as its code and never as the backend text', async () => {

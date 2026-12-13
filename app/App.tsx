@@ -40,12 +40,17 @@ export default function App() {
   }, [built]);
 
   // The backend answered as if nobody were signed in. That can be a session that is gone,
-  // or one that could not be renewed just now. Nothing stored is deleted here: the sign-in
-  // screen is shown only when the phone holds no session at all.
+  // or a token the backend no longer takes. The sign-in service is asked for a new token
+  // first: a session that is still good gets one, and the next call works. Nothing stored
+  // is deleted here: the sign-in screen is shown only when the phone holds no session at
+  // all, which is also how the library leaves it once a session is truly over.
   const sessionDoubted = useCallback(() => {
     if ('problem' in built) return;
-    built.client.auth
-      .getSession()
+    const auth = built.client.auth;
+    auth
+      .refreshSession()
+      .catch(() => undefined)
+      .then(() => auth.getSession())
       .then(({ data, error }) => {
         if (!error && !data.session) setSession(null);
       })

@@ -33,26 +33,27 @@ export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'ap
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
-export type Rpc = (
-  name: DoorFunction,
-  args?: Record<string, string>,
-) => PromiseLike<{ data: unknown; error: RpcError | null }>;
+export type RpcReply = { data: unknown; error: RpcError | null; status?: number };
+export type Rpc = (name: DoorFunction, args?: Record<string, string>) => PromiseLike<RpcReply>;
 
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
-// The backend's own codes for a call that came with no usable sign-in: no privilege on
-// the function, and a token that is missing, expired or not valid.
-const NOT_SIGNED_IN = ['42501', 'PGRST301', 'PGRST302', 'PGRST303'];
+// The backend answers 401 to a call that came with no usable sign-in: no token, or one
+// that is expired or not valid. These are its codes for a token it did not take. A
+// signed-in caller who lacks a privilege gets 403: that is a fault on our side, and it is
+// not read as the user's sign-in.
+const UNAUTHORIZED = 401;
+const TOKEN_NOT_TAKEN = ['PGRST301', 'PGRST302', 'PGRST303'];
 
-/** Which refusal a backend reply is, from its code and its message. Neither is ever shown. */
-export function codeOf(message: unknown, code?: unknown): DoorCode {
+/** Which refusal a backend reply is, from its HTTP status, its code and its message. None
+ * of the three is ever shown. */
+export function codeOf(message: unknown, code?: unknown, status?: unknown): DoorCode {
   const text = typeof message === 'string' ? message.toLowerCase() : '';
-  if (typeof code === 'string' && NOT_SIGNED_IN.includes(code)) return 'sign_in_first';
-  if (text.includes('sign in first') || text.includes('permission denied') || text.includes('jwt')) {
-    return 'sign_in_first';
-  }
+  if (status === UNAUTHORIZED) return 'sign_in_first';
+  if (typeof code === 'string' && TOKEN_NOT_TAKEN.includes(code)) return 'sign_in_first';
+  if (text.includes('sign in first')) return 'sign_in_first';
   if (text.includes('not approved')) return 'not_approved';
   if (text.includes('site is stopped')) return 'site_stopped';
   if (text.includes('less than a day ago')) return 'one_dream_a_day';
@@ -114,14 +115,14 @@ export type Door = {
 
 export function makeDoor(rpc: Rpc): Door {
   async function call(name: DoorFunction, args?: Record<string, string>): Promise<unknown> {
-    let reply: { data: unknown; error: RpcError | null };
+    let reply: RpcReply;
     try {
       reply = await rpc(name, args);
     } catch (error) {
       const code = codeOf(error instanceof Error ? error.message : '');
       throw new DoorError(code === 'unknown' ? 'offline' : code);
     }
-    if (reply.error) throw new DoorError(codeOf(reply.error.message, reply.error.code));
+    if (reply.error) throw new DoorError(codeOf(reply.error.message, reply.error.code, reply.status));
     return reply.data;
   }
   return {

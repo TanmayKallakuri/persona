@@ -16,15 +16,18 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
   const working = useRef(false); // something the user asked for is running
+  const quiet = useRef(false); // the message on the screen came from a quiet look
   const missed = useRef(0); // looks in a row that failed while a dream ran
   // Held in a ref, so that a parent that hands over a new function does not start a new read.
   const ended = useRef(onSessionEnded);
   ended.current = onSessionEnded;
 
-  const failed = useCallback((error: unknown) => {
+  const failed = useCallback((error: unknown, fromLook: boolean) => {
     const code = error instanceof DoorError ? error.code : 'unknown';
     if (code === 'sign_in_first') ended.current();
-    if (alive.current) setProblem(errorLine(code));
+    if (!alive.current) return;
+    quiet.current = fromLook;
+    setProblem(errorLine(code));
   }, []);
 
   /** Run one call: something the user asked for (`what` names it), or a quiet look at the
@@ -43,12 +46,14 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
         const next = await call();
         if (alive.current && mine === turn.current) {
           setState(next);
-          setProblem(null);
+          // A quiet look takes away only a message that a quiet look put there: what the
+          // user was told about their own tap stays until they do something.
+          if (what || quiet.current) setProblem(null);
           missed.current = 0;
         }
       } catch (error) {
         // One missed look while a dream runs is not worth a message: the next comes soon.
-        if (what || ++missed.current >= 2) failed(error);
+        if (what || ++missed.current >= 2) failed(error, what === null);
       } finally {
         if (what) working.current = false;
         if (what && alive.current) setBusy(null);

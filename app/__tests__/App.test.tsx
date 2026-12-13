@@ -11,10 +11,10 @@ jest.mock('react-native-safe-area-context', () => jest.requireActual('react-nati
 
 const SESSION = { user: { email: 'sam@example.com' } };
 const STATE = { sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null };
-const NOT_SIGNED_IN = { data: null, error: { message: 'permission denied for function app_state', code: '42501' } };
+const NOT_SIGNED_IN = { data: null, error: { message: 'permission denied for function app_state', code: '42501' }, status: 401 };
 const SIGN_IN_DOUBTED = 'We could not confirm your sign-in. Try again.';
 
-type Reply = { data: unknown; error: unknown };
+type Reply = { data: unknown; error: unknown; status?: number };
 
 /** A made-up backend client: what the phone holds, and what the backend answers. */
 function setUp(held: Reply | Error = { data: { session: SESSION }, error: null }) {
@@ -31,9 +31,14 @@ function setUp(held: Reply | Error = { data: { session: SESSION }, error: null }
         tell = listener;
         return { data: { subscription: { unsubscribe } } };
       }),
+      refreshSession: jest.fn(async (): Promise<Reply> => ({ data: { session: SESSION }, error: null })),
       signInWithOtp: jest.fn(async () => ({ error: null })),
       verifyOtp: jest.fn(async () => ({ error: null })),
-      signOut: jest.fn(async () => ({ error: null })),
+      // As the real client does, a sign-out is announced to whoever listens.
+      signOut: jest.fn(async (_args: unknown) => {
+        tell('SIGNED_OUT', null);
+        return { error: null };
+      }),
     },
   };
   jest.mocked(configFromBuild).mockReturnValue({ supabaseUrl: 'https://project.example', supabaseKey: 'sb_publishable_made_up' });
@@ -82,8 +87,13 @@ test('a backend that answers as if nobody were signed in does not cost the phone
   client.rpc.mockResolvedValue(NOT_SIGNED_IN);
   await render(<App />);
   expect(screen.getByRole('alert')).toHaveTextContent(SIGN_IN_DOUBTED);
-  // The phone was asked again and still holds the session: the user stays where they are.
+  // The sign-in service was asked for a new token, then the phone was asked again. It still
+  // holds the session: the user stays where they are.
+  expect(client.auth.refreshSession).toHaveBeenCalledTimes(1);
   expect(client.auth.getSession).toHaveBeenCalledTimes(2);
+  expect(client.auth.refreshSession.mock.invocationCallOrder[0]).toBeLessThan(
+    client.auth.getSession.mock.invocationCallOrder[1],
+  );
   expect(client.auth.signOut).not.toHaveBeenCalled();
   expect(screen.queryByLabelText('Your email')).toBeNull();
   // The next read works, and nothing had to be signed in again.
@@ -101,6 +111,21 @@ test('when the phone holds no session any more, the sign-in screen is shown', as
     .mockResolvedValueOnce({ data: { session: null }, error: null });
   await render(<App />);
   expect(screen.getByLabelText('Your email')).toBeOnTheScreen();
+  expect(client.auth.signOut).not.toHaveBeenCalled();
+});
+
+test('a sign-in service that cannot be reached does not cost the phone its session', async () => {
+  const { client } = setUp();
+  client.rpc.mockResolvedValue(NOT_SIGNED_IN);
+  client.auth.refreshSession
+    .mockResolvedValueOnce({ data: { session: null }, error: { message: 'made-up failure', status: 0 } })
+    .mockRejectedValueOnce(new Error('made-up failure'));
+  await render(<App />);
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(client.auth.refreshSession).toHaveBeenCalledTimes(2);
+  expect(client.auth.getSession).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('alert')).toHaveTextContent(SIGN_IN_DOUBTED);
+  expect(screen.queryByLabelText('Your email')).toBeNull();
   expect(client.auth.signOut).not.toHaveBeenCalled();
 });
 
@@ -137,5 +162,6 @@ test('the account tab shows who is signed in, and signing out there ends the ses
   expect(screen.getByText('sam@example.com')).toBeOnTheScreen();
   await fireEvent.press(screen.getByRole('button', { name: 'Sign out' }));
   expect(client.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
-  expect(client.rpc.mock.calls.map(([name]) => name)).toEqual(['app_state', 'app_state']);
+  expect(screen.getByLabelText('Your email')).toBeOnTheScreen();
+  expect(client.rpc.mock.calls.map(([name]) => name)).toEqual(['app_state']);
 });

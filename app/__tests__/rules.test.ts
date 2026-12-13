@@ -42,6 +42,17 @@ test('the door knows the four functions and no other', () => {
   );
 });
 
+test('inside the door, every call names one of the four functions outright', () => {
+  const door = read(join(ROOT, 'src', 'door.ts'));
+  const named = [...door.matchAll(/\bcall\(\s*([^,)]*)/g)].map((match) => match[1].trim());
+  // The first is the function's own definition.
+  expect(named[0]).toBe('name: DoorFunction');
+  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_start_dream'", "'app_state'"]);
+  expect(door.match(/\brpc\(/g)).toHaveLength(1);
+  // No cast that would let another name through the type.
+  expect(door).not.toMatch(/\bas\s+(DoorFunction|never|any)\b/);
+});
+
 test('there is no other way to the backend in the app', () => {
   const ways = [
     /(?<!Array)\.from\s*\(/, // a table read
@@ -56,13 +67,13 @@ test('there is no other way to the backend in the app', () => {
 test('of Supabase Auth, the app uses signing in by code, the session and signing out', () => {
   const onClient = new Set<string>();
   for (const path of FILES) {
-    for (const match of read(path).matchAll(/\bauth\s*\.\s*([A-Za-z]+)\s*\(/g)) onClient.add(match[1]);
+    for (const match of read(path).matchAll(/\bauth\s*\??\.\s*([A-Za-z]+)\s*\(/g)) onClient.add(match[1]);
   }
   // auth.sendCode, auth.verify and auth.signOut are the app's own three, in src/auth.ts.
   expect([...onClient].sort()).toEqual(
-    ['getSession', 'onAuthStateChange', 'sendCode', 'signOut', 'startAutoRefresh', 'stopAutoRefresh', 'verify'],
+    ['getSession', 'onAuthStateChange', 'refreshSession', 'sendCode', 'signOut', 'startAutoRefresh', 'stopAutoRefresh', 'verify'],
   );
-  const inAuth = [...read(join(ROOT, 'src', 'auth.ts')).matchAll(/\bclient\s*\.\s*([A-Za-z]+)\s*\(/g)].map((m) => m[1]);
+  const inAuth = [...read(join(ROOT, 'src', 'auth.ts')).matchAll(/\bclient\s*\??\.\s*([A-Za-z]+)\s*\(/g)].map((m) => m[1]);
   expect([...new Set(inAuth)].sort()).toEqual(['signInWithOtp', 'signOut', 'verifyOtp']);
 });
 
