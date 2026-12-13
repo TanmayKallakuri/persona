@@ -591,7 +591,9 @@ user account".
   pull on the laptop). After step O is live the first `scripts/traits.py` run labels all
   167 searches again under label version 3: that is a model run on his data and waits
   for his word.
-- **Asked of him this turn:** the yes for step N's database change; and, with Sidd, how
+- The spec's plan tab has paragraphs for the no-exports rule and for step O (rev 18,
+  blocks `m4d640kgwec.11220` and `m4d640kgwec.11566`).
+- **Asked of him this turn:** the yes for both database changes and both merges; and, with Sidd, how
   the user signs in at the welcome when a site asks for a code (Kernel's sign-in page,
   or the user driving our own restricted browser through Kernel's live view).
 
