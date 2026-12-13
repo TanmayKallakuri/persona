@@ -143,12 +143,15 @@ class ForgetTest(ForgetCase):
         self.assertEqual((self.deleted, self.marked()), ([FIRST, SECOND], [1, 2]))
         self.assertEqual((self.count("deleted"), self.count("waiting"), self.count("done")), (2, 1, 1))
         self.assertEqual(self.done, {2})
+        again = "A waiting entry is deleted once more by a run after its first hour. Run this again then."
+        self.assertEqual(self.printed[-1], again)
         # The next run asks Kernel again for the one that waited, and after the hour it is done.
         self.setUp()
         self.queue = [{"id": 1, "profile_name": FIRST}]
         self.kernel_answers[FIRST] = kernel_error(404, NotFoundError)
         self.assertEqual(self.forget(), 0)
         self.assertEqual((self.deleted, self.count("already gone"), self.count("done")), ([FIRST], 1, 1))
+        self.assertNotIn(again, self.printed)
 
     def test_a_queue_longer_than_one_read_is_read_to_its_end(self):
         self.queue = [{"id": n, "profile_name": f"persona-{n:032x}"} for n in range(1, 251)]
@@ -162,7 +165,7 @@ class ForgetTest(ForgetCase):
         self.assertEqual(self.kernel_keys, [KEY])  # one client for the run
         self.assertNotIn("The queue was not read to its end. Run this again.", self.printed)
 
-    def test_a_queue_that_never_ends_is_left_after_fifty_reads(self):
+    def test_a_queue_longer_than_the_most_reads_of_a_run_is_left_and_said(self):
         with mock.patch.object(forget_module, "MAX_BATCHES", 3):
             self.queue = [{"id": n, "profile_name": f"persona-{n:032x}"} for n in range(1, 401)]
             self.assertEqual(self.forget(), 1)

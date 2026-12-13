@@ -127,11 +127,11 @@ class Door(unittest.TestCase):
             " values (%s, %s, array['shop-a'], 2, 'finished', now() - interval '2 days')",
             (dream, user),
         )
-        db.execute(
+        job = db.execute(
             "insert into public.jobs (dream_id, seq, role, site, attempt, state, chosen_by, connection_id)"
-            " values (%s, 1, 'account_reader', 'shop-a', 1, 'done', 'rule:test', %s)",
+            " values (%s, 1, 'account_reader', 'shop-a', 1, 'done', 'rule:test', %s) returning id",
             (dream, connection),
-        )
+        ).fetchone()[0]
         event = db.execute(
             "insert into public.events (user_id, site, collector, type, occurred_at, item_ref)"
             " values (%s, 'shop-a', 'session', 'searched', now(), %s) returning id",
@@ -154,7 +154,8 @@ class Door(unittest.TestCase):
         )
         db.execute("insert into public.danger_ledger (user_id, site, kind) values (%s, 'shop-a', 'captcha')", (user,))
         db.execute(
-            "insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-b', 'captcha')", (user,)
+            "insert into public.site_stops (user_id, site, reason_code, job_id) values (%s, 'shop-b', 'captcha', %s)",
+            (user, job),
         )
         db.execute(
             "insert into public.persona_published (user_id, maker, version, tz, left_out)"
@@ -446,6 +447,49 @@ class Door(unittest.TestCase):
         self.assertEqual(set(self.rows_of(user).values()), {0})
         self.assertEqual(self.queued([opened["profile_name"]]), 1)
 
+    def test_a_job_that_is_finishing_and_the_delete_do_not_stop_each_other(self):
+        """job_finish locks its job row and then writes rows for the user. The delete waits
+        for the job row before it locks the account, so Postgres finds no deadlock."""
+        user, _ = self.full_user()
+        # A job with no connection, so only the delete of the dream reaches it.
+        self.db.execute(
+            "insert into public.jobs (dream_id, seq, role, site, attempt, state, chosen_by)"
+            " select d.id, 2, 'extractor', 'shop-a', 1, 'running', 'rule:test' from public.dreams d where d.user_id = %s",
+            (user,),
+        )
+        self.db.commit()
+        self.db.execute(
+            "select j.id from public.jobs j join public.dreams d on d.id = j.dream_id"
+            " where d.user_id = %s and j.seq = 2 for update of j",
+            (user,),
+        )
+        thread = self.racing_delete(user)
+        self.db.execute(
+            "insert into public.events (user_id, site, collector, type, occurred_at, item_ref)"
+            " values (%s, 'shop-a', 'session', 'searched', now(), 'late')",
+            (user,),
+        )
+        self.db.commit()
+        thread.join(10.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+
+    def test_a_welcome_that_is_being_recorded_and_the_delete_do_not_stop_each_other(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.db.commit()
+        self.db.execute("select id from public.account_connections where user_id = %s for update", (user,))
+        thread = self.racing_delete(user)
+        self.db.execute(
+            "insert into public.trace_steps (user_id, run_id, site, step, tool, allowed)"
+            " values (%s, gen_random_uuid(), 'shop-a', 1, 'goto', true)",
+            (user,),
+        )
+        self.db.commit()
+        thread.join(10.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(set(self.rows_of(user).values()), {0})
+
     # -- the queue ---------------------------------------------------------------------
 
     def test_the_runner_marks_an_entry_done_only_after_its_first_hour(self):
@@ -492,6 +536,12 @@ class Door(unittest.TestCase):
             with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db.transaction():
                 self.db.execute("set local role service_role")
                 self.db.execute(query)
+        # Nor change a name or a time: it could be made to delete a profile that is in use.
+        self.db.execute("insert into public.kept_session_deletions (profile_name, done_at) values (%s, now())", (profile(),))
+        for change in (f"profile_name = '{profile()}'", "requested_at = now() - interval '2 hours'"):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege), self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(f"update public.kept_session_deletions set {change}")
         user = self.new_user()
         for function in ("kept_sessions_pending()", "kept_sessions_pending(5)", "kept_session_done(1)"):
             self.refused(user, f"select public.{function}", "permission denied")

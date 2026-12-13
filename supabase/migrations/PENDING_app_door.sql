@@ -48,8 +48,10 @@ comment on table public.kept_session_deletions is
   'Kernel profiles to delete because their owner deleted everything. No user id is kept.';
 alter table public.kept_session_deletions enable row level security;
 revoke all on table public.kept_session_deletions from public, anon, authenticated, service_role;
--- Rows are added only by the trigger below.
-grant select, update on table public.kept_session_deletions to service_role;
+-- Rows are added only by the trigger below. The runner reads them and sets done_at: it
+-- cannot change a name or a time, so it cannot be made to delete a profile that is in use.
+grant select on table public.kept_session_deletions to service_role;
+grant update (done_at) on table public.kept_session_deletions to service_role;
 
 create or replace function public.account_connections_forget()
 returns trigger
@@ -193,6 +195,12 @@ begin
     raise exception 'sign in first';
   end if;
 
+  -- A job that is finishing holds its job row and then writes rows for the user. A
+  -- welcome that is being recorded does the same with its connection row. These two
+  -- deletes wait for them here, before the account's row is locked, so neither side is
+  -- stopped as a deadlock.
+  delete from public.dreams where user_id = v_user;  -- its jobs go with it
+  delete from public.account_connections where user_id = v_user;
   -- Every table that holds a user's rows has a cascading foreign key to the account, so
   -- the rows go with it, whenever they were written. The trigger on account_connections
   -- queues each kept session's profile name as its row goes.

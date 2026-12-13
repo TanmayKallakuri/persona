@@ -89,6 +89,8 @@ def forget_kept_sessions(
     out(f"Kept sessions queued: {queued}")
     for name, count in counts.items():
         out(f"  {name}: {count}")
+    if counts["waiting"]:
+        out("A waiting entry is deleted once more by a run after its first hour. Run this again then.")
     if unread:
         out("The queue was not read to its end. Run this again.")
     left = counts["failed"] + counts["not marked"] + counts["refused"]
