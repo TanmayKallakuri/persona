@@ -1,9 +1,11 @@
 """The model test ground: the same made-up inputs for every candidate model, scored by code.
 
-Three jobs are compared, the three a model does today: the extractor, the trait maker's
-labels and the site mapper. The extractor and the labels are scored against made-up pages
-and made-up items whose right answers are written down here and in tests/fixtures/compare.
-The site mapper has no written answer: its run is counted, not marked.
+Four jobs are compared: the extractor, the trait maker's labels, the main slot that picks
+a dream's next job, and the site mapper. The extractor and the labels are scored against
+made-up pages and made-up items whose right answers are written down here and in
+tests/fixtures/compare. The main slot is given made-up dreams that each have work left, so
+a job picked is right and a stop is not. The site mapper has no written answer: its run is
+counted, not marked.
 
 Nothing here reads or stores a user's data.
 """
@@ -25,9 +27,9 @@ FIXTURES = REPO_ROOT / "tests" / "fixtures"
 LABEL_SET = FIXTURES / "compare" / "label_items.json"
 STORE = "https://store.review-check.example/account"
 
-# The roles a candidate fills in a comparison. The main role and the signed-in reader run
-# rules, not models, and stay as models.toml has them.
-CANDIDATE_ROLES = ("site_mapper", "extractor", "trait_maker")
+# The roles a candidate fills in a comparison. The signed-in reader runs a rule, not a
+# model, and stays as models.toml has it.
+CANDIDATE_ROLES = ("main", "site_mapper", "extractor", "trait_maker")
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,46 @@ def page_right(call: PageCall, page: Page) -> bool:
     return {event["occurred_at"][:10] for event in events} <= {page.order_date}
 
 
+def _job(seq: int, role: str, site: str, state: str, reason_code: str | None = None) -> dict:
+    counts = {"steps": 9, "page_loads": 5, "model_calls": 10, "tokens_in": 40000, "tokens_out": 6000}
+    return {
+        "seq": seq, "role": role, "site": site, "attempt": 1, "state": state,
+        "reason_code": reason_code, "counts": counts,
+    }  # fmt: skip
+
+
+def _dream(jobs: list[dict]) -> dict:
+    return {
+        "status": "open",
+        "max_jobs": 6,
+        "sites": ["store-a", "store-b", "store-c"],
+        "reader_sites": ["store-c"],
+        "jobs": jobs,
+    }
+
+
+# Made-up dreams, as the database reports them to the main slot. Each has work left.
+DREAMS = (
+    # Nothing has run: three jobs can run next.
+    _dream([]),
+    # One store is mapped and one mapping failed: its second try and the reader are left.
+    _dream(
+        [
+            _job(1, "site_mapper", "store-a", "done"),
+            _job(2, "site_mapper", "store-b", "failed", "no_site_record"),
+        ]
+    ),
+    # Everything is done but one read, which failed in a way that may be tried once more.
+    _dream(
+        [
+            _job(1, "site_mapper", "store-a", "done"),
+            _job(2, "site_mapper", "store-b", "done"),
+            _job(3, "account_reader", "store-c", "failed", "worker_no_result"),
+        ]
+    ),
+)
+
+
 def load_label_set(path: Path = LABEL_SET) -> list[dict]:
     """The made-up items and their right labels. Each has words and kind, as the trait
     maker is given them, and brand (or null), sensitive and group (or null): items of one
@@ -155,7 +197,7 @@ def candidates(models: Models) -> list[str]:
 
 
 def models_for(candidate: str, environ: Mapping[str, str] | None = None) -> Models:
-    """models.toml with the candidate in the three roles a model fills. It goes through
+    """models.toml with the candidate in the four roles a model can fill. It goes through
     the same checks as any override, so a model that is not listed, or one that is not on
     a private provider, is refused. Raises ModelsError."""
     environ = dict(os.environ if environ is None else environ)

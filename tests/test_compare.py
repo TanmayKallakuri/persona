@@ -13,6 +13,7 @@ from unittest import mock
 
 from persona import compare
 from persona.config import Config
+from persona.dream import build_candidates
 from persona.extract import PageCall, events_from_reply
 from persona.mapping import MappingResult
 from persona.models import ModelsError, load_models
@@ -203,12 +204,13 @@ class LabelSetTest(unittest.TestCase):
 
 
 class ModelsForTest(unittest.TestCase):
-    def test_the_candidate_fills_the_three_model_roles_and_no_other(self):
+    def test_the_candidate_fills_the_four_model_roles_and_not_the_signed_in_reader(self):
         file = load_models(environ={})
         models = compare.models_for(BROKEN, environ={})
+        self.assertEqual(set(compare.CANDIDATE_ROLES), {"main", "site_mapper", "extractor", "trait_maker"})
         self.assertEqual({models.roles[role] for role in compare.CANDIDATE_ROLES}, {BROKEN})
-        for role in ("main", "account_reader"):
-            self.assertEqual(models.roles[role], file.roles[role])
+        self.assertEqual(models.roles["account_reader"], file.roles["account_reader"])
+        self.assertTrue(models.roles["account_reader"].startswith("rule:"))
 
     def test_a_model_that_is_not_listed_is_refused(self):
         with self.assertRaises(ModelsError):
@@ -216,6 +218,19 @@ class ModelsForTest(unittest.TestCase):
 
     def test_the_candidates_are_the_listed_models_and_no_rule(self):
         self.assertEqual(compare.candidates(load_models(environ={})), [GOOD, BROKEN, SLOPPY])
+
+
+class DreamsTest(unittest.TestCase):
+    def test_every_made_up_dream_has_work_left(self):
+        left = [[(c["role"], c["site"], c["attempt"]) for c in build_candidates(dream)] for dream in compare.DREAMS]
+        self.assertEqual(
+            left,
+            [
+                [("site_mapper", "store-a", 1), ("site_mapper", "store-b", 1), ("account_reader", "store-c", 1)],
+                [("site_mapper", "store-b", 2), ("account_reader", "store-c", 1)],
+                [("account_reader", "store-c", 2)],
+            ],
+        )
 
 
 class ScriptTest(unittest.TestCase):
@@ -235,6 +250,10 @@ class ScriptTest(unittest.TestCase):
         if model_id == BROKEN:
             return response("Here is what I found on the page.")
         text = messages[-1]["content"]
+        if schema_name == "choice":
+            # The careful one picks the last job offered; the sloppy one stops.
+            last = json.loads(text)["candidates"][-1]["id"]
+            return response(json.dumps({"choice": last if model_id == GOOD else "stop"}))
         if schema_name == "shopping_labels":
             reply = careful_labels(self.gold)
             if model_id == SLOPPY:
@@ -305,6 +324,17 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.mapped, [])
         self.assertNotIn("Site mapper", out)
 
+    def test_the_main_slot_is_asked_about_each_made_up_dream(self):
+        code, out, err = self.run_script("--jobs", "orchestrator")
+        self.assertEqual((code, err), (0, ""))
+        rows = self.rows(out, "Main slot: 3 made-up dreams with work left, 2 calls each")
+        # Six picks; only the dream with one job left has the first as the last.
+        self.assertEqual(rows[GOOD], ["6/6 0 0 2 $0.0045 0"])
+        self.assertEqual(rows[SLOPPY][0].split()[:4], ["0/6", "6", "0", "0"])
+        self.assertEqual(rows[BROKEN][0].split()[:4], ["0/6", "0", "6", "0"])
+        self.assertEqual(self.calls, [f"{model}:choice" for model in (GOOD, BROKEN, SLOPPY) for _ in range(6)])
+        self.assertEqual(out.count("Done with the made-up work:"), 3)
+
     def test_the_mapper_runs_once_for_each_model_on_each_store(self):
         code, out, err = self.run_script("--jobs", "mapper", "--models", f"{GOOD},{BROKEN}")
         self.assertEqual((code, err), (0, ""))
@@ -319,7 +349,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(rows[GOOD][0].split(), "lambdatest-playground done yes 9 1 10 0 50000/2000 $0.0329 0".split())
         self.assertEqual(rows[BROKEN][1].split()[:4], ["automationexercise", "failed", "(no_site_record)", "no"])
         self.assertEqual(self.calls, [])
-        self.assertNotIn("made-up pages", out)
+        self.assertNotIn("made-up work", out)
         self.assertEqual(out.count("Done with the mapper:"), 4)
 
     def test_nothing_of_the_made_up_pages_or_items_is_printed(self):

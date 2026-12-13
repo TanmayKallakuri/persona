@@ -4,10 +4,12 @@
     python scripts/compare_models.py --models kimi-k3-1-pro,glm-5-3 --jobs extractor,labeller
     python scripts/compare_models.py --jobs mapper --sites lambdatest-playground
 
-With no --models it takes every model models.toml lists. Each candidate does up to three
+With no --models it takes every model models.toml lists. Each candidate does up to four
 jobs: the extractor on made-up order pages, the trait maker's labels on made-up searches
-and purchases, and the site mapper, signed out, on a practice store. The first two are
-marked against written answers. The mapper's run is counted, not marked.
+and purchases, the main slot's pick of the next job in made-up dreams, and the site mapper,
+signed out, on a practice store. The first two are marked against written answers. In the
+made-up dreams there is always work left, so a job picked is right and a stop is not. The
+mapper's run is counted, not marked.
 
 Every model call goes through the spend guard. Nothing is stored: no event, no trace, no
 site record, no label. It reads no user's data. It prints counts, never a page's text or
@@ -23,6 +25,7 @@ from datetime import datetime, timezone
 
 from persona import compare
 from persona.config import ConfigError, load_config
+from persona.dream import ask_main_slot, build_candidates
 from persona.extract import ROLE as EXTRACTOR
 from persona.extract import extract_page
 from persona.gateway import caller_for
@@ -33,7 +36,8 @@ from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 from persona.traits import ROLE as LABELLER
 from persona.traits import label_items
 
-JOBS = ("extractor", "labeller", "mapper")
+JOBS = ("extractor", "labeller", "orchestrator", "mapper")
+MAIN = "main"
 # The practice stores the mapper is sent to when none is named.
 DEFAULT_SITES = ("lambdatest-playground", "automationexercise")
 
@@ -97,6 +101,30 @@ def run_labeller(guard, model, caller, gold: list[dict], repeat: int) -> tuple:
     )  # fmt: skip
 
 
+def run_orchestrator(guard, model, caller, repeat: int) -> tuple:
+    chose = stopped = fell_back = first = calls = 0
+    seconds = 0.0
+    spent = guard.total_today()
+    for dream in compare.DREAMS:
+        candidates = build_candidates(dream)
+        for _ in range(repeat):
+            started = time.monotonic()
+            candidate, fallback = ask_main_slot(guard, model, caller, candidates, dream)
+            seconds += time.monotonic() - started
+            calls += 1
+            if fallback:
+                fell_back += 1  # the reply was not a pick, or the call failed
+            elif candidate is None:
+                stopped += 1
+            else:
+                chose += 1
+                first += candidate is candidates[0]
+    return (
+        model.id, f"{chose}/{calls}", stopped, fell_back, first,
+        f"${guard.total_today() - spent:.4f}", f"{seconds:.0f}",
+    )  # fmt: skip
+
+
 def run_mapper(config, guard, models, site: str) -> tuple:
     started = time.monotonic()
     job = run_mapping(config, guard, models, site)
@@ -118,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--models", default="", help="model ids from models.toml, with commas")
     parser.add_argument("--jobs", default=",".join(JOBS), help=f"of {', '.join(JOBS)}")
     parser.add_argument("--sites", default=",".join(DEFAULT_SITES), help="practice stores for the mapper")
-    parser.add_argument("--repeat", type=int, default=2, help="calls for each page and for the label set")
+    parser.add_argument("--repeat", type=int, default=2, help="calls for each page, the label set and each dream")
     args = parser.parse_args(argv)
     jobs, sites = names(args.jobs), names(args.sites)
     if not jobs or set(jobs) - set(JOBS):
@@ -144,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     print(f"Models: {', '.join(by_model)}. Nothing is stored.")
     today = datetime.now(timezone.utc).date()
-    extractor_rows, labeller_rows, mapper_rows = [], [], []
+    extractor_rows, labeller_rows, orchestrator_rows, mapper_rows = [], [], [], []
     stopped = None
     try:
         for model_id, models in by_model.items():
@@ -160,8 +188,14 @@ def main(argv: list[str] | None = None) -> int:
                 labeller_rows.append(
                     run_labeller(guard, models.model_for(LABELLER), caller, gold, args.repeat)
                 )
-            if "extractor" in jobs or "labeller" in jobs:
-                print(f"Done with the made-up pages and items: {model_id}", flush=True)
+            if "orchestrator" in jobs:
+                guard.check()
+                caller = caller_for(models.provider_for(MAIN), config)
+                orchestrator_rows.append(
+                    run_orchestrator(guard, models.model_for(MAIN), caller, args.repeat)
+                )
+            if set(jobs) - {"mapper"}:
+                print(f"Done with the made-up work: {model_id}", flush=True)
         if "mapper" in jobs:
             for site in sites:
                 for model_id, models in by_model.items():
@@ -188,6 +222,12 @@ def main(argv: list[str] | None = None) -> int:
             ),
             labeller_rows,
         )  # fmt: skip
+    if orchestrator_rows:
+        table(
+            f"Main slot: {len(compare.DREAMS)} made-up dreams with work left, {args.repeat} calls each",
+            ("model", "picked a job", "stopped", "not a pick", "picked the first", "cost", "seconds"),
+            orchestrator_rows,
+        )
     if mapper_rows:
         table(
             "Site mapper: signed out, one run for each store. Counted, not marked.",
