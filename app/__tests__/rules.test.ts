@@ -1,56 +1,89 @@
-/** What the app's code may and may not hold. These read the source itself. */
+/** What the app's code may and may not hold (rule 17). These read the source itself, so
+ * they catch what is written plainly. They cannot catch a name put together at run time. */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 const ROOT = join(__dirname, '..');
+const SKIP = new Set(['node_modules', '__tests__', '.expo', 'dist', 'assets', 'package-lock.json']);
 
-function sources(folder: string): string[] {
+/** Every source and settings file of the app, wherever it sits. */
+function files(folder: string): string[] {
   return readdirSync(folder).flatMap((name) => {
+    if (SKIP.has(name)) return [];
     const path = join(folder, name);
-    if (statSync(path).isDirectory()) return sources(path);
-    return /\.(ts|tsx)$/.test(name) ? [path] : [];
+    if (statSync(path).isDirectory()) return files(path);
+    return /\.(ts|tsx|js|jsx|mjs|cjs|json)$/.test(name) ? [path] : [];
   });
 }
 
-const FILES = [join(ROOT, 'App.tsx'), join(ROOT, 'index.ts'), ...sources(join(ROOT, 'src'))];
+const FILES = files(ROOT);
+const name = (path: string) => relative(ROOT, path).split(sep).join('/');
 const read = (path: string) => readFileSync(path, 'utf8');
+const found = (pattern: RegExp) => FILES.filter((path) => pattern.test(read(path))).map(name);
 
-test('the app reads no table and calls no storage or function endpoint', () => {
-  for (const path of FILES) {
-    expect([path, /\.from\(|\.storage\.from|\.functions\.invoke|\.channel\(/.test(read(path))]).toEqual([path, false]);
+test('the files read are the app itself', () => {
+  for (const expected of ['App.tsx', 'index.ts', 'app.json', 'package.json', 'src/door.ts', 'src/screens/Home.tsx']) {
+    expect(FILES.map(name)).toContain(expected);
   }
 });
 
-test('the backend is called in one place, through the door', () => {
-  const callers = FILES.filter((path) => /\.rpc\(/.test(read(path)));
-  expect(callers).toEqual([join(ROOT, 'App.tsx')]);
-  expect(read(join(ROOT, 'App.tsx')).match(/\.rpc\(/g)).toHaveLength(1);
+test('the backend is called in one place, and that place is the door', () => {
+  expect(found(/\.rpc\s*\(|\[\s*['"`]rpc['"`]\s*\]/)).toEqual(['App.tsx']);
+  const app = read(join(ROOT, 'App.tsx'));
+  expect(app.match(/\brpc\b/g)).toHaveLength(1);
+  expect(app).toContain('door: makeDoor((name, args) => client.rpc(name, args))');
 });
 
 test('the door knows the four functions and no other', () => {
-  const door = read(join(ROOT, 'src', 'door.ts'));
-  const allowed = /export type DoorFunction = ([^;]+);/.exec(door)?.[1] ?? '';
-  expect(allowed.split('|').map((name) => name.trim()).sort()).toEqual(
+  const allowed = /export type DoorFunction = ([^;]+);/.exec(read(join(ROOT, 'src', 'door.ts')))?.[1] ?? '';
+  expect(allowed.split('|').map((part) => part.trim()).sort()).toEqual(
     ["'app_connect'", "'app_delete_everything'", "'app_start_dream'", "'app_state'"],
   );
-  // No backend function is named anywhere else in the app.
-  for (const path of FILES) {
-    const named = [...read(path).matchAll(/'((?:app|kept|persona|dream|job|traits?|connection|labels)_[a-z_]+)'/g)].map((m) => m[1]);
-    expect([path, named.filter((name) => !allowed.includes(`'${name}'`))]).toEqual([path, []]);
-  }
 });
 
-test('no key, token or pipeline name is written into the app', () => {
-  for (const path of FILES) {
-    const text = read(path);
-    expect([path, /sb_secret_|service_role|x-ingest-token|INGEST_TOKEN|eyJ[A-Za-z0-9_-]{10,}|persona-[0-9a-f]{32}/.test(text)]).toEqual([path, false]);
-    // The two public values come from the build and are named in one file only.
-    if (!path.endsWith(join('src', 'config.ts'))) expect([path, /EXPO_PUBLIC_/.test(text)]).toEqual([path, false]);
-  }
+test('there is no other way to the backend in the app', () => {
+  const ways = [
+    /(?<!Array)\.from\s*\(/, // a table read
+    /\[\s*['"`](from|storage|functions|realtime|channel|schema)['"`]\s*\]/,
+    /\.storage\s*\.\s*from|\.functions\b|\.channel\s*\(|\.realtime\b|\.schema\s*\(/,
+    /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/,
+    /\/rest\/v1|\/auth\/v1|\/functions\/v1|\/storage\/v1/,
+  ];
+  for (const way of ways) expect([String(way), found(way)]).toEqual([String(way), []]);
 });
 
-test('the example env holds no value', () => {
-  const lines = read(join(ROOT, '.env.example')).split('\n').filter((line) => line && !line.startsWith('#'));
-  expect(lines).toEqual(['EXPO_PUBLIC_SUPABASE_URL=', 'EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=']);
+test('of Supabase Auth, the app uses signing in by code, the session and signing out', () => {
+  const onClient = new Set<string>();
+  for (const path of FILES) {
+    for (const match of read(path).matchAll(/\bauth\s*\.\s*([A-Za-z]+)\s*\(/g)) onClient.add(match[1]);
+  }
+  // auth.sendCode, auth.verify and auth.signOut are the app's own three, in src/auth.ts.
+  expect([...onClient].sort()).toEqual(
+    ['getSession', 'onAuthStateChange', 'sendCode', 'signOut', 'startAutoRefresh', 'stopAutoRefresh', 'verify'],
+  );
+  const inAuth = [...read(join(ROOT, 'src', 'auth.ts')).matchAll(/\bclient\s*\.\s*([A-Za-z]+)\s*\(/g)].map((m) => m[1]);
+  expect([...new Set(inAuth)].sort()).toEqual(['signInWithOtp', 'signOut', 'verifyOtp']);
+});
+
+test('no key, token, address, user id or profile name is written into the app', () => {
+  const written = [
+    /sb_secret_|service_role|x-ingest-token|INGEST_TOKEN/i,
+    /eyJ[A-Za-z0-9_-]{10,}/, // a token in JWT form
+    /sb_publishable_[A-Za-z0-9]/, // a publishable key, beyond the prefix the config checks for
+    /persona-[0-9a-f]{32}/, // a Kernel profile name
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, // a user id
+    /https?:\/\/[a-z0-9]|supabase\.co\b/i, // an address
+  ];
+  for (const pattern of written) expect([String(pattern), found(pattern)]).toEqual([String(pattern), []]);
+});
+
+test('the two public values come from the build and are named in one file', () => {
+  expect(found(/EXPO_PUBLIC_/)).toEqual(['src/config.ts']);
+});
+
+test('the example env holds no value, and the real one is kept out of git', () => {
+  const lines = (text: string) => text.split(/\r?\n/).filter((line) => line && !line.startsWith('#'));
+  expect(lines(read(join(ROOT, '.env.example')))).toEqual(['EXPO_PUBLIC_SUPABASE_URL=', 'EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=']);
+  expect(lines(read(join(ROOT, '..', '.gitignore')))).toEqual(expect.arrayContaining(['.env', '.env.*', '!.env.example']));
 });

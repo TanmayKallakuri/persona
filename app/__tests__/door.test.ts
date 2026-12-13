@@ -14,7 +14,7 @@ function doorWith(answer: (name: DoorFunction, args?: Record<string, string>) =>
     calls.push([name, args]);
     const reply = answer(name, args);
     if (reply instanceof Error) throw reply;
-    return reply as { data: unknown; error: { message?: string } | null };
+    return reply as { data: unknown; error: { message?: string; code?: string } | null };
   });
   return { door, calls };
 }
@@ -54,6 +54,16 @@ describe('parseState', () => {
     expect(state.dream).toEqual({ status: 'unknown', startedAt: null, finishedAt: null, sites: 0, sitesRead: 0 });
   });
 
+  test('a time with more digits than a phone reads is cut, and more sites read than there are is not shown', () => {
+    const state = parseState({
+      sites: [],
+      dream: { status: 'finished', started_at: '2026-12-12T20:00:00.123456+00:00', finished_at: '2026-12-13T08:00:00.9+00:00', sites: 2, sites_read: 9 },
+    });
+    expect(state.dream).toEqual({
+      status: 'finished', startedAt: '2026-12-12T20:00:00.123+00:00', finishedAt: '2026-12-13T08:00:00.9+00:00', sites: 2, sitesRead: 2,
+    });
+  });
+
   test('an entry that is no site is left out', () => {
     const state = parseState({
       sites: [null, 'amazon', { status: 'signed_in' }, { site: 'Bad Key!' }, { site: '<b>x</b>' }, { site: 'ebay', status: 'new' }],
@@ -78,6 +88,16 @@ describe('codeOf', () => {
     expect(codeOf('a dream was started less than a day ago')).toBe('one_dream_a_day');
     expect(codeOf('no site is signed in')).toBe('no_site_signed_in');
     expect(codeOf('TypeError: Network request failed')).toBe('offline');
+  });
+
+  test('knows a call that came with no usable sign-in by the own code of the backend', () => {
+    for (const code of ['42501', 'PGRST301', 'PGRST302', 'PGRST303']) {
+      expect(codeOf('text in some other wording', code)).toBe('sign_in_first');
+    }
+    // A raised refusal has the code P0001 and is told apart by its words.
+    expect(codeOf('no site is signed in', 'P0001')).toBe('no_site_signed_in');
+    expect(codeOf('something else', 'P0001')).toBe('unknown');
+    expect(codeOf('something else', 42501)).toBe('unknown');
   });
 
   test('anything else is unknown', () => {
@@ -122,6 +142,11 @@ describe('the door', () => {
       const other = doorWith(() => ({ data, error: null }));
       expect(await codeFrom(other.door.deleteEverything())).toBe('unknown');
     }
+  });
+
+  test('a reply with the code of a call that was not signed in is that refusal', async () => {
+    const { door } = doorWith(() => ({ data: null, error: { message: 'permission denied for function app_state', code: '42501' } }));
+    expect(await codeFrom(door.state())).toBe('sign_in_first');
   });
 
   test('a refusal comes back as its code and never as the backend text', async () => {

@@ -53,7 +53,8 @@ export function makeAuth(client: AuthClient): Auth {
       }
     },
     async signOut() {
-      // Local only: after "delete everything" there is no account left to tell.
+      // This phone's session only. It ends here whatever the backend answers, and after
+      // "delete everything" the backend has no account left to answer for.
       await client.signOut({ scope: 'local' }).catch(() => undefined);
     },
   };

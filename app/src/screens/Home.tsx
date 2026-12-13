@@ -14,82 +14,78 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null); // what is being done: a site key, 'dream' or 'refresh'
   const alive = useRef(true);
+  const turn = useRef(0); // each call's number: only the newest reply is shown
+  const working = useRef(false); // something the user asked for is running
+  const missed = useRef(0); // looks in a row that failed while a dream ran
+  // Held in a ref, so that a parent that hands over a new function does not start a new read.
+  const ended = useRef(onSessionEnded);
+  ended.current = onSessionEnded;
 
-  const failed = useCallback(
-    (error: unknown) => {
-      const code = error instanceof DoorError ? error.code : 'unknown';
-      if (code === 'sign_in_first') onSessionEnded();
-      else if (alive.current) setProblem(errorLine(code));
-    },
-    [onSessionEnded],
-  );
+  const failed = useCallback((error: unknown) => {
+    const code = error instanceof DoorError ? error.code : 'unknown';
+    if (code === 'sign_in_first') ended.current();
+    if (alive.current) setProblem(errorLine(code));
+  }, []);
 
-  const refresh = useCallback(
-    async (quiet = false) => {
-      if (!quiet) setBusy('refresh');
+  /** Run one call: something the user asked for (`what` names it), or a quiet look at the
+   * state. One thing at a time: while one runs, a pull, a tap or a look is ignored. A reply
+   * is shown only if no newer call was started meanwhile. */
+  const run = useCallback(
+    async (what: string | null, call: () => Promise<State>) => {
+      if (working.current) return;
+      const mine = ++turn.current;
+      if (what) {
+        working.current = true;
+        setBusy(what);
+        setProblem(null);
+      }
       try {
-        const next = await door.state();
-        if (alive.current) {
+        const next = await call();
+        if (alive.current && mine === turn.current) {
           setState(next);
           setProblem(null);
+          missed.current = 0;
         }
       } catch (error) {
-        // A missed look while a dream runs is not worth a message: the next one comes soon.
-        if (!quiet) failed(error);
+        // One missed look while a dream runs is not worth a message: the next comes soon.
+        if (what || ++missed.current >= 2) failed(error);
       } finally {
-        if (!quiet && alive.current) setBusy(null);
+        if (what) working.current = false;
+        if (what && alive.current) setBusy(null);
       }
     },
-    [door, failed],
+    [failed],
   );
 
   useEffect(() => {
     alive.current = true;
-    void refresh();
+    void run('refresh', () => door.state());
     return () => {
       alive.current = false;
     };
-  }, [refresh]);
+  }, [door, run]);
 
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
-    const timer = setInterval(() => void refresh(true), WATCH_MS);
+    const timer = setInterval(() => void run(null, () => door.state()), WATCH_MS);
     return () => clearInterval(timer);
-  }, [dreaming, refresh]);
+  }, [dreaming, door, run]);
 
-  async function connect(site: Site) {
-    setBusy(site.site);
-    setProblem(null);
-    try {
+  const pull = () => void run('refresh', () => door.state());
+  const connect = (site: Site) =>
+    void run(site.site, async () => {
       await door.connect(site.site);
-      const next = await door.state();
-      if (alive.current) setState(next);
-    } catch (error) {
-      failed(error);
-    } finally {
-      if (alive.current) setBusy(null);
-    }
-  }
-
-  async function startDream() {
-    setBusy('dream');
-    setProblem(null);
-    try {
-      const next = await door.startDream();
-      if (alive.current) setState(next);
-    } catch (error) {
-      failed(error);
-    } finally {
-      if (alive.current) setBusy(null);
-    }
-  }
+      return door.state();
+    });
+  const startDream = () => void run('dream', () => door.startDream());
 
   const dream = dreamLines(state?.dream ?? null);
   return (
     <ScrollView
+      testID="home"
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={busy === 'refresh'} onRefresh={() => void refresh()} tintColor={colors.dim} />}
+      refreshControl={<RefreshControl refreshing={busy === 'refresh'} onRefresh={pull} tintColor={colors.dim} />}
     >
       <Text style={styles.title}>Persona</Text>
       <Problem text={problem} />
@@ -128,7 +124,7 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
             {site.status === 'not_connected' && !site.paused ? (
               <Button
                 label={`Connect ${siteName(site.site)}`}
-                onPress={() => void connect(site)}
+                onPress={() => connect(site)}
                 busy={busy === site.site}
                 disabled={busy !== null}
                 kind="quiet"

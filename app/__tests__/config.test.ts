@@ -7,6 +7,10 @@ test('a full config is read and trimmed', () => {
   expect(readConfig(` ${URL} `, ` ${KEY}\n`)).toEqual({ supabaseUrl: URL, supabaseKey: KEY });
 });
 
+test('a slash at the end of the address is taken off', () => {
+  expect(readConfig(`${URL}/`, KEY)).toEqual({ supabaseUrl: URL, supabaseKey: KEY });
+});
+
 test('a missing value is said to be missing', () => {
   for (const [url, key] of [[undefined, KEY], [URL, undefined], ['', KEY], [URL, '  ']] as const) {
     expect(readConfig(url, key)).toBe('missing');

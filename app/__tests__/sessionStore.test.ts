@@ -89,3 +89,70 @@ test('a phone that gives no full key stores nothing', async () => {
   await expect(store.setItem('sb-token', SESSION)).rejects.toThrow();
   expect([keychain.size, storage.size]).toEqual([0, 0]);
 });
+
+test('a value read with another key is removed and reads as null', async () => {
+  const { store, keychain, storage } = setUp();
+  await store.setItem('sb-token', SESSION);
+  keychain.set('sb-token', 'ab'.repeat(32)); // a key of the right shape that is not this value's key
+  expect(await store.getItem('sb-token')).toBeNull();
+  expect([keychain.size, storage.size]).toEqual([0, 0]);
+});
+
+test('a value changed in storage does not come back as a session', async () => {
+  const { store, storage } = setUp();
+  await store.setItem('sb-token', SESSION);
+  const stored = storage.get('sb-token') ?? '';
+  storage.set('sb-token', (stored[0] === '0' ? '1' : '0') + stored.slice(1)); // the first character of the mark
+  expect(await store.getItem('sb-token')).toBeNull();
+});
+
+test('characters of every kind come back as they went in', async () => {
+  const { store } = setUp();
+  const value = JSON.stringify({ name: 'Zo\u00eb \u6f22\u5b57 \ud83d\ude00 \ud835\udcb3', percent: '100% %41 +' });
+  await store.setItem('sb-token', value);
+  expect(await store.getItem('sb-token')).toBe(value);
+});
+
+test('a read that comes in the middle of a write sees the old value or the new one, never a mix', async () => {
+  const keychain = new Map<string, string>();
+  const storage = new Map<string, string>();
+  const slow = <T>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 5));
+  let made = 0;
+  const store = new EncryptedStore(
+    {
+      getItemAsync: async (key) => slow(keychain.get(key) ?? null),
+      setItemAsync: async (key, value) => void (await slow(null), keychain.set(key, value)),
+      deleteItemAsync: async (key) => void (await slow(null), keychain.delete(key)),
+    },
+    {
+      getItem: async (key) => slow(storage.get(key) ?? null),
+      setItem: async (key, value) => void (await slow(null), storage.set(key, value)),
+      removeItem: async (key) => void (await slow(null), storage.delete(key)),
+    },
+    async (count) => Uint8Array.from({ length: count }, (_, i) => (i + ++made) % 256),
+  );
+  await store.setItem('sb-token', 'first');
+  const [, during, , after] = await Promise.all([
+    store.setItem('sb-token', 'second'),
+    store.getItem('sb-token'),
+    store.setItem('sb-token', 'third'),
+    store.getItem('sb-token'),
+  ]);
+  expect(during).toBe('second');
+  expect(after).toBe('third');
+  expect(await store.getItem('sb-token')).toBe('third');
+});
+
+test('a write that fails does not stop the ones after it', async () => {
+  const { store, keychain } = setUp();
+  const original = keychain.set.bind(keychain);
+  let fail = true;
+  keychain.set = (key: string, value: string) => {
+    if (fail) throw new Error('made-up keychain failure');
+    return original(key, value);
+  };
+  await expect(store.setItem('sb-token', 'lost')).rejects.toThrow('made-up keychain failure');
+  fail = false;
+  await store.setItem('sb-token', 'kept');
+  expect(await store.getItem('sb-token')).toBe('kept');
+});

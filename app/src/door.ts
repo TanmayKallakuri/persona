@@ -32,18 +32,24 @@ export class DoorError extends Error {
 export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything';
 
 /** What the backend client gives the door: one call by name. */
+export type RpcError = { message?: string; code?: string };
 export type Rpc = (
   name: DoorFunction,
   args?: Record<string, string>,
-) => PromiseLike<{ data: unknown; error: { message?: string } | null }>;
+) => PromiseLike<{ data: unknown; error: RpcError | null }>;
 
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
-/** Which refusal a backend message is. The message itself is never shown. */
-export function codeOf(message: unknown): DoorCode {
+// The backend's own codes for a call that came with no usable sign-in: no privilege on
+// the function, and a token that is missing, expired or not valid.
+const NOT_SIGNED_IN = ['42501', 'PGRST301', 'PGRST302', 'PGRST303'];
+
+/** Which refusal a backend reply is, from its code and its message. Neither is ever shown. */
+export function codeOf(message: unknown, code?: unknown): DoorCode {
   const text = typeof message === 'string' ? message.toLowerCase() : '';
+  if (typeof code === 'string' && NOT_SIGNED_IN.includes(code)) return 'sign_in_first';
   if (text.includes('sign in first') || text.includes('permission denied') || text.includes('jwt')) {
     return 'sign_in_first';
   }
@@ -59,8 +65,12 @@ function count(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
+/** A moment the phone can read. Postgres writes six digits after the second and not
+ * every phone reads more than three, so the rest are cut. */
 function time(value: unknown): string | null {
-  return typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : null;
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/(\.\d{3})\d+/, '$1');
+  return Number.isNaN(Date.parse(text)) ? null : text;
 }
 
 /** The state as the app uses it. Anything the app does not know is read as unknown, and a
@@ -89,7 +99,7 @@ export function parseState(value: unknown): State {
       startedAt: time(d.started_at),
       finishedAt: time(d.finished_at),
       sites: count(d.sites),
-      sitesRead: count(d.sites_read),
+      sitesRead: Math.min(count(d.sites_read), count(d.sites)),
     };
   }
   return { sites, dream };
@@ -104,14 +114,14 @@ export type Door = {
 
 export function makeDoor(rpc: Rpc): Door {
   async function call(name: DoorFunction, args?: Record<string, string>): Promise<unknown> {
-    let reply: { data: unknown; error: { message?: string } | null };
+    let reply: { data: unknown; error: RpcError | null };
     try {
       reply = await rpc(name, args);
     } catch (error) {
       const code = codeOf(error instanceof Error ? error.message : '');
       throw new DoorError(code === 'unknown' ? 'offline' : code);
     }
-    if (reply.error) throw new DoorError(codeOf(reply.error.message));
+    if (reply.error) throw new DoorError(codeOf(reply.error.message, reply.error.code));
     return reply.data;
   }
   return {

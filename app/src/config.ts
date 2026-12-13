@@ -7,7 +7,7 @@ export type ConfigProblem = 'missing' | 'not_https' | 'secret_key';
 /** The config, or what is wrong with it. A key that is not a publishable key is refused:
  * the app must never hold a key that can read another user's rows. */
 export function readConfig(url: string | undefined, key: string | undefined): Config | ConfigProblem {
-  const supabaseUrl = (url ?? '').trim();
+  const supabaseUrl = (url ?? '').trim().replace(/\/+$/, '');
   const supabaseKey = (key ?? '').trim();
   if (!supabaseUrl || !supabaseKey) return 'missing';
   if (!/^https:\/\/[a-z0-9.-]+$/i.test(supabaseUrl)) return 'not_https';

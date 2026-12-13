@@ -111,12 +111,16 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 
 1. Signs the user in to Persona with a code sent by email. There is no password.
 2. Shows the sites that can be connected and the state of each, and connects one.
-3. Starts a dream and shows that it is running. While a dream runs it reads the state again every half minute.
+3. Starts a dream and shows that it is running.
 4. Signs out, and deletes everything after the user types DELETE.
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
 
-What the app holds: the backend's address, the publishable key, and the user's own session. The session is encrypted on the phone with a key kept in the keychain. The app calls the four `app_` functions and Supabase Auth and nothing else: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
+What the app holds: the backend's address, the publishable key, and the user's own session. The app calls the four `app_` functions and Supabase Auth and nothing else: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
+
+The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked and kept out of backups. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
+
+When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your sign-in" and goes back to the sign-in screen only when the phone holds no session at all.
 
 To run it on an iPhone, with no Mac and no paid Apple account:
 
@@ -132,10 +136,11 @@ Install Expo Go from the App Store on the phone, sign in to the same Expo accoun
 
 The two values in `app/.env` are the project's address and its publishable key. Both are public by design, and the file is still kept out of git like every other `.env`.
 
-Before the first sign-in, two things have to be set in the Supabase dashboard, and neither is in this repository:
+Before the first sign-in, three things have to be in place, and none of them is done by this repository's code:
 
-- The email that Supabase Auth sends has to show the code (`{{ .Token }}`). Its default text holds only a link, which the app cannot use.
-- Who may sign up. Until an outsider is let in, sign-up should be closed to everyone but the founders' own addresses.
+1. Step N's database change (`app_door`) is applied. Without it the four functions do not exist: the sign-in still makes an account, and the home screen then shows "That did not work" for good.
+2. Both emails that Supabase Auth can send for a sign-in show the code (`{{ .Token }}`): the "Magic link or OTP" template and the "Confirm sign up" template. A first sign-in is a new account, and with email confirmation on it gets the second one. The default text of each holds only a link, which the app cannot use.
+3. Who may sign up. Until an outsider is let in, sign-up should be closed to everyone but the founders' own addresses.
 
 ```
 cd app
@@ -143,7 +148,11 @@ npx tsc --noEmit
 npm test
 ```
 
-The app's tests run on GitHub with the three suites. They use no phone, no network and no backend. Not checked: the app has not been opened on an iPhone, and has made no call to Supabase.
+The app's tests run on GitHub with the three suites. They use no phone, no network and no backend.
+
+Not checked: the app has not been opened on an iPhone, and has made no call to Supabase. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do is not covered.
+
+The home screen does one thing at a time: while a site is being connected, a dream started or the state read, another tap or pull is ignored. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows "No connection".
 
 ## eBay orders
 

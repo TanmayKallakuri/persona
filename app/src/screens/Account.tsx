@@ -9,31 +9,40 @@ import { errorLine } from '../words';
 
 const WORD = 'DELETE';
 
-export function Account(props: { email: string | null; door: Pick<Door, 'deleteEverything'>; auth: Pick<Auth, 'signOut'>; onGone: () => void }) {
+export function Account(props: {
+  email: string | null;
+  door: Pick<Door, 'deleteEverything'>;
+  auth: Pick<Auth, 'signOut'>;
+  onGone: () => void;
+  onSessionEnded: () => void;
+}) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
   async function signOut() {
+    if (busy) return;
     await props.auth.signOut();
     props.onGone();
   }
 
   async function deleteEverything() {
-    if (typed.trim() !== WORD) return;
+    if (busy || typed.trim() !== WORD) return;
     setBusy(true);
     setProblem(null);
     try {
       await props.door.deleteEverything();
     } catch (error) {
       const code = error instanceof DoorError ? error.code : 'unknown';
-      // A session that has ended cannot delete anything: the user has to sign in again.
       setBusy(false);
       setProblem(errorLine(code));
-      if (code === 'sign_in_first') await signOut();
+      // Nothing was deleted. Whether the session is really gone is for the app to find out.
+      if (code === 'sign_in_first') props.onSessionEnded();
       return;
     }
-    await signOut();
+    // The account is gone: this phone's session goes with it.
+    await props.auth.signOut();
+    props.onGone();
   }
 
   return (

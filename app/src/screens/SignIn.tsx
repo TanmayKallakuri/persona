@@ -12,21 +12,23 @@ export function SignIn({ auth }: { auth: Pick<Auth, 'sendCode' | 'verify'> }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  async function send() {
-    const address = cleanEmail(email);
-    if (!address) {
+  // The keyboard's own send key calls these too, so each checks busy itself.
+  async function send(to: string | null = cleanEmail(email)) {
+    if (busy) return;
+    if (!to) {
       setProblem('That does not look like an email address.');
       return;
     }
     setBusy(true);
     setProblem(null);
-    const failed = await auth.sendCode(address);
+    const failed = await auth.sendCode(to);
     setBusy(false);
     if (failed) setProblem(failed);
-    else setSentTo(address);
+    else setSentTo(to);
   }
 
   async function verify() {
+    if (busy) return;
     const digits = cleanCode(code);
     if (!sentTo || !digits) {
       setProblem('The code is the number in the email we sent.');
@@ -62,7 +64,7 @@ export function SignIn({ auth }: { auth: Pick<Auth, 'sendCode' | 'verify'> }) {
             autoCorrect={false}
             inputMode="email"
             onChangeText={setEmail}
-            onSubmitEditing={send}
+            onSubmitEditing={() => void send()}
             placeholder="you@example.com"
             placeholderTextColor={colors.dim}
             returnKeyType="send"
@@ -71,7 +73,7 @@ export function SignIn({ auth }: { auth: Pick<Auth, 'sendCode' | 'verify'> }) {
             value={email}
           />
           <Problem text={problem} />
-          <Button label="Send me a code" onPress={send} busy={busy} />
+          <Button label="Send me a code" onPress={() => void send()} busy={busy} />
           <Text style={styles.note}>No password. We email you a code each time you sign in.</Text>
         </View>
       ) : (
@@ -83,7 +85,7 @@ export function SignIn({ auth }: { auth: Pick<Auth, 'sendCode' | 'verify'> }) {
             inputMode="numeric"
             maxLength={10}
             onChangeText={setCode}
-            onSubmitEditing={verify}
+            onSubmitEditing={() => void verify()}
             placeholder="123456"
             placeholderTextColor={colors.dim}
             returnKeyType="done"
@@ -92,7 +94,8 @@ export function SignIn({ auth }: { auth: Pick<Auth, 'sendCode' | 'verify'> }) {
             value={code}
           />
           <Problem text={problem} />
-          <Button label="Sign in" onPress={verify} busy={busy} />
+          <Button label="Sign in" onPress={() => void verify()} busy={busy} />
+          <Button label="Send a new code" onPress={() => void send(sentTo)} kind="quiet" disabled={busy} />
           <Button label="Use another email" onPress={startOver} kind="quiet" disabled={busy} />
         </View>
       )}

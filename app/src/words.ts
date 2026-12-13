@@ -35,7 +35,8 @@ export function statusLine(site: Site): string {
 export function errorLine(code: DoorCode): string {
   switch (code) {
     case 'sign_in_first':
-      return 'Your session ended. Sign in again.';
+      // The app goes back to the sign-in screen by itself when the session is really gone.
+      return 'We could not confirm your sign-in. Try again.';
     case 'not_approved':
       return 'This site is not available yet.';
     case 'site_stopped':

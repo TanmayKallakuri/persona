@@ -83,11 +83,79 @@ test('with no site signed in the start button is off and says why', async () => 
   expect(screen.getByText('Sign in to a site first. Dreaming reads the sites you are signed in to.')).toBeOnTheScreen();
 });
 
-test('a session that has ended sends the user back to sign in', async () => {
+test('a call the backend did not take as signed in asks the app to look at the session', async () => {
   const { door, ended } = setUp(new DoorError('sign_in_first'));
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(ended).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('We could not confirm your sign-in. Try again.');
+});
+
+test('a parent that hands over a new function does not start a new read', async () => {
+  const { door } = setUp();
+  await render(<Home door={door} onSessionEnded={() => undefined} />);
+  await screen.rerender(<Home door={door} onSessionEnded={() => undefined} />);
+  await screen.rerender(<Home door={door} onSessionEnded={() => undefined} />);
+  expect(door.state).toHaveBeenCalledTimes(1);
+});
+
+test('a second tap while a site is being connected does nothing', async () => {
+  const { door, ended } = setUp();
+  let finish: () => void = () => undefined;
+  door.connect.mockImplementationOnce(() => new Promise<undefined>((resolve) => (finish = () => resolve(undefined))));
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  // A pull while something runs is ignored too.
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(door.connect).toHaveBeenCalledTimes(1);
+  expect(door.startDream).not.toHaveBeenCalled();
+  expect(door.state).toHaveBeenCalledTimes(1);
+  await act(async () => finish());
+  expect(door.state).toHaveBeenCalledTimes(2);
+});
+
+test('no quiet look goes out while a site is being connected, so its reply is the one shown', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(DREAMING);
+  let finish: () => void = () => undefined;
+  door.connect.mockImplementationOnce(() => new Promise<undefined>((resolve) => (finish = () => resolve(undefined))));
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  await act(async () => {
+    jest.advanceTimersByTime(60_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(1);
+  const connected: State = { ...DREAMING, sites: [{ site: 'ebay', status: 'new', paused: false }] };
+  door.state.mockImplementationOnce(async () => connected);
+  await act(async () => finish());
+  expect(screen.getByText('Connected. Waiting for your sign-in.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Connect eBay' })).toBeNull();
+  // The looks go on once it is done.
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(3);
+});
+
+test('an older reply that comes late does not replace a newer one', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(DREAMING);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  // The half-minute look goes out and stays unanswered.
+  let late: (state: State) => void = () => undefined;
+  door.state.mockImplementationOnce(() => new Promise<State>((resolve) => (late = resolve)));
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  // The user pulls, and that newer read says the dream is finished.
+  const finished: State = { ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1 } };
+  door.state.mockImplementationOnce(async () => finished);
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
+  await act(async () => late(DREAMING));
+  expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
+  expect(screen.queryByText('Dreaming')).toBeNull();
 });
 
 test('no connection is said, and nothing made up is shown', async () => {
@@ -107,8 +175,19 @@ test('while a dream runs the state is read again every half minute, and not othe
     jest.advanceTimersByTime(61_000);
   });
   expect(running.door.state).toHaveBeenCalledTimes(3);
-  // A look that fails while watching says nothing.
+  // One look that fails while watching says nothing. A second in a row does, and the
+  // next good look takes the message away.
   running.door.state.mockRejectedValueOnce(new DoorError('offline'));
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(screen.queryByRole('alert')).toBeNull();
+  running.door.state.mockRejectedValueOnce(new DoorError('offline'));
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
   await act(async () => {
     jest.advanceTimersByTime(30_000);
   });

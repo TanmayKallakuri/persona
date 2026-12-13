@@ -11,10 +11,19 @@ import { AppState } from 'react-native';
 import type { Config } from './config';
 import { EncryptedStore } from './sessionStore';
 
+// The key that reads the session stays on this phone: it is in no backup, and it can be
+// read only while the phone is unlocked.
+const KEYCHAIN = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+const keychain = {
+  getItemAsync: (key: string) => SecureStore.getItemAsync(key, KEYCHAIN),
+  setItemAsync: (key: string, value: string) => SecureStore.setItemAsync(key, value, KEYCHAIN),
+  deleteItemAsync: (key: string) => SecureStore.deleteItemAsync(key, KEYCHAIN),
+};
+
 export function makeClient(config: Config): SupabaseClient {
   const client = createClient(config.supabaseUrl, config.supabaseKey, {
     auth: {
-      storage: new EncryptedStore(SecureStore, AsyncStorage, Crypto.getRandomBytesAsync),
+      storage: new EncryptedStore(keychain, AsyncStorage, Crypto.getRandomBytesAsync),
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,

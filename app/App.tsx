@@ -1,6 +1,6 @@
 import type { Session } from '@supabase/supabase-js';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
@@ -31,9 +31,25 @@ export default function App() {
 
   useEffect(() => {
     if ('problem' in built) return;
-    void built.client.auth.getSession().then(({ data }) => setSession(data.session));
+    built.client.auth
+      .getSession()
+      .then(({ data }) => setSession(data.session))
+      .catch(() => setSession(null));
     const { data } = built.client.auth.onAuthStateChange((_event, next) => setSession(next));
     return () => data.subscription.unsubscribe();
+  }, [built]);
+
+  // The backend answered as if nobody were signed in. That can be a session that is gone,
+  // or one that could not be renewed just now. Nothing stored is deleted here: the sign-in
+  // screen is shown only when the phone holds no session at all.
+  const sessionDoubted = useCallback(() => {
+    if ('problem' in built) return;
+    built.client.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!error && !data.session) setSession(null);
+      })
+      .catch(() => undefined);
   }, [built]);
 
   let body;
@@ -44,14 +60,19 @@ export default function App() {
   } else if (session === null) {
     body = <SignIn auth={built.auth} />;
   } else {
-    const ended = () => void built.auth.signOut();
     body = (
       <>
         <View style={styles.grow}>
           {tab === 'home' ? (
-            <Home door={built.door} onSessionEnded={ended} />
+            <Home door={built.door} onSessionEnded={sessionDoubted} />
           ) : (
-            <Account email={session.user.email ?? null} door={built.door} auth={built.auth} onGone={() => setTab('home')} />
+            <Account
+              email={session.user.email ?? null}
+              door={built.door}
+              auth={built.auth}
+              onGone={() => setTab('home')}
+              onSessionEnded={sessionDoubted}
+            />
           )}
         </View>
         <View style={styles.tabs}>
