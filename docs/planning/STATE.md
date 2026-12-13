@@ -500,12 +500,12 @@ user account".
   exports. Plan step 4 (exports, eBay API) is out of the product. No importer is built
   for his orders export: when it arrives it is an answer key for his own account only,
   to grade what the agent read. Uber and DoorDash parsers are dropped.
-- **What I told him, 7:25 pm:** (1) exports are out; (2) today's persona does not meet
+- **What I told him, a few minutes after his message:** (1) exports are out; (2) today's persona does not meet
   the rule: all 37 traits come from his Amazon search export, and no trait used a
   purchase; (3) real sites are now the only road and unproven, and the decision that
   unlocks them is still open with Sidd: how the user signs in at the welcome when a site
   asks for a code.
-- **Read from the project, nothing changed (7:40 pm):** 167 searches, all with words;
+- **Read from the project the same evening, nothing changed:** 167 searches, all with words;
   59 purchases, all on the practice store (0 outside practice sites), 30 order pages;
   every purchase has its price as text and no amount; last migration `20261212230607`.
 - **Step O, branch `step-o`, head `568b426`, pull request 33 (draft, base `step-n`):
@@ -528,9 +528,13 @@ user account".
     `out\review-step-o.txt`. The laptop's `persona` folder is on `step-o` for it. Put it
     back on `main` afterwards.
 - **Still the gate for real accounts (founders):** the welcome stops at a sign-in code.
-  Kernel's sign-in page needs an exception to rule 11. Not yet looked at: the user
-  signing in by hand in a live view of our own restricted browser, which would keep
-  rule 11 and change rule 10. Read Kernel's kit for the live view before proposing it.
+  Kernel's sign-in page needs an exception to rule 11. A second way, read from Kernel's
+  kit 0.160.0 and not run: `browsers.live_view.create(scope="control", ttl_seconds=...)`
+  gives a URL on which a person drives a browser we created ourselves, so the host
+  allowlist of rule 11 stays. The kit says to treat the URL as a credential and that it
+  cannot reach CDP. The user would type the password and the code themselves, so rule 10
+  (sign-in typed by code) would need the founders' rewording, and the iPhone's password
+  manager cannot fill a field inside a streamed browser.
 - **Step N** still waits for his yes to the database change.
 
 ## Roles
