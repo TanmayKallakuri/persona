@@ -1,5 +1,5 @@
-# The three suites, in the two environments the README describes.
-# No secret is used, and no test calls a model, Kernel or Supabase.
+# The three suites, in the two environments the README describes, and the phone app's
+# type check and tests. No secret is used, and no test calls a model, Kernel or Supabase.
 #
 # The runner is Windows: requirements-bu.lock is the frozen list of the Windows worker
 # environment (it pins pywin32, which has no Linux build), and the commands below are
@@ -71,3 +71,27 @@ jobs:
           .venv-bu/Scripts/python -m pip install -r requirements-bu.lock
       - name: tests_bu
         run: .venv-bu/Scripts/python -m unittest discover -s tests_bu
+
+  app:
+    name: App (type check, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Tests
+        run: npm test

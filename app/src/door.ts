@@ -1,0 +1,146 @@
+/** The app's door: the four backend functions a signed-in user may call. The app calls
+ * nothing else and reads no table. */
+
+export type SiteStatus = 'not_connected' | 'new' | 'signed_in' | 'needs_sign_in' | 'unknown';
+export type Site = { site: string; status: SiteStatus; paused: boolean };
+export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
+export type Dream = {
+  status: DreamStatus;
+  startedAt: string | null;
+  finishedAt: string | null;
+  sites: number;
+  sitesRead: number;
+};
+export type State = { sites: Site[]; dream: Dream | null };
+
+export type DoorCode =
+  | 'sign_in_first'
+  | 'not_approved'
+  | 'site_stopped'
+  | 'one_dream_a_day'
+  | 'no_site_signed_in'
+  | 'offline'
+  | 'unknown';
+
+export class DoorError extends Error {
+  constructor(readonly code: DoorCode) {
+    super(code);
+    this.name = 'DoorError';
+  }
+}
+
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything';
+
+/** What the backend client gives the door: one call by name. */
+export type RpcError = { message?: string; code?: string };
+export type RpcReply = { data: unknown; error: RpcError | null; status?: number };
+export type Rpc = (name: DoorFunction, args?: Record<string, string>) => PromiseLike<RpcReply>;
+
+const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signed_in', 'needs_sign_in'];
+const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
+const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+
+// The backend answers 401 to a call that came with no usable sign-in: no token, or one
+// that is expired or not valid. These are its codes for a token it did not take. A
+// signed-in caller who lacks a privilege gets 403: that is a fault on our side, and it is
+// not read as the user's sign-in.
+const UNAUTHORIZED = 401;
+const TOKEN_NOT_TAKEN = ['PGRST301', 'PGRST302', 'PGRST303'];
+
+/** Which refusal a backend reply is, from its HTTP status, its code and its message. None
+ * of the three is ever shown. */
+export function codeOf(message: unknown, code?: unknown, status?: unknown): DoorCode {
+  const text = typeof message === 'string' ? message.toLowerCase() : '';
+  if (status === UNAUTHORIZED) return 'sign_in_first';
+  if (typeof code === 'string' && TOKEN_NOT_TAKEN.includes(code)) return 'sign_in_first';
+  if (text.includes('sign in first')) return 'sign_in_first';
+  if (text.includes('not approved')) return 'not_approved';
+  if (text.includes('site is stopped')) return 'site_stopped';
+  if (text.includes('less than a day ago')) return 'one_dream_a_day';
+  if (text.includes('no site is signed in')) return 'no_site_signed_in';
+  if (text.includes('network request failed') || text.includes('failed to fetch')) return 'offline';
+  return 'unknown';
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+/** A moment the phone can read. Postgres writes six digits after the second and not
+ * every phone reads more than three, so the rest are cut. */
+function time(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/(\.\d{3})\d+/, '$1');
+  return Number.isNaN(Date.parse(text)) ? null : text;
+}
+
+/** The state as the app uses it. Anything the app does not know is read as unknown, and a
+ * reply that is not a state at all is an error. */
+export function parseState(value: unknown): State {
+  if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
+    throw new DoorError('unknown');
+  }
+  const reply = value as { sites: unknown[]; dream?: unknown };
+  const sites: Site[] = [];
+  for (const entry of reply.sites) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { site, status, paused } = entry as Record<string, unknown>;
+    if (typeof site !== 'string' || !SITE_KEY.test(site)) continue;
+    sites.push({
+      site,
+      status: typeof status === 'string' && SITE_STATUSES.includes(status) ? (status as SiteStatus) : 'unknown',
+      paused: paused === true,
+    });
+  }
+  let dream: Dream | null = null;
+  if (typeof reply.dream === 'object' && reply.dream !== null) {
+    const d = reply.dream as Record<string, unknown>;
+    dream = {
+      status: typeof d.status === 'string' && DREAM_STATUSES.includes(d.status) ? (d.status as DreamStatus) : 'unknown',
+      startedAt: time(d.started_at),
+      finishedAt: time(d.finished_at),
+      sites: count(d.sites),
+      sitesRead: Math.min(count(d.sites_read), count(d.sites)),
+    };
+  }
+  return { sites, dream };
+}
+
+export type Door = {
+  state(): Promise<State>;
+  connect(site: string): Promise<void>;
+  startDream(): Promise<State>;
+  deleteEverything(): Promise<void>;
+};
+
+export function makeDoor(rpc: Rpc): Door {
+  async function call(name: DoorFunction, args?: Record<string, string>): Promise<unknown> {
+    let reply: RpcReply;
+    try {
+      reply = await rpc(name, args);
+    } catch (error) {
+      const code = codeOf(error instanceof Error ? error.message : '');
+      throw new DoorError(code === 'unknown' ? 'offline' : code);
+    }
+    if (reply.error) throw new DoorError(codeOf(reply.error.message, reply.error.code, reply.status));
+    return reply.data;
+  }
+  return {
+    async state() {
+      return parseState(await call('app_state'));
+    },
+    async connect(site) {
+      if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
+      await call('app_connect', { p_site: site });
+    },
+    async startDream() {
+      return parseState(await call('app_start_dream'));
+    },
+    async deleteEverything() {
+      const reply = await call('app_delete_everything');
+      if (typeof reply !== 'object' || reply === null || (reply as { deleted?: unknown }).deleted !== true) {
+        throw new DoorError('unknown');
+      }
+    },
+  };
+}
