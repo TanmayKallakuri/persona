@@ -1,11 +1,11 @@
-"""Step J: label a user's stored searches and publish their traits.
+"""Label a user's stored searches and purchases and publish their traits.
 
     python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 
-In order: every page of the searches is read, those with no stored label are labelled in
-chunks by a model and each chunk's labels are stored, code makes the subject and brand
-traits, and one publish counts the behaviour traits and stores them all. It prints
-counts only: never a search, a subject or a brand.
+In order: every page of the searches and purchases is read, those with no stored label
+are labelled in chunks by a model and each chunk's labels are stored, code makes the
+subject and brand traits, and one publish counts the behaviour and buying traits and
+stores them all. It prints counts only: never a search, an item, a subject or a brand.
 """
 
 from __future__ import annotations
@@ -20,13 +20,13 @@ from persona.models import ModelsError, load_models
 from persona.persona_store import PersonaStore, PersonaStoreError
 from persona.spend import SpendGuard
 from persona.traits import (
-    CHUNK_SEARCHES,
+    CHUNK_ITEMS,
     LABEL_VERSION,
     MAX_BRAND_CHARS,
     ROLE,
     Labels,
     clean_label,
-    label_searches,
+    label_items,
     most_used,
     traits_from_labels,
 )
@@ -44,33 +44,33 @@ def count(value: object) -> int:
 
 
 def left_out(value: object) -> int:
-    """The searches left out: a number, or the sum of the numbers of an object."""
+    """The searches and purchases left out: a number, or the sum of the numbers of an object."""
     if isinstance(value, dict):
         return sum(count(number) for number in value.values())
     return count(value)
 
 
-def read_searches(store: PersonaStore, user_id: str, tz: str, maker: str) -> list[dict]:
-    """Every page of inputs, oldest first."""
-    searches: list[dict] = []
+def read_items(store: PersonaStore, user_id: str, tz: str, maker: str) -> list[dict]:
+    """Every page of inputs, oldest first: the user's searches and purchases."""
+    items: list[dict] = []
     page = 0
     while True:
         reply = store.inputs(user_id, tz, maker, LABEL_VERSION, page)
-        found = reply.get("searches")
+        found = reply.get("items")
         if not isinstance(found, list) or not all(
-            isinstance(s, dict) and isinstance(s.get("id"), str) for s in found
+            isinstance(item, dict) and isinstance(item.get("id"), str) for item in found
         ):
-            raise PersonaStoreError(200, "the reply holds no list of searches")
-        searches.extend(found)
+            raise PersonaStoreError(200, "the reply holds no list of items")
+        items.extend(found)
         page += 1
         if page >= count(reply.get("pages")):
-            return searches
+            return items
 
 
-def stored_label(search: dict) -> tuple[str, str | None, str | None] | None:
-    """The search's stored label as state, subject and brand. None when it carries none,
-    or one that does not fit the label rule: that search is labelled again."""
-    label = search.get("label")
+def stored_label(item: dict) -> tuple[str, str | None, str | None] | None:
+    """The item's stored label as state, subject and brand. None when it carries none, or
+    one that does not fit the label rule: that item is labelled again."""
+    label = item.get("label")
     if not isinstance(label, dict):
         return None
     state = label.get("state")
@@ -108,13 +108,13 @@ def main(argv: list[str] | None = None) -> int:
     maker = f"model:{model.id}"
 
     try:
-        searches = read_searches(store, args.user, args.tz, maker)
-        # Every label in hand, by each search's place in the list.
+        items = read_items(store, args.user, args.tz, maker)
+        # Every label in hand, by each item's place in the list.
         labels = Labels()
         in_use: dict[str, int] = {}
         to_label: list[int] = []
-        for i, search in enumerate(searches):
-            stored = stored_label(search)
+        for i, item in enumerate(items):
+            stored = stored_label(item)
             if stored is None:
                 to_label.append(i)
                 continue
@@ -126,15 +126,19 @@ def main(argv: list[str] | None = None) -> int:
                 in_use[subject] = in_use.get(subject, 0) + 1
                 if brand is not None:
                     labels.brands[i] = brand
-        print(f"Searches read: {len(searches)}, already labelled: {len(searches) - len(to_label)}")
+        bought = sum(1 for item in items if item.get("kind") == "purchased")
+        print(
+            f"Read: {len(items) - bought} searches and {bought} purchases, "
+            f"already labelled: {len(items) - len(to_label)}"
+        )
 
         calls = labelled_now = sensitive_now = unknown_now = 0
         tokens_in = tokens_out = 0
         cost_usd = 0.0
-        for start in range(0, len(to_label), CHUNK_SEARCHES):
-            places = to_label[start : start + CHUNK_SEARCHES]
-            chunk = [searches[i] for i in places]
-            call = label_searches(guard, model, caller, chunk, most_used(in_use))
+        for start in range(0, len(to_label), CHUNK_ITEMS):
+            places = to_label[start : start + CHUNK_ITEMS]
+            chunk = [items[i] for i in places]
+            call = label_items(guard, model, caller, chunk, most_used(in_use))
             if call.code is not None:
                 print(f"Labelling failed: {call.code}")
                 return 1
@@ -144,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
             cost_usd += call.cost_usd
             to_store = []
             for j, i in enumerate(places):
-                entry = {"id": searches[i]["id"], "state": "unknown", "subject": None, "brand": None}
+                entry = {"id": items[i]["id"], "state": "unknown", "subject": None, "brand": None}
                 if j in call.labels.sensitive:
                     entry["state"] = "sensitive"
                     labels.sensitive.add(i)
@@ -167,10 +171,10 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         covered = len(labels.subjects) + len(labels.sensitive)
-        if covered * 5 < len(searches) * 4:  # less than 80%
-            print(f"Not published: labels cover {covered} of {len(searches)} searches")
+        if covered * 5 < len(items) * 4:  # less than 80%
+            print(f"Not published: labels cover {covered} of {len(items)} searches and purchases")
             return 1
-        traits = traits_from_labels(searches, labels)
+        traits = traits_from_labels(items, labels)
         interests = sum(1 for trait in traits if trait["kind"] == "interest")
         print(f"Subject traits: {interests}, brand traits: {len(traits) - interests}")
         # An empty list is still published: the new set replaces the old.
@@ -178,7 +182,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Published: {count(published.get('counted'))} counted and "
             f"{count(published.get('stored'))} labelled traits from "
-            f"{count(published.get('searches'))} searches, {left_out(published.get('left_out'))} left out"
+            f"{count(published.get('searches'))} searches and "
+            f"{count(published.get('purchases'))} purchases in "
+            f"{count(published.get('orders'))} orders, {left_out(published.get('left_out'))} left out"
         )
     except PersonaStoreError as error:
         print(f"The backend refused the call: {error.status}")

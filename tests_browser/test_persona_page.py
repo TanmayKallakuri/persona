@@ -196,7 +196,7 @@ class PersonaPageTest(PersonaPageCase):
 
 
 class LeftOutTest(PersonaPageCase):
-    PLAIN = "Left out of every trait: practice sites used for testing, searches a model marked sensitive, and searches it could not label."
+    PLAIN = "Left out of every trait: practice sites used for testing, searches and purchases a model marked sensitive, and those it could not label."
 
     def with_left_out(self, value: object) -> dict:
         persona = persona_of([trait("interest:desk lamps", "interest")])
@@ -217,14 +217,14 @@ class LeftOutTest(PersonaPageCase):
         page = self.open(sample_persona())
         self.assertEqual(
             page.locator("#leftout").text_content(),
-            "Left out of every trait: practice sites used for testing, 5 searches a model marked "
+            "Left out of every trait: practice sites used for testing, 5 searches and purchases a model marked "
             "sensitive, 2 it could not label and 0 not labelled yet.",
         )
         page = self.open(self.with_left_out({"sensitive": 1, "unknown": 40, "unlabelled": 317}))
         self.assertEqual(self.errors, [])
         self.assertEqual(
             page.locator("#leftout").text_content(),
-            "Left out of every trait: practice sites used for testing, 1 search a model marked "
+            "Left out of every trait: practice sites used for testing, 1 searches and purchases a model marked "
             "sensitive, 40 it could not label and 317 not labelled yet.",
         )
 
@@ -248,7 +248,7 @@ class LeftOutTest(PersonaPageCase):
         markup = "<img src=x onerror=window.HACKED=1><script>window.HACKED=1</script>"
         plain = self.elements(self.open(self.with_left_out({"sensitive": 5, "unknown": 2, "unlabelled": 0})))
         zeros = (
-            "Left out of every trait: practice sites used for testing, 0 searches a model marked "
+            "Left out of every trait: practice sites used for testing, 0 searches and purchases a model marked "
             "sensitive, 0 it could not label and 0 not labelled yet."
         )
         for hostile, line in (
@@ -352,6 +352,74 @@ class SittingsPageTest(PersonaPageCase):
         self.assertNotIn("onerror", text)
         for line in page.locator("#interests .card p.line").all_inner_texts():
             self.assertEqual(line, "12 searches over 2 months, Jan 2026 to Feb 2026")
+
+
+class PurchasesPageTest(PersonaPageCase):
+    """Step O: purchases on the page."""
+
+    TOPIC = {"share": 0.5, "months": 2, "first_month": "2026-01", "last_month": "2026-02"}
+
+    def line(self, value: dict) -> str:
+        page = self.open(persona_of([trait("interest:hand tools", "interest", {**self.TOPIC, **value})]))
+        self.assertEqual(self.errors, [])
+        return page.locator("#interests .card .line").inner_text()
+
+    def test_1_a_subject_says_how_many_searches_and_how_many_purchases_stand_behind_it(self):
+        self.assertEqual(
+            self.line({"searches": 3, "purchases": 2, "sittings": 1}),
+            "3 searches in 1 sitting and 2 purchases over 2 months, Jan 2026 to Feb 2026",
+        )
+        self.assertEqual(self.line({"searches": 0, "purchases": 1}), "1 purchase over 2 months, Jan 2026 to Feb 2026")
+        self.assertEqual(self.line({"searches": 4, "purchases": 0}), "4 searches over 2 months, Jan 2026 to Feb 2026")
+        self.assertEqual(self.line({"searches": 4}), "4 searches over 2 months, Jan 2026 to Feb 2026")  # stored before step O
+
+    def test_2_the_three_buying_traits_draw_their_own_cards(self):
+        cadence = {"orders": 4, "items": 7, "first": "2026-03-02", "last": "2026-04-12", "days_with_an_order": 3,
+                   "span_days": 42, "longest_gap_days": 36, "median_gap_days": 20.5,
+                   "by_month": {"2026-03": 2, "2026-04": 2}}  # fmt: skip
+        size = {"orders": 4, "items_median": 1.5, "items_most": 3, "units_median": 2.0, "units_most": 4,
+                "single_item_orders": 2, "single_item_share": 0.5}  # fmt: skip
+        days = {"orders": 4, "by_weekday": [1, 0, 0, 0, 0, 1, 2], "busiest_weekday": 7, "weekend_share": 0.75}
+        page = self.open(
+            persona_of(
+                [trait("buying_cadence", "behaviour", cadence), trait("order_size", "behaviour", size),
+                 trait("buying_days", "behaviour", days)]
+            )
+        )  # fmt: skip
+        self.assertEqual(self.errors, [])
+        self.assertEqual(self.cards(page), (3, 0, 0))
+        text = " ".join(page.locator("#behaviour").inner_text().split())
+        for part in (
+            "How often they buy",
+            "4 orders",
+            "with 7 items, on 3 days out of 42.",
+            "Between two days with an order, the middle gap was 20.5 days and the longest 36 days.",
+            "How much is in an order",
+            "1.5 items",
+            "in the middle order, out of 4 orders. The largest held 3 items.",
+            "One item only",
+            "2 · 50%",
+            "On which days they order",
+            "Sunday",
+            "is the day with the most of 4 orders. 75% were placed on a Saturday or a Sunday.",
+        ):
+            self.assertIn(part, text)
+        self.assertNotIn("{", text)  # not the plain list of a trait the page does not know
+
+    def test_3_hostile_values_set_nothing_and_add_no_element(self):
+        markup = "<img src=x onerror=window.HACKED=1>"
+        hostile = [
+            trait("buying_cadence", "behaviour", {"orders": markup, "by_month": {markup: markup, "2026-03": markup}, "median_gap_days": markup}),
+            trait("order_size", "behaviour", {"items_median": markup, "single_item_share": markup}),
+            trait("buying_days", "behaviour", {"by_weekday": [markup] * 7, "busiest_weekday": markup, "weekend_share": markup}),
+            trait("buying_days", "behaviour", {"by_weekday": markup, "busiest_weekday": 99}),
+            trait("interest:hand tools", "interest", {"searches": markup, "purchases": markup}),
+        ]  # fmt: skip
+        page = self.open(persona_of(hostile))
+        self.assertEqual(self.errors, [])
+        self.assertIsNone(page.evaluate("window.HACKED || null"))
+        self.assertEqual(page.locator("img").count(), 0)
+        self.assertEqual(self.cards(page), (4, 1, 0))
 
 
 if __name__ == "__main__":

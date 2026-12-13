@@ -229,6 +229,24 @@ Inside `persona_publish` and `persona_read_scoped` the setting `persona.label_sc
 
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, on the founder's real searches with made-up labels, by count and shape only: 165 searches with words read on one page; a publish at 60% coverage refused with the stored traits untouched; 26 of 26 bad calls refused (labels of the wrong shape, an id given twice, a stranger's id, a practice-store event, 201 labels, a wrong maker or version, evidence that the labels do not support, a sensitive search as evidence, an unknown time zone, another label version); a publish with two traits gave 6 counted and 2 labelled traits from 159 searches with 5 sensitive and 3 unknown left out; no left-out search was among any trait's evidence or in what `read` returned; an empty publish cleared the labelled traits; a stranger was shown nothing; only the service role can use the new tables and functions; 200 events before and after. After the migration was applied, the six function bodies in the database match this folder's file byte for byte. The `persona` function is deployed as version 2 and has not been called over HTTP yet.
 
+## The persona from purchases (step O)
+
+Migration `persona_from_purchases`. NOT APPLIED YET: its file is `PENDING_persona_from_purchases.sql` until it is.
+
+Persona asks no user for an export, so a user's persona has to come from what the reader stores, and that is purchases. Before this step only a search could be labelled and every trait was counted from searches.
+
+- `persona_purchases` gives a user's purchases that have an item name, outside practice sites. `persona_words` gives those and the searches that have words: what a model may label.
+- With the label scope set, `persona_events` keeps a purchase that has a name only when it carries a label of state `labelled`, as it already did for a search. An event with no words cannot be labelled and is kept.
+- `inputs` returns `{"items": [...]}` in place of `{"searches": [...]}`. Each item has `id`, `kind` (`searched` or `purchased`), `words`, `month`, `slot`, `sitting` and `label`. A purchase the session reader stored has no slot, and its month is the month of the date the page showed, in no time zone. Only a search has a sitting.
+- `labels` takes a label for a purchase.
+- `publish` checks the 80% over searches and purchases together, and counts the buying traits with the behaviour traits. Its reply adds `purchases` and `orders`, and `counted` is the sum of both kinds.
+- `traits_compute_buying` makes three traits with the maker `sql:buying_v1`, from three orders on: `buying_cadence`, `order_size` and `buying_days`. An order is a site and the address of the page its items were read on. A date the reader read is not moved into the user's time zone; a purchase stored with its time is.
+- The label rule changed with the prompt, so the label version is 3. The first run after this labels every stored search again.
+
+`supabase/tests/test_persona_from_purchases.py` tests it against a throwaway Postgres, like `test_app_door.py`.
+
+Not checked against the project: nothing here has run on Supabase. On 13 December 2026 (UTC) the project held 167 searches, all with words, and 59 purchases, all from the practice store, so applying this changes no stored trait until a real account is read.
+
 ## Sittings (step K)
 
 A sitting is a run of a user's searches on one site in which no search comes more than 30 minutes after the one before. `persona_sittings(user)` numbers them over every real search, so a search that is left out of the persona still holds its neighbours together. The number is the same for the searches of one sitting and carries no order.

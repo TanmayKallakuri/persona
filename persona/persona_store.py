@@ -66,9 +66,10 @@ class PersonaStore:
         return reply
 
     def inputs(self, user_id: str, tz: str, maker: str, version: int, page: int) -> dict:
-        """One page of the user's searches for labelling: 200 a page, oldest first, pages
-        from 0. Each carries its slot, the part of the week it fell in by the clock in tz,
-        and its label as stored for that maker and version, or null."""
+        """One page of the user's searches and purchases for labelling, under the key
+        items: 200 a page, oldest first, pages from 0. Each carries its kind, its slot (the
+        part of the week it fell in by the clock in tz, or null for a purchase read with a
+        date only), and its label as stored for that maker and version, or null."""
         return self._call(
             {"op": "inputs", "user_id": user_id, "tz": tz, "maker": maker, "version": version, "page": page}
         )
@@ -81,8 +82,8 @@ class PersonaStore:
         )
 
     def publish(self, user_id: str, tz: str, maker: str, version: int, traits: list) -> dict:
-        """In one transaction the database counts the behaviour traits and replaces them
-        and the labelled traits sent. If anything is refused, nothing changes."""
+        """In one transaction the database counts the behaviour and the buying traits and
+        replaces them and the labelled traits sent. If anything is refused, nothing changes."""
         return self._call(
             {"op": "publish", "user_id": user_id, "tz": tz, "maker": maker, "version": version, "traits": traits}
         )
