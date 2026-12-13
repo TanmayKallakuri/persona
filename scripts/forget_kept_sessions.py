@@ -3,7 +3,9 @@
     python scripts/forget_kept_sessions.py
 
 It reads the queue the database keeps, deletes each queued Kernel profile and marks it
-done. It prints counts only. It exits 1 when anything is left queued.
+done. An entry cannot be marked done in its first hour: it is deleted now, counted as
+waiting, and deleted once more by a run after the hour. It prints counts only. It exits 1
+when a delete or a mark failed.
 """
 
 from __future__ import annotations

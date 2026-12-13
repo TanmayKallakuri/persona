@@ -198,16 +198,17 @@ class DreamStore:
         # run_id stores nothing twice.
         return self._object(body, "status", tries=FINISH_JOB_TRIES)
 
-    def kept_sessions_pending(self) -> list:
-        """The kept sessions queued for deletion at Kernel: a list of objects with an id
-        and a profile_name."""
-        pending = self._object({"op": "kept_sessions_pending"}, "pending")["pending"]
+    def kept_sessions_pending(self, after: int = 0) -> list:
+        """The kept sessions queued for deletion at Kernel whose id is above after, oldest
+        first and 100 at most: a list of objects with an id and a profile_name."""
+        pending = self._object({"op": "kept_sessions_pending", "after": after}, "pending")["pending"]
         if not isinstance(pending, list):
             raise DreamStoreError(200, "the reply holds no list of kept sessions")
         return pending
 
     def kept_session_done(self, entry_id: int) -> bool:
-        """Mark one queued kept session as deleted at Kernel. Tried again like finish_job:
+        """Mark one queued kept session as deleted at Kernel. False when it is not marked:
+        the database refuses in an entry's first hour. Tried again like finish_job:
         marking twice changes nothing."""
         reply = self._object(
             {"op": "kept_session_done", "id": entry_id}, "done", tries=FINISH_JOB_TRIES

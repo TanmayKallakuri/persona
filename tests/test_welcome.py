@@ -93,6 +93,7 @@ class WelcomeCase(unittest.TestCase):
             "connection_id": CONNECTION, "site": SITE, "profile_name": PROFILE,
             "status": "new", "allowed_hosts": list(HOSTS),
         })  # fmt: skip
+        self.check_reply: tuple[int, dict] | None = None  # the answer to the check before the save
         self.signin_status = 200
         self.restricted = True
         self.not_confirmed: str | None = None
@@ -115,8 +116,13 @@ class WelcomeCase(unittest.TestCase):
         self.assertEqual((url, token), ("https://backend.invalid/functions/v1/dream", TOKEN))
         self.calls.append(body)
         if body["op"] == "connection_open":
-            self.events.append("connection opened")
-            return self.open_reply[0], json.dumps(self.open_reply[1])
+            if "connection opened" not in self.events:
+                self.events.append("connection opened")
+                return self.open_reply[0], json.dumps(self.open_reply[1])
+            # Asked again before the session is saved: is the connection still there?
+            self.events.append("connection checked")
+            status, reply = self.check_reply or self.open_reply
+            return status, json.dumps(reply)
         self.assertEqual(body["op"], "connection_signin")
         self.events.append("result recorded")
         if self.signin_status != 200:
@@ -139,8 +145,9 @@ class WelcomeCase(unittest.TestCase):
             cdp_url = CDP_URL
 
             def keep(self, profile_name):
-                # The save restarts the browser: Playwright has to be gone by now.
-                case.assertEqual(case.events[-1], "playwright disconnected")
+                # The save restarts the browser: Playwright has to be gone by now. The
+                # connection was checked last, so nothing sits between the check and the save.
+                case.assertEqual(case.events[-2:], ["playwright disconnected", "connection checked"])
                 case.events.append("session kept")
                 if not case.keeps:
                     raise SessionNotKept(409)
@@ -190,8 +197,8 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(
             self.events,
             ["connection opened", "browser started", "playwright connected", "sign-in",
-             "tab sent to about:blank", "playwright disconnected", "session kept",
-             "browser deleted", "result recorded"],
+             "tab sent to about:blank", "playwright disconnected", "connection checked",
+             "session kept", "browser deleted", "result recorded"],
         )  # fmt: skip
         self.assertEqual(self.browser_calls, [(KEY, HOSTS)])  # restricted to the approved hosts
         self.assertEqual(self.kept, [PROFILE])
@@ -243,6 +250,34 @@ class WelcomeTest(WelcomeCase):
         self.tab.context.pages.append(SimpleNamespace(url=f"https://{SITE_HOST}/"))
         self.assertEqual(self.welcome(), 1)
         self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
+
+    def test_a_session_is_never_saved_for_a_connection_that_is_gone(self):
+        """The user may delete everything while the sign-in runs. A session saved after
+        that would stay at Kernel with no owner."""
+        other = {**self.open_reply[1], "connection_id": "c" * 8, "profile_name": "persona-" + "9f" * 16}
+        for name, reply in (
+            ("the account is gone", (400, {"error": "made-up foreign key refusal"})),
+            ("the backend does not answer", (503, {})),
+            ("the connection is another one now", (200, other)),
+            ("the reply names no profile", (200, {"connection_id": CONNECTION})),
+        ):
+            self.setUp()
+            self.check_reply = reply
+            self.assertEqual(self.welcome(), 1, name)
+            self.assertEqual(self.kept, [], name)
+            self.assertNotIn("session kept", self.events, name)
+            self.assertLess(self.events.index("connection checked"), self.events.index("browser deleted"), name)
+            self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept", name)
+            self.assert_nothing_leaked()
+
+    def test_the_connection_is_checked_only_for_a_session_about_to_be_saved(self):
+        self.signed = SignInResult("signin_rejected", rows(5, "signin_rejected"))
+        self.assertEqual(self.welcome(), 1)
+        self.assertNotIn("connection checked", self.events)
+        self.setUp()
+        self.tab = FakeTab(self, moves=False)
+        self.assertEqual(self.welcome(), 1)
+        self.assertNotIn("connection checked", self.events)
 
     def test_a_failed_sign_in_leaves_the_tab_where_it_is(self):
         self.signed = SignInResult("signin_rejected", rows(5, "signin_rejected"))
@@ -377,6 +412,8 @@ class WelcomeTest(WelcomeCase):
         def post(url, token, body):
             self.calls.append(body)
             if body["op"] == "connection_open":
+                if len(self.calls) > 1:
+                    self.events.append("connection checked")
                 return self.open_reply[0], json.dumps(self.open_reply[1])
             return 200, json.dumps({"status": f"Signed In {MARKER}", "stopped": "yes"})
 

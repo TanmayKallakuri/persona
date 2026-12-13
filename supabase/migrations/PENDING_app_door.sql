@@ -15,8 +15,15 @@
 -- 1. The read policies that let a signed-in user select their own rows are dropped, and so
 --    is every table privilege of the signed-in role. Nobody is shown the persona, and the
 --    trace, the danger rows and the site records are the pipeline's own.
--- 2. kept_session_deletions lists the Kernel profiles to delete after their owner deleted
---    everything. The runner deletes them at Kernel: the database cannot.
+-- 2. kept_session_deletions lists the Kernel profiles to delete. A connection's profile
+--    name is queued by a trigger whenever the connection's row is deleted, whichever way
+--    the row goes. The runner deletes the profiles at Kernel: the database cannot.
+-- 3. An entry is not marked done in its first hour. A welcome that was already running
+--    when the user deleted everything could still write its profile after the first
+--    delete at Kernel, so the runner deletes once more after the hour.
+-- 4. site_stops and persona_published get the foreign key to auth.users the other tables
+--    have. Deleting the account is then the whole delete: every row of the user goes with
+--    it, one written while the delete runs too.
 
 drop policy "read own danger ledger" on public.danger_ledger;
 drop policy "read own dreams" on public.dreams;
@@ -40,8 +47,31 @@ create table public.kept_session_deletions (
 comment on table public.kept_session_deletions is
   'Kernel profiles to delete because their owner deleted everything. No user id is kept.';
 alter table public.kept_session_deletions enable row level security;
-revoke all on table public.kept_session_deletions from public, anon, authenticated;
-grant select, insert, update on table public.kept_session_deletions to service_role;
+revoke all on table public.kept_session_deletions from public, anon, authenticated, service_role;
+-- Rows are added only by the trigger below.
+grant select, update on table public.kept_session_deletions to service_role;
+
+create or replace function public.account_connections_forget()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  insert into public.kept_session_deletions (profile_name) values (old.profile_name)
+  on conflict (profile_name) do update set requested_at = now(), done_at = null;
+  return old;
+end;
+$$;
+revoke all on function public.account_connections_forget() from public, anon, authenticated, service_role;
+create trigger account_connections_forget
+  before delete on public.account_connections
+  for each row execute function public.account_connections_forget();
+
+alter table public.site_stops
+  add constraint site_stops_user_id_fkey
+  foreign key (user_id) references auth.users (id) on delete cascade;
+alter table public.persona_published
+  add constraint persona_published_user_id_fkey
+  foreign key (user_id) references auth.users (id) on delete cascade;
 
 create or replace function public.app_state()
 returns jsonb
@@ -93,6 +123,10 @@ declare
   v_opened jsonb;
 begin
   if v_user is null then
+    raise exception 'sign in first';
+  end if;
+  -- A token outlives its account for a while.
+  if not exists (select 1 from auth.users u where u.id = v_user) then
     raise exception 'sign in first';
   end if;
   -- connection_open refuses a site that is not approved or is stopped for the user.
@@ -154,43 +188,30 @@ language plpgsql security definer set search_path = ''
 as $$
 declare
   v_user uuid := (select auth.uid());
-  v_sessions int;
 begin
   if v_user is null then
     raise exception 'sign in first';
   end if;
 
-  -- The kept sessions live at Kernel. Their names are queued before the rows that hold
-  -- them go, and the runner deletes them there.
-  insert into public.kept_session_deletions (profile_name)
-  select c.profile_name from public.account_connections c where c.user_id = v_user
-  on conflict (profile_name) do nothing;
-  get diagnostics v_sessions = row_count;
-
-  delete from public.persona_published where user_id = v_user;
-  delete from public.site_stops where user_id = v_user;
-  delete from public.event_labels where user_id = v_user;
-  delete from public.traits where user_id = v_user;
-  delete from public.trace_steps where user_id = v_user;
-  delete from public.danger_ledger where user_id = v_user;
-  delete from public.dreams where user_id = v_user;  -- its jobs go with it
-  delete from public.events where user_id = v_user;
-  delete from public.account_connections where user_id = v_user;
-  -- The account itself, with its sessions and identities.
+  -- Every table that holds a user's rows has a cascading foreign key to the account, so
+  -- the rows go with it, whenever they were written. The trigger on account_connections
+  -- queues each kept session's profile name as its row goes.
   delete from auth.users where id = v_user;
 
-  return jsonb_build_object('deleted', true, 'kept_sessions_to_delete', v_sessions);
+  return jsonb_build_object('deleted', true);
 end;
 $$;
 
-create or replace function public.kept_sessions_pending()
+-- Read 100 at a time, oldest first. p_after is the last id of the read before, so an
+-- entry that stays queued does not hide the ones behind it.
+create or replace function public.kept_sessions_pending(p_after bigint default 0)
 returns jsonb
 language sql stable security invoker set search_path = ''
 as $$
   select jsonb_build_object('pending', coalesce((
     select jsonb_agg(jsonb_build_object('id', k.id, 'profile_name', k.profile_name) order by k.id)
     from (select id, profile_name from public.kept_session_deletions
-          where done_at is null order by id limit 100) k
+          where done_at is null and id > coalesce(p_after, 0) order by id limit 100) k
   ), '[]'::jsonb));
 $$;
 
@@ -199,7 +220,9 @@ returns jsonb
 language plpgsql security invoker set search_path = ''
 as $$
 begin
-  update public.kept_session_deletions set done_at = now() where id = p_id and done_at is null;
+  -- Not in the entry's first hour: see point 3 at the top.
+  update public.kept_session_deletions set done_at = now()
+  where id = p_id and done_at is null and requested_at <= now() - interval '1 hour';
   return jsonb_build_object('done', found);
 end;
 $$;
@@ -213,7 +236,7 @@ grant execute on function public.app_connect(text) to authenticated;
 grant execute on function public.app_start_dream() to authenticated;
 grant execute on function public.app_delete_everything() to authenticated;
 
-revoke all on function public.kept_sessions_pending() from public, anon, authenticated;
+revoke all on function public.kept_sessions_pending(bigint) from public, anon, authenticated;
 revoke all on function public.kept_session_done(bigint) from public, anon, authenticated;
-grant execute on function public.kept_sessions_pending() to service_role;
+grant execute on function public.kept_sessions_pending(bigint) to service_role;
 grant execute on function public.kept_session_done(bigint) to service_role;

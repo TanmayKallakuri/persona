@@ -136,7 +136,7 @@ Deno.serve(async (req: Request) => {
     case 'kept_sessions_pending':
       // Sent by the runner: the Kernel profiles to delete for users who deleted everything.
       fn = 'kept_sessions_pending'
-      args = {}
+      args = { p_after: value('after') }
       break
     case 'kept_session_done':
       fn = 'kept_session_done'

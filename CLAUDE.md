@@ -40,7 +40,7 @@
     confirm the profile. It is written only by the welcome, after a sign-in the site
     confirmed and with no page of the site left open. It is never downloaded, printed,
     logged or copied anywhere else. It is deleted at Kernel only by
-    `scripts/forget_kept_sessions.py`, for a user who deleted everything. When a
+    `scripts/forget_kept_sessions.py`, for a connection whose row is gone. When a
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code.

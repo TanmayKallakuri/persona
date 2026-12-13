@@ -52,6 +52,17 @@ def _left_the_site(page) -> bool:
         return False
 
 
+def _still_connected(store: DreamStore, user_id: str, site: str, profile_name: str) -> bool:
+    """Whether the user's connection is still there under the same profile name. The user
+    may have deleted everything while the sign-in ran, and a session kept after that
+    would have no owner. A backend that does not answer counts as gone."""
+    try:
+        opened = store.connection_open(user_id, site)
+    except DreamStoreError:
+        return False
+    return opened.get("profile_name") == profile_name
+
+
 def run_welcome(
     config: Config,
     store: DreamStore,
@@ -115,6 +126,8 @@ def run_welcome(
                 try:
                     if not left:
                         raise SessionNotKept()  # a session is never saved with a page open
+                    if not _still_connected(store, user_id, site, profile_name):
+                        raise SessionNotKept()  # a session is never saved for a connection that is gone
                     restricted.keep(profile_name)
                     kept = True
                 except SessionNotKept:
