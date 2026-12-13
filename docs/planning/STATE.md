@@ -788,6 +788,56 @@ DECIDE.
   roles. The choice stays with Phoenix and Sidd.
 - The laptop's `persona` folder is back on `main` at `e3f2eea`, clean.
 
+### "Make sure everything is in place before we plant the models": checked (midnight, 12 to 13 December)
+
+Phoenix, 11:50 pm: asked what is next and which model is best as the orchestrator. Told
+him: today the rule is the best orchestrator because the slot only picks from a list;
+nothing ranks the three for it; asked what he wants it to decide that a rule cannot. NOT
+ANSWERED. 11:54 pm: "make sure eveyrhting is in place before we plant the models".
+
+Checked, all read-only except the test ground's own run:
+
+- **The four model slots.** `models.toml`: one line a role, checked at start-up, the
+  three data roles private-only. Each slot's reply is checked by code. The main slot
+  (`persona/dream.py`: `build_candidates`, `slot_messages`, `ask_main_slot`) is built
+  for a model: code makes the candidates, the model is shown only jobs, states and
+  counts (no page text, no address, no user data), its reply must be a candidate's id or
+  "stop", and anything else falls back to the first candidate and is recorded. A model
+  CAN end a dream early by answering "stop": code does not second-guess that.
+- **The main slot with a model in it: run for the first time.** Added to the test
+  ground (`step-q`, now head `259b802`, pull request 35): three made-up dreams with work
+  left, two calls each. Live just before midnight: all three models 6/6 picks, 0 stops,
+  0 replies replaced. Cost and seconds: DeepSeek $0.0022 / 6, Kimi $0.0378 / 17, GLM
+  $0.0185 / 16. 600 tests, 26 of 26 planted faults. It shows the slot works with a
+  model; it does not show which plans better.
+- **Database.** 17 migrations, last `20261212230607`. 11 tables, row security on every
+  one, 7 policies. No open dream, no running job (10 dreams finished, 10 jobs done, 1
+  failed `signin_rejected`). 167 searches, 59 purchases, 165 labels and 30 traits by
+  `model:deepseek-v4-1-flash`, 7 traits by `sql:behaviour_v1`.
+- **Functions.** `ingest` v4, `persona` v3, `dream` v4, all active. Downloaded on the
+  laptop with the Supabase CLI into a temp folder (removed after) and hashed: each is
+  main's file byte for byte once Windows line endings are set aside.
+- **Security advisor.** Four tables with row security and no policy (meant: only the
+  backend reads them). One warning, leaked-password protection off: the app signs in by
+  emailed code and has no passwords.
+- **GitHub and laptop.** Main `e3f2eea` green. Laptop on `main`, clean, both
+  environments and `.env` present. Tinfoil and Kernel answered tonight.
+
+NOT in place, told to him:
+
+1. Steps N, O, P, Q are not merged, and N and O are not applied. Main still has the old
+   label prompt (searches only). Waits on his "apply".
+2. The stop on `practicesoftwaretesting` is open, so the signed-in reader cannot run,
+   and step L's second half and pull request 31 are still not proven live.
+3. No real site is approved for reading; the sign-in-with-a-code decision is open.
+4. GLM ran past the gateway's 75-second limit five times in one mapper run. If GLM goes
+   into the mapper, that limit needs a decision.
+5. Labels are kept per model (`model:<id>`): a new labeller means labelling all 167
+   searches again once, which is a model run on his data and waits for his word.
+6. Which model goes in which slot. His and Sidd's call. Nothing was changed.
+
+The laptop's `persona` folder is back on `main` at `e3f2eea`, clean.
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
