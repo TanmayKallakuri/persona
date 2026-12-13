@@ -1,0 +1,7 @@
+Your orders
+Order	Placed	Items	Total
+ORD-80255	2026-10-07	3	€46.40
+ORD-77120	2026-11-19	3	$71.58
+ORD-70031	2026-09-02	1	$9.99
+Showing 3 of 3 orders
+Reorder your last purchase with one click
