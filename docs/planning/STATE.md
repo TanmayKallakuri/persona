@@ -644,6 +644,74 @@ far away from the app building because I'll buy an iPhone then".
   phone (Kernel's sign-in page, or the user driving our own restricted browser through
   Kernel's live view).
 
+### Step P reviewed twice and fixed; he asked which models; nothing applied yet (10:05 pm, 12 December)
+
+- **Step P, branch `step-p`, head `fc78ae2`, pull request 34 (draft, base `step-n`).**
+  Three commits: `6ea5a03` (the shell), `853f58f` (first review's fixes), `fc78ae2`
+  (second review's points). GitHub: green on `853f58f`; `fc78ae2` was running when this
+  was written, check it.
+  - Claude Code's first review (`out\review-step-p.txt`): "fix first". Fixed: the README
+    names step N's database change as the first thing needed and both email templates
+    ("Magic link or OTP", "Confirm sign up"); the home screen no longer re-reads on every
+    render and does one thing at a time (a `working` flag, a turn counter, a `missed`
+    counter); a "not signed in" answer no longer signs the phone out; the keyboard's send
+    and done keys are held back while a call runs; "Send a new code"; the session store
+    takes reads and writes in turn, marks what it encrypts and removes what it cannot
+    read; the keychain item is this phone only; the rules test reads every file of the
+    app and no longer fails on Windows line endings. Its claim that `d1db1c7` is not on
+    `origin/step-n` was wrong, and its second review says so.
+  - Claude Code's second review (`out\review-step-p2.txt`): "merge", nothing that must
+    be fixed before a phone. Its four "should fix" points, done in `fc78ae2`:
+    1. On a "not signed in" answer `App.tsx` calls `refreshSession()` and then
+       `getSession()`. The review proposed that a refused renewal ends the session. READ
+       IN THE LIBRARY (auth-js 2.120.0, `_callRefreshToken`): a refused renewal removes
+       the session only when the access token has run out. So an account deleted from
+       somewhere else still shows "We could not confirm your sign-in" until its token
+       runs out, then the sign-in screen. The app deletes no session on a guess. README
+       says so.
+    2. `door.ts`: only HTTP 401, or `PGRST301` to `PGRST303`, is `sign_in_first`. 403
+       with `42501` (a signed-in caller without the privilege) is `unknown`. From
+       PostgREST's own error table (v14): 42501 is 403 if authenticated, else 401.
+    3. `Home.tsx`: a quiet look clears only a message a quiet look set (`quiet` ref).
+    4. `rules.test.ts`: every name the door passes to `call(` is one of the four, no
+       cast to `DoorFunction`, `never` or `any` in `door.ts`, and `auth?.x(` is seen.
+  - Left as they are (in the pull request's text): no time limit on a keychain call that
+    never answers; tab switch during a connect; second-tap guards read state, not a ref;
+    the rules test fails on a documentation link in a comment and on the project id
+    `eas init` writes into `app.json` (WILL BITE when a development build is set up);
+    `@types/node` comes in through another package; `npm audit` lists 22 moderate
+    findings through `minimatch` in the test and build tools, not looked into.
+  - Checked at `fc78ae2`: 100 tests and the type check; 76 of 76 planted faults (two take
+    away both layers that keep a second tap out); the iOS bundle builds. A clean
+    `npm ci` run was done at `853f58f` (96 tests) and not again; GitHub's job does one.
+    NOT checked: never opened on an iPhone; no call to Supabase.
+  - MY SLIP: commit `853f58f` has "Tanmay Kallakuri <noreply@anthropic.com>" as author.
+    I wrote it. A force push to put "Claude" there was refused by auto mode. It was not
+    done another way. He has been told. Do not rewrite it without his word.
+  - The laptop's `persona` folder is back on `main` at `e3f2eea`, clean.
+- **Expo Go and SDK 58: NOT CONFIRMED.** Expo's SDK 58 release note (15 October 2026)
+  says the App Store's Expo Go for SDK 58 comes "within a few weeks", and the store
+  version runs one SDK only. I found no page of Expo's own that says it is out. A
+  third-party listing shows an Expo Go 58.x in early December; that is not proof. If the
+  store's Expo Go is still on 57, the app does not open in it: the ways out are moving
+  `app/` to SDK 57, or `eas go` with a paid Apple account. Check on the phone first.
+- **Phoenix, 9:44 pm: "But you never told me which Llms are we choosing".** True.
+  Answered from `models.toml` on main: `main` = `rule:first_job` (no model),
+  `site_mapper` = `deepseek-v4-1-flash`, `account_reader` = `rule:reader_walk` (no
+  model), `extractor` and `trait_maker` = `deepseek-v4-1-flash`; all through Tinfoil;
+  `kimi-k3-1-pro` and `glm-5-3` are listed and unused. Counted in `trace_steps` at about
+  9:50 pm: `deepseek-v4-1-flash` 280 steps in 24 runs (8 to 12 December);
+  `rule:reader_walk` 162 steps in 8 runs; 113 steps with no model, all code steps
+  (`page_request` 61, the five `signin_` steps 10 each, `session_check` 2); Kimi and GLM
+  zero. Told him: nobody chose, the default went in with the skeleton on 9 December, the
+  orchestrator he pictured as the main model is a rule, and the side-by-side test he
+  wanted before choosing is not built. THE CHOICE IS HIS AND SIDD'S AND IS OPEN.
+- **Still not applied:** `app_door` and `persona_from_purchases`. His go-ahead stands.
+  It waits for his "apply" from a client that shows Supabase's prompt. Read-only
+  `execute_sql` went through at about 9:50 pm with no prompt.
+- **Still to ask (asked again in the 10:05 pm reply):** deploying the `dream` function
+  with its two new ops once step N is applied, and the first traits run after step O.
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
@@ -1235,6 +1303,11 @@ more browsers at once (10 or 150 against 5), longer replays, proxies and audit l
    in the spec's "Encryption research" tab.
 
 Phoenix asked to be told when iOS work starts, because he has to buy an iPhone then.
+He was told on 12 December (9 pm): it has started, order it.
+
+Open decision, his and Sidd's (asked by him on 12 December, 9:44 pm): which model fills
+each role. Today three roles run `deepseek-v4-1-flash` and two run rules. No comparison
+of the candidates on Persona's own work exists.
 
 ## How a step goes
 
