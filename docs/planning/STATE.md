@@ -864,6 +864,61 @@ Phoenix, 12:05 am, quoting the six "not in place" points: "fix all this".
 - NEXT, when he says "apply" and is at the screen: the order is in the section "His
   go-ahead; Supabase's prompt cancelled by his app" above, then 34 and 35.
 
+### Both database changes applied, four pull requests merged, persona republished (about 12:35 am, 13 December)
+
+Phoenix, 12:10 am: "apply". He confirmed both of Supabase's prompts.
+
+- **Step N applied** as `20261213081153_app_door`. Checked in the project: all seven
+  functions match the file by md5 of `prosrc`; 0 policies in `public`; no table
+  privilege for `authenticated` or `anon`; trigger and both foreign keys there; the
+  service role holds `select` on the queue and `update (done_at)` only. Rolled-back check
+  with a made-up account, 14 points as designed (state, connect, a site not approved
+  refused, no site signed in refused, table and queue reads refused, no sign-in refused,
+  delete everything removed the account and queued its one profile, founder's rows
+  unchanged 226/37/1/10/1, deleted account's token refused, queue read, not done in the
+  first hour, a time not changeable). A 15th point (the service role calling
+  `app_state`) was a mistake in my check and proves nothing either way.
+- **Pull request 32 merged** (`2329d1b`). **`dream` function deployed from main**, then
+  downloaded and hashed: it is main's file. `scripts/forget_kept_sessions.py` run once
+  on the laptop: queue 0, exit 0, so the two new ops answer.
+- **Step O applied** as `20261213081536_persona_from_purchases`. All nine functions
+  match by md5; invoker; service role only. Rolled-back check with made-up purchases on
+  `amazon`: 8 items to label, 8 labels stored, publish gave 6 purchases in 4 orders and
+  the three buying traits, order size from the 3 whole orders with 1 left out, UTC days,
+  founder's rows unchanged 226/37/165.
+- **Pull request 33 merged** (`a4d08cf`), **34 merged** (`c4762d7`), **35 merged**
+  (`8064349`). Main is `8064349`. Its app and worker jobs were green and the main job
+  was still running when this was written: CHECK IT.
+- **The traits run, and a fault it found.** `scripts/traits.py` on main, label version
+  3: 5 calls worked, but the fourth reply left 39 of its 40 items unusable. They were
+  stored `unknown`, coverage was 126 of 165, nothing published, stored persona
+  untouched. A stored `unknown` was final, so no later run could have published. By
+  count: all 39 in one call, all had labels under version 2, none had non-ASCII text.
+  WHY that reply came back so was not looked into.
+  - Fix on branch `step-o2`, **pull request 36 (draft, base main, head `95abd89`)**: an
+    item stored `unknown` is sent to the model again on the next run. 577 tests, GitHub
+    green. NOT MERGED: it is not one of the four he named. Asked him.
+  - Run again from that branch on the laptop: 126 already labelled, 38 labelled now, 1
+    sensitive, 0 not labelled; published 7 counted and 30 labelled traits from 154
+    searches, 13 left out. In the project: `persona_published` is version 3; 37 traits
+    (20 interest, 10 brand, 7 behaviour); version 3 labels 152 labelled and 13
+    sensitive. Under version 2 it was 5 sensitive: more is left out now.
+- **Security advisor after it all:** 12 tables with row security and no policy (meant);
+  the four `app_` functions flagged as definer functions a signed-in user can call
+  (meant: that is the app's door); leaked-password protection off (no passwords).
+- **Models, recorded:** `deepseek-v4-1-flash` stays in the mapper, the extractor and the
+  labels, as the comparison supports. The main slot and the signed-in reader stay on
+  their rules. Nothing in `models.toml` changed. He was told it is one line to change.
+- The laptop's `persona` folder is on `main` at `8064349`, clean.
+
+STILL OPEN, his:
+1. Pull request 36: his yes to merge.
+2. The stop on `practicesoftwaretesting`: he signs in by hand and runs `clear_stop.py`.
+3. A real site and account to read; with Sidd, how a user signs in when a site asks for
+   a code.
+4. The phone: iPhone, Expo account, both email templates and who may sign up in the
+   Supabase dashboard, `app/.env` on the laptop.
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
