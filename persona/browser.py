@@ -123,13 +123,15 @@ def _open_not_confirmed(browser) -> str | None:
 
 def _profile_not_confirmed(browser, profile_name: str | None) -> bool:
     """Whether Kernel's reply fails to confirm the profile that was asked for: that one
-    loaded and not written back when the browser ends, or none at all."""
+    loaded and not written back when the browser ends, or none at all. With a profile
+    loaded, the reply has to say in so many words that it is not written back: a reply
+    that leaves that out confirms nothing."""
     profile = getattr(browser, "profile", None)
     if profile_name is None:
         return profile is not None
     if _field(profile, "name") != profile_name:
         return True
-    return getattr(browser, "profile_save_changes", None) not in (False, None)
+    return getattr(browser, "profile_save_changes", None) is not False
 
 
 def _not_confirmed(browser, allowed_hosts: list[str], profile_name: str | None = None) -> str | None:
@@ -171,6 +173,16 @@ def _status_of(error: APIError) -> int | None:
     if isinstance(status, bool) or not isinstance(status, int):
         return None
     return status
+
+
+def _delete(kernel, session_id: str) -> None:
+    """Delete the browser. An error from Kernel on the delete is not raised: it would
+    replace what the job or the welcome ended with, and a stop would be lost with it.
+    Kernel ends a browser that is left by its own timeout."""
+    try:
+        kernel.browsers.delete_by_id(session_id)
+    except APIError:
+        pass
 
 
 def _create_restricted(kernel, allowed_hosts: list[str], profile_name: str | None = None):
@@ -222,7 +234,7 @@ def kernel_browser(
                 )
             yield browser.cdp_ws_url
         finally:
-            kernel.browsers.delete_by_id(browser.session_id)
+            _delete(kernel, browser.session_id)
         return
 
     if not allowed_hosts_ok(allowed_hosts):
@@ -242,7 +254,7 @@ def kernel_browser(
             raise BrowserNotRestricted(what=what)
         yield browser.cdp_ws_url
     finally:
-        kernel.browsers.delete_by_id(browser.session_id)
+        _delete(kernel, browser.session_id)
 
 
 class SigninBrowser:
@@ -283,7 +295,7 @@ def signin_browser(api_key: str, allowed_hosts: list[str]) -> Iterator[SigninBro
             raise BrowserNotRestricted(what=what)
         yield SigninBrowser(kernel, browser.session_id, browser.cdp_ws_url)
     finally:
-        kernel.browsers.delete_by_id(browser.session_id)
+        _delete(kernel, browser.session_id)
 
 
 @contextmanager

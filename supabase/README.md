@@ -260,6 +260,7 @@ Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with ma
 - `job_start` starts an `account_reader` job only when the dream's user has a connection to the site in status `signed_in`, sets the job's `connection_id` and returns the profile name.
 - The trigger on `jobs` sets the connection to `needs_sign_in` when its job ends `failed` with `session_not_signed_in` or `no_kept_session`, and stamps `checked_at` when its job ends `done`. Neither code opens a stop: the site waits for the user, not for a founder.
 - Nothing in the database signs anyone in, and nothing sets a connection back to `signed_in` except a recorded welcome.
+- Migration `20261212230607_stale_job_keeps_a_fresh_sign_in` (from Claude Code's review): the trigger sets `needs_sign_in` only when the job started at or after the connection's last sign-in. A job that was already running when the user signed in again no longer undoes that sign-in. Checked on 12 December 2026 in a rolled-back transaction: a job started after the sign-in set `needs_sign_in`; a job started a minute before it left `signed_in`; the same instant and a connection with no sign-in time both set `needs_sign_in`. The function body in the database matches the file.
 
 Not built: a consent version, an expiry and a way to revoke a connection. They belong with the work that comes before any outsider's data.
 

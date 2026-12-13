@@ -98,6 +98,7 @@ class WelcomeCase(unittest.TestCase):
         self.not_confirmed: str | None = None
         self.connects = True
         self.keeps = True
+        self.fails_on: str | None = None  # a clean-up step that raises
         self.kept: list[str] = []
         self.browser_calls: list[tuple] = []
         self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=self.post)
@@ -149,6 +150,8 @@ class WelcomeCase(unittest.TestCase):
             yield Restricted()
         finally:
             self.events.append("browser deleted")
+        if self.fails_on == "the browser's exit":
+            raise RuntimeError(f"made-up failure with {KEY}")
 
     @contextlib.contextmanager
     def page(self, cdp_url):
@@ -160,6 +163,8 @@ class WelcomeCase(unittest.TestCase):
             yield self.tab
         finally:
             self.events.append("playwright disconnected")
+        if self.fails_on == "the disconnect":
+            raise RuntimeError(f"made-up failure with {CDP_URL}")
 
     def signin(self, page, login, site_host):
         self.assertIs(page, self.tab)
@@ -243,6 +248,48 @@ class WelcomeTest(WelcomeCase):
         self.signed = SignInResult("signin_rejected", rows(5, "signin_rejected"))
         self.assertEqual(self.welcome(), 1)
         self.assertNotIn("tab sent to about:blank", self.events)
+
+    def test_a_blocked_sign_in_is_still_recorded_when_the_clean_up_fails(self):
+        """A result that is lost loses its stop, and the login would be typed again."""
+        for outcome in ("signin_rejected", "captcha"):
+            for failing in ("the disconnect", "the browser's exit"):
+                self.setUp()
+                self.signed = SignInResult(outcome, rows(5, outcome))
+                self.fails_on = failing
+                self.assertEqual(self.welcome(), 1, (outcome, failing))
+                self.assertEqual(len(self.recorded()), 1, (outcome, failing))
+                self.assertEqual(self.recorded()[0]["outcome"], outcome)
+                self.assertEqual(self.recorded()[0]["trace_steps"], rows(5, outcome))
+                self.assertEqual(self.kept, [])
+                self.assert_nothing_leaked()
+
+    def test_a_good_sign_in_whose_clean_up_fails_is_never_called_kept_by_mistake(self):
+        # The disconnect failed: the session is not saved, because the tab may still be open.
+        self.fails_on = "the disconnect"
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
+        # The browser's exit failed after Kernel had confirmed the save: it is kept.
+        self.setUp()
+        self.fails_on = "the browser's exit"
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(self.kept, [PROFILE])
+        self.assertEqual(self.recorded()[0]["outcome"], "signed_in")
+        # The exit failed and Kernel had not confirmed the save: not kept.
+        self.setUp()
+        self.fails_on, self.keeps = "the browser's exit", False
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
+
+    def test_an_error_before_anything_is_typed_is_raised_and_records_nothing(self):
+        def raising(page, login, site_host):
+            raise RuntimeError("made-up failure before the sign-in ended")
+
+        with self.assertRaises(RuntimeError):
+            run_welcome(
+                CONFIG, self.store, self.logins, USER, SITE, browser=self.browser,
+                page=self.page, signin=raising, new_run_id=lambda: RUN, out=self.printed.append,
+            )  # fmt: skip
+        self.assertEqual(self.recorded(), [])
 
     def test_a_session_kernel_did_not_keep_is_recorded_as_not_kept(self):
         self.keeps = False
@@ -377,17 +424,34 @@ class ConnectionOpsTest(unittest.TestCase):
         self.assertIn("this site is stopped", raised.exception.text)
         self.assertNotIn(TOKEN, str(raised.exception))
 
-    def test_a_lost_connection_is_not_tried_again(self):
+    def test_a_result_is_tried_three_times_and_opening_a_connection_once(self):
         calls: list[dict] = []
+        waits: list[float] = []
 
         def post(url, token, body):
             calls.append(body)
             raise httpx.ConnectError("made-up connection failure")
 
-        store = DreamStore("https://backend.invalid/functions/v1/dream", TOKEN, post=post)
+        store = DreamStore(
+            "https://backend.invalid/functions/v1/dream", TOKEN, post=post, sleep=waits.append
+        )
         with self.assertRaises(DreamStoreError):
-            store.connection_signin(CONNECTION, RUN, "signed_in")
+            store.connection_signin(CONNECTION, RUN, "signin_rejected")
+        self.assertEqual((len(calls), len(waits)), (3, 2))
+        self.assertEqual(len({json.dumps(call, sort_keys=True) for call in calls}), 1)  # the same run_id
+        calls.clear()
+        with self.assertRaises(DreamStoreError):
+            store.connection_open(USER, SITE)
         self.assertEqual(len(calls), 1)
+
+    def test_a_result_that_gets_through_on_the_second_try_is_recorded(self):
+        answers = [(503, "{}"), (200, json.dumps({"status": "new", "stopped": True}))]
+        store = DreamStore(
+            "https://backend.invalid/functions/v1/dream", TOKEN,
+            post=lambda url, token, body: answers.pop(0), sleep=lambda seconds: None,
+        )  # fmt: skip
+        self.assertEqual(store.connection_signin(CONNECTION, RUN, "captcha")["stopped"], True)
+        self.assertEqual(answers, [])
 
 
 class Capture(io.StringIO):

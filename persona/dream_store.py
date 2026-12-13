@@ -163,9 +163,9 @@ class DreamStore:
     def state(self, dream_id: str) -> dict:
         return self._call({"op": "state", "dream_id": dream_id})
 
-    def _object(self, body: dict, needed: str) -> dict:
+    def _object(self, body: dict, needed: str, tries: int = 1) -> dict:
         """One op whose 200 reply is an object that holds the needed key."""
-        text = self._send(body)
+        text = self._send(body, tries)
         try:
             reply = json.loads(text)
         except ValueError:
@@ -194,7 +194,9 @@ class DreamStore:
         }
         if trace_steps:
             body["trace_steps"] = trace_steps
-        return self._object(body, "status")
+        # Tried again like finish_job: a result that is lost loses its stop. The same
+        # run_id stores nothing twice.
+        return self._object(body, "status", tries=FINISH_JOB_TRIES)
 
     def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
         """Clear the stop on a site for a user. Returns the number of stops cleared."""
