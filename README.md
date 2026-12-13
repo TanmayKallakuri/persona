@@ -250,27 +250,39 @@ python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 ```
 
-The first makes a user's traits from their stored searches:
+Persona asks no user for an export. What it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
 
-1. It reads the searches, with the label each one already has. Labels are stored per model and label version, so a search labelled on an earlier run is not sent to a model again.
-2. The `trait_maker` role labels the rest in chunks of 40, one call after another, each through the spend guard. From the second chunk on, the model is shown the subjects already in use. Each chunk's labels are stored as soon as it is done: `labelled` with a subject and a brand, `sensitive`, or `unknown`. Nothing about a sensitive search is stored but the fact that it is one.
+The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase:
+
+1. It reads the items, with the label each one already has. Labels are stored per model and label version, so an item labelled on an earlier run is not sent to a model again. A purchase goes to the model as one line, the name of the item.
+2. The `trait_maker` role labels the rest in chunks of 40, one call after another, each through the spend guard. From the second chunk on, the model is shown the subjects already in use. Each chunk's labels are stored as soon as it is done: `labelled` with a subject and a brand, `sensitive`, or `unknown`. Nothing about a sensitive search or purchase is stored but the fact that it is one.
 3. If a call fails, the run ends with `Labelling failed: <code>`. What earlier chunks stored stays, so the next run goes on from there.
-4. If the `labelled` and `sensitive` labels cover less than 80% of the searches read, nothing is published: `Not published: labels cover <n> of <n> searches`.
-5. Otherwise code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and store both kinds together, with the ids of the events behind them. A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. If anything is refused, nothing changes. Each subject and brand also says in how many sittings it came up, where a sitting is a run of searches with no gap longer than 30 minutes; the database counts the sittings and sends each search its number.
+4. If the `labelled` and `sensitive` labels cover less than 80% of the items read, nothing is published: `Not published: labels cover <n> of <n> searches and purchases`.
+5. Otherwise code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and the buying traits and store them all together, with the ids of the events behind them. A search or a purchase is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. A purchase with no name cannot be labelled, so it is left out too. A subject or a brand says how many searches and how many purchases stand behind it. If anything is refused, nothing changes. Each subject and brand also says in how many sittings it came up, where a sitting is a run of searches with no gap longer than 30 minutes; the database counts the sittings and sends each search its number.
 
 A run that publishes prints these five lines:
 
 ```
-Searches read: <n>, already labelled: <n>
+Read: <n> searches and <n> purchases, already labelled: <n>
 Labelled now: <n> in <n> calls, sensitive: <n>, not labelled: <n>
 Subject traits: <n>, brand traits: <n>
-Published: <n> counted and <n> labelled traits from <n> searches, <n> left out
+Published: <n> counted and <n> labelled traits from <n> searches and <n> purchases in <n> orders, <n> left out
 Model: <model id>, tokens <n> in <n> out, cost $<x>
 ```
 
 A backend error prints `The backend refused the call: <status>`. Every failure exits with 1.
 
-The second reads the stored persona and writes one self-contained page: a check view for the founders, showing what the persona holds and which events are behind each line. Its left-out line gives three numbers from the stored persona: the searches a model marked sensitive, those it could not label, and those not labelled yet. Users are never shown it. Both scripts print counts only.
+The second reads the stored persona and writes one self-contained page: a check view for the founders, showing what the persona holds and which events are behind each line. Its left-out line gives three numbers from the stored persona: the searches and purchases a model marked sensitive, those it could not label, and those not labelled yet. Users are never shown it. Both scripts print counts only.
+
+The three buying traits are counted from the purchases alone, from three orders on: how often the user buys, how much is in an order, and on which days. The reader reads an order's date and not its time, so a purchase is in no part of the week and in no sitting. No trait is made from prices yet: the reader keeps a price as the page shows it, with no amount and no currency.
+
+- An order is the page the reader read its items on. A purchase stored with no page address is in none of the three traits, because nothing says which such purchases belong to one order. The eBay reader stores none today.
+- The size of an order is taken only from orders with no stored item left out, and the events behind it are the items of those orders. The others would read smaller than they were. An item the reader could not read on the page is not stored, so an order can still read smaller than it was.
+- The parts of the week on a subject's card say when the person searches. A purchase is counted in none of them.
+- An order whose every item is left out is not counted at all, so the gaps between orders can read longer than they were.
+- The name of an item is text a seller wrote, and one call labels up to 40 lines. A name written to mislead the model could change the label of another line in the same call. What a label can hold is narrow: a subject of one to three plain words, and a brand only when it stands in the item's own name.
+
+No real site has been read yet, so no real purchase is stored: the 59 purchases in the database are from the practice store, and practice sites are left out of every trait. Until a real account is read, a publish counts no buying trait.
 
 The page is written to `out/persona.html` unless `--out` names another path. `out/` is git-ignored: the page holds personal data and never goes into git.
 
