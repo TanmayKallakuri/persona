@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 7:38 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 7:57 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -536,6 +536,40 @@ user account".
   (sign-in typed by code) would need the founders' rewording, and the iPhone's password
   manager cannot fill a field inside a streamed browser.
 - **Step N** still waits for his yes to the database change.
+
+### Step O reviewed by Claude Code and fixed (7:57 pm, 12 December)
+
+- **Pull request 33** (draft, base `step-n`), branch `step-o`, head `043d504`: the build
+  (`568b426`) and the answer to Claude Code's review (`043d504`). Tests on GitHub were
+  green at `568b426`.
+- **Claude Code's review: "fix first".** Must fix: each line of an eBay order would have
+  counted as its own order (the eBay reader stores no `raw_ref`, and the order key fell
+  back to the line). Should fix: an order read smaller than it was when an item was left
+  out; "1 searches and purchases"; "Mostly night" said of a card of purchases; no test
+  that a left-out purchase stays out of what `read` returns.
+- **What changed in answer:**
+  - An order is `site` and `raw_ref`. A purchase with no `raw_ref` is in no buying trait
+    (it still stands behind a subject or a brand).
+  - Under the label scope a purchase is kept only when labelled: one with no name is
+    left out. A search is treated exactly as before (blank words kept, no `keywords`
+    key left out).
+  - `order_size` is counted from orders with no item left out, needs three of those, and
+    says how many it did not measure.
+  - `persona_read` is redefined with UTC days. The local Postgres runs in
+    America/Los_Angeles, which is how the test caught a reader date shown a day early.
+    Supabase's database time zone was not checked; if it is UTC nothing changes there.
+  - Page: the left-out line's singular, "Searched mostly", "Brands by name", the size
+    card's left-out orders.
+- **Checked here at `043d504`:** 575 / 50 / 71; SQL tests 23 (step N's 28 still pass);
+  planted faults 53 of 53 in the SQL, 28 of 28 in the Python and the page.
+- **Written limits of step O** (README): an order whose every item is left out is not
+  counted; a seller-written item name shares a label call with up to 39 other lines;
+  the two `traits_compute_` functions called directly count without the label scope.
+- Claude Code's second review of step O was started at about 7:57 pm: output in
+  `out\review-step-o2.txt`. The laptop's `persona` folder stays on `step-o` until it is
+  read. Then: `git checkout main`.
+- The planted-fault lists are `/tmp/gen/sql_faults_o.py` and `/tmp/gen/py_faults_o.py`
+  (gone with the session).
 
 ## Roles
 
