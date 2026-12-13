@@ -748,6 +748,46 @@ DECIDE.
   without a call; tool calling on a self-hosted Qwen3.8-27B; any small model inside
   Browser Use; the terms were read through a summarising tool.
 
+### The three models compared on our own jobs: step Q built and run live (11:50 pm, 12 December)
+
+- Phoenix, 10:51 pm: by "training" he meant the model that performs the task best, not
+  fine-tuning. 10:53 pm: asked whether Kimi, DeepSeek, maybe Mistral, Gemini and GLM can
+  be used. Told him: Kimi, DeepSeek and GLM are on Tinfoil and usable in any role today;
+  Gemini (closed, Google's servers) and Mistral (not on Tinfoil) are not private, so
+  under `private_only_roles` only the site mapper could use them, with a key from him
+  and a provider added in code. 10:55 pm: "hmm okay go with our top 3".
+- I took that as: the candidates are Kimi, DeepSeek and GLM, now compare them on our
+  own jobs. I TOLD HIM THIS READING at 11:09 pm. He has not objected.
+- **Step Q, branch `step-q`, head `360f180`, pull request 35 (draft, base `step-o`).**
+  `scripts/compare_models.py`, `persona/compare.py`, `tests/test_compare.py`, three new
+  made-up pages and a made-up label set under `tests/fixtures/compare/`, a README
+  section "Comparing models". It stores nothing and reads no user's data. 598 tests in
+  the main suite at `99eba4e` (599 at `360f180`); 20 of 20 planted faults
+  (`/tmp/gen/py_faults_q.py`, gone with the session); GitHub green on `99eba4e`.
+- **Live run on the laptop, 11:04 pm to 11:44 pm, at `99eba4e`.** Outputs in
+  `out\compare-made-up.txt` and `out\compare-mapper.txt`. The full tables are in pull
+  request 35's text. In short:
+  - Extractor (5 made-up pages, 2 calls each): all three 10/10. Cost and seconds:
+    DeepSeek $0.0052 / 10, Kimi $0.0586 / 30, GLM $0.0274 / 18.
+  - Labels (34 made-up items, 2 calls): all three labelled everything, marked every
+    private item, grouped every pair, mixed none. Brands right: DeepSeek 58/58, Kimi
+    56/58, GLM 57/58. Cost and seconds: DeepSeek $0.0090 / 23, Kimi $0.1230 / 47, GLM
+    $0.0470 / 33.
+  - Site mapper (signed out, one run a store):
+    lambdatest-playground: DeepSeek done, 10 steps, $0.0334, 84 s; Kimi done, 23 steps
+    (6 refused), $1.1042, 383 s; GLM done, 14 steps, $0.3552, 217 s.
+    automationexercise: DeepSeek done, 7 steps, $0.0248, 60 s; Kimi FAILED
+    (`record_not_valid`) after 4 steps, $0.2607, 103 s; GLM done, 14 steps, 5 model
+    calls timed out, $0.7148, 1015 s.
+  - Spend after the run: $2.8069 of the $5.00 cap.
+- What it says: the made-up work does not separate the three on quality, only on cost
+  and time. On the mapper DeepSeek did both stores cleanly; Kimi failed one; GLM was
+  slow. ONE RUN EACH: small sample. Why Kimi's record failed was not looked into. The
+  gateway's 75-second call limit counts against GLM, which thinks for long.
+- No role was changed. `models.toml` still has `deepseek-v4-1-flash` in the three
+  roles. The choice stays with Phoenix and Sidd.
+- The laptop's `persona` folder is back on `main` at `e3f2eea`, clean.
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
