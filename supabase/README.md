@@ -265,6 +265,16 @@ Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with ma
 Not built: a consent version, an expiry and a way to revoke a connection. They belong with the work that comes before any outsider's data.
 
 Checked on 12 December 2026 (UTC) in a transaction that was rolled back, with made-up dreams for the founder's user on the practice store: with no connection the site was listed as waiting and a reader job was refused; `connection_open` made one connection and returned the same one again; a failed welcome left it `new` and stored its trace row; `signed_in` moved the site from waiting to reader sites; the job carried the connection's id and the reply named its profile; a job that ended `session_not_signed_in` set `needs_sign_in`, moved the site back to waiting, opened no stop and left no second job to start; a job that ended `done` kept `signed_in`; `no_kept_session` set `needs_sign_in`; `signin_rejected` opened a stop and a new `connection_open` was refused; `captcha` stored one danger row and opened a stop; an unapproved site and an outcome that is no reason code were both refused. After the migration was applied, the five function bodies match this folder's file byte for byte, the two new functions run for the service role only, the table has row level security on with no policy, and there are 0 connections, 213 events, 9 jobs, 8 dreams and 0 stops as before.
+## The app's door (step N)
+
+Migration `app_door`. NOT APPLIED YET: its file is `PENDING_app_door.sql` until it is, and this section's checks are filled in then.
+
+- The seven read policies for the signed-in role are dropped, and that role's table privileges with them. After it, every table is the backend's only.
+- Four functions run for the signed-in role and no other: `app_state`, `app_connect`, `app_start_dream`, `app_delete_everything`. Each is `security definer`, reads the user from `auth.uid()` and raises `sign in first` without one.
+- `app_start_dream` returns the state when a dream is already open, refuses a second start within 24 hours, and refuses when no site is signed in. It opens the dream over the user's signed-in sites that are still approved and not stopped, with twice as many jobs as sites.
+- `app_delete_everything` queues the user's Kernel profile names in `kept_session_deletions`, deletes the user's rows from every table that holds a `user_id`, and deletes the account in `auth.users`.
+- `kept_sessions_pending` and `kept_session_done` are for the runner, through the `dream` endpoint's ops of the same names. They run for the service role only.
+
 ## eBay (step M)
 
 Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.

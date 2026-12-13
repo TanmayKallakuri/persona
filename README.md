@@ -69,6 +69,29 @@ python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
 The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
 It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
 
+## The app's door
+
+The phone app signs the user in with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
+
+| Function | What it does |
+|---|---|
+| `app_state()` | Which sites can be connected, each connection's status, whether a site is paused, and whether a dream is running. Statuses and counts only |
+| `app_connect(site)` | Makes the user's connection to a site. Refused for a site that is not approved or is stopped |
+| `app_start_dream()` | Opens a dream over the user's signed-in sites. One open dream at a time, and one start a day |
+| `app_delete_everything()` | Deletes the user's rows and the user's account |
+
+A signed-in user can read no table directly: not their events, their traits, the trace or the site records. Nobody is shown the persona.
+
+A dream the app opens waits until a runner picks it up. Today that is a founder's laptop: `python scripts/dream.py --user <uuid> --dream <id>`.
+
+The signed-in sessions kept at Kernel are outside the database. When a user deletes everything, the names of their Kernel profiles are queued, and the runner deletes them at Kernel:
+
+```
+python scripts/forget_kept_sessions.py
+```
+
+It prints counts only and exits 1 when anything is left queued. Until it runs, a deleted user's kept session still exists at Kernel.
+
 ## eBay orders
 
 `scripts/import_ebay_orders.py` reads the account holder's own eBay orders through eBay's Trading API (the call `GetOrders`, buyer role) and turns each order line into a `purchased` event. It uses no model, no browser and no worker. eBay gives the last 90 days and no further back.

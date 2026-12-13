@@ -39,7 +39,11 @@
     only into a browser restricted to the site's approved hosts, and Kernel's reply has to
     confirm the profile. It is written only by the welcome, after a sign-in the site
     confirmed and with no page of the site left open. It is never downloaded, printed,
-    logged or copied anywhere else. When a
+    logged or copied anywhere else. It is deleted at Kernel only by
+    `scripts/forget_kept_sessions.py`, for a user who deleted everything. When a
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code.
+16. The phone app reaches the backend only as the signed-in user, through the four `app_`
+    functions. It never holds the ingest token, and no `app_` function takes a user id
+    from its caller. A signed-in user is given no direct read of any table.
