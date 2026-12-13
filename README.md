@@ -205,7 +205,7 @@ Persona asks no user for an export. What it knows about a user comes from what t
 
 The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase:
 
-1. It reads the items, with the label each one already has. Labels are stored per model and label version, so an item labelled on an earlier run is not sent to a model again. A purchase goes to the model as one line, the name of the item.
+1. It reads the items, with the label each one already has. Labels are stored per model and label version, so an item labelled or marked sensitive on an earlier run is not sent to a model again. An item stored as `unknown` is: the model gave nothing usable for it that time, and one bad reply can leave a whole chunk that way. A purchase goes to the model as one line, the name of the item.
 2. The `trait_maker` role labels the rest in chunks of 40, one call after another, each through the spend guard. From the second chunk on, the model is shown the subjects already in use. Each chunk's labels are stored as soon as it is done: `labelled` with a subject and a brand, `sensitive`, or `unknown`. Nothing about a sensitive search or purchase is stored but the fact that it is one.
 3. If a call fails, the run ends with `Labelling failed: <code>`. What earlier chunks stored stays, so the next run goes on from there.
 4. If the `labelled` and `sensitive` labels cover less than 80% of the items read, nothing is published: `Not published: labels cover <n> of <n> searches and purchases`.

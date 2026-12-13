@@ -288,23 +288,27 @@ class TraitsScriptTest(ScriptCase):
         self.assertEqual(
             printed.splitlines()[:3],
             [
-                "Read: 6 searches and 0 purchases, already labelled: 3",
-                "Labelled now: 3 in 1 calls, sensitive: 0, not labelled: 0",
+                "Read: 6 searches and 0 purchases, already labelled: 2",
+                "Labelled now: 4 in 1 calls, sensitive: 0, not labelled: 0",
                 "Subject traits: 1, brand traits: 1",
             ],
         )
+        # The one stored as unknown is asked again with the ones that carry no label.
         ((_, messages),) = self.asked
         self.assertEqual(
             lines_of(messages),
-            [(0, "zorblat lantern small"), (1, "zorblat lantern large"), (2, "zorblat lantern red")],
-        )
-        self.assertEqual([label["id"] for label in store.calls[1][4]], ["id-1", "id-5", "id-6"])
+            [
+                (0, "zorblat lantern small"), (1, "quibblex lantern"), (2, "zorblat lantern large"),
+                (3, "zorblat lantern red"),
+            ],
+        )  # fmt: skip
+        self.assertEqual([label["id"] for label in store.calls[1][4]], ["id-1", "id-2", "id-5", "id-6"])
         # The stored label and the new ones make one trait together.
         traits = store.calls[-1][5]
         self.assertEqual(
             [(t["name"], t["evidence"]) for t in traits],
             [
-                ("interest:camping lanterns", ["id-6", "id-5", "id-1", "id-0"]),
+                ("interest:camping lanterns", ["id-6", "id-5", "id-2", "id-1", "id-0"]),
                 ("brand:zorblat", ["id-6", "id-5", "id-1", "id-0"]),
             ],
         )
@@ -457,16 +461,41 @@ class TraitsScriptTest(ScriptCase):
         (interest, brand) = store.calls[-1][5]
         self.assertEqual(interest["value"]["searches"], 70)
 
-    def test_stored_labels_count_towards_the_coverage_and_unknown_ones_do_not(self):
+    def test_stored_labels_count_towards_the_coverage_and_unknown_ones_are_asked_again(self):
         unknown = {"state": "unknown", "subject": None, "brand": None}
+        # The model gives nothing usable again: the two stay unknown and are stored so.
+        nothing = json.dumps({"labels": []})
         store = FakeStore(searches=many(4, stored()) + many(5, unknown)[4:])
+        code, printed = self.run_script(store, answer=nothing)
+        self.assertEqual(code, 0)
+        self.assertEqual(printed.splitlines()[1], "Labelled now: 0 in 1 calls, sensitive: 0, not labelled: 1")
+        store = FakeStore(searches=many(3, stored()) + many(5, unknown)[3:])
+        code, printed = self.run_script(store, answer=nothing)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            printed.splitlines(),
+            [
+                "Read: 5 searches and 0 purchases, already labelled: 3",
+                "Labelled now: 0 in 1 calls, sensitive: 0, not labelled: 2",
+                "Not published: labels cover 3 of 5 searches and purchases",
+            ],
+        )
+        self.assertEqual(store.names(), ["inputs", "labels"])
+
+    def test_a_chunk_that_came_back_unlabelled_is_labelled_on_the_next_run(self):
+        # One bad reply left most of the items unknown, and nothing could be published.
+        unknown = {"state": "unknown", "subject": None, "brand": None}
+        store = FakeStore(searches=many(2, stored()) + many(8, unknown)[2:])
         code, printed = self.run_script(store)
         self.assertEqual(code, 0)
-        store = FakeStore(searches=many(3, stored()) + many(5, unknown)[3:])
-        code, printed = self.run_script(store)
-        self.assertEqual(code, 1)
-        self.assertEqual(printed.splitlines()[-1], "Not published: labels cover 3 of 5 searches and purchases")
-        self.assertEqual(store.names(), ["inputs"])
+        self.assertEqual(
+            printed.splitlines()[:2],
+            [
+                "Read: 8 searches and 0 purchases, already labelled: 2",
+                "Labelled now: 6 in 1 calls, sensitive: 0, not labelled: 0",
+            ],
+        )
+        self.assertEqual(store.names(), ["inputs", "labels", "publish"])
 
     def test_a_left_out_object_is_printed_as_its_sum(self):
         store = FakeStore(left_out={"sensitive": 1, "unknown": 1, "unlabelled": 3})
