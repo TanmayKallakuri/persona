@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 7:57 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 8:11 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -570,6 +570,30 @@ user account".
   read. Then: `git checkout main`.
 - The planted-fault lists are `/tmp/gen/sql_faults_o.py` and `/tmp/gen/py_faults_o.py`
   (gone with the session).
+
+### Step O: second review says apply; its points fixed (8:11 pm, 12 December)
+
+- **Pull request 33** (draft, base `step-n`) head is `aa5885a`: three commits (`568b426`
+  build, `043d504` first review, `aa5885a` second review). Tests on GitHub were green
+  at `043d504`; the run for `aa5885a` had just started when this was written.
+- **Claude Code's second review: "apply", nothing that must be fixed.** Fixed from it:
+  a subject's slots count searches only; `order_size` keeps the events and the span of
+  the orders it measured; the publish reply's `purchases` are all purchases in the
+  persona.
+- **Checked here at `aa5885a`:** 576 / 50 / 71; SQL tests 23 and step N's 28; planted
+  faults 57 of 57 in the SQL, 29 of 29 in the Python and the page.
+- The laptop's `persona` folder is back on `main` (`e3f2eea`). The reviews are in
+  `out\review-step-o.txt` and `out\review-step-o2.txt`. The local Postgres is stopped.
+- **Order when Phoenix confirms:** step N first (apply `app_door`, rolled-back checks,
+  rename, deploy `dream`, mark pull request 32 ready, merge on his yes), then step O
+  (apply `persona_from_purchases`, rolled-back checks with made-up purchases on a
+  non-practice test site, rename, retarget pull request 33 to `main`, merge on his yes,
+  pull on the laptop). After step O is live the first `scripts/traits.py` run labels all
+  167 searches again under label version 3: that is a model run on his data and waits
+  for his word.
+- **Asked of him this turn:** the yes for step N's database change; and, with Sidd, how
+  the user signs in at the welcome when a site asks for a code (Kernel's sign-in page,
+  or the user driving our own restricted browser through Kernel's live view).
 
 ## Roles
 
