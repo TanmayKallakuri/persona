@@ -919,6 +919,16 @@ STILL OPEN, his:
 4. The phone: iPhone, Expo account, both email templates and who may sign up in the
    Supabase dashboard, `app/.env` on the laptop.
 
+### Pull request 36 merged on his yes (1:25 am, 13 December)
+
+Phoenix, 1:16 am: "Yes" (to: merge pull request 36). Merged as `2554b90`. GitHub green
+on main, all three jobs. The laptop's `persona` folder is on `main` at `2554b90`, clean.
+No pull request is open but 3, the planning branch. Nothing of mine is in flight.
+
+Still his: the stop on `practicesoftwaretesting`; a real site and the sign-in-code
+decision with Sidd; the phone (iPhone, Expo account, the two email templates and who may
+sign up in Supabase, `app/.env`).
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
