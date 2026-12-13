@@ -228,7 +228,8 @@ The second reads the stored persona and writes one self-contained page: a check 
 The three buying traits are counted from the purchases alone, from three orders on: how often the user buys, how much is in an order, and on which days. The reader reads an order's date and not its time, so a purchase is in no part of the week and in no sitting. No trait is made from prices yet: the reader keeps a price as the page shows it, with no amount and no currency.
 
 - An order is the page the reader read its items on. A purchase stored with no page address is in none of the three traits, because nothing says which such purchases belong to one order. The eBay reader stores none today.
-- The size of an order is taken only from orders with no item left out. The others would read smaller than they were.
+- The size of an order is taken only from orders with no stored item left out, and the events behind it are the items of those orders. The others would read smaller than they were. An item the reader could not read on the page is not stored, so an order can still read smaller than it was.
+- The parts of the week on a subject's card say when the person searches. A purchase is counted in none of them.
 - An order whose every item is left out is not counted at all, so the gaps between orders can read longer than they were.
 - The name of an item is text a seller wrote, and one call labels up to 40 lines. A name written to mislead the model could change the label of another line in the same call. What a label can hold is narrow: a subject of one to three plain words, and a brand only when it stands in the item's own name.
 

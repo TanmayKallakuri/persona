@@ -228,7 +228,9 @@ declare
   v_first timestamptz;
   v_last timestamptz;
   v_window tstzrange;
+  v_measured tstzrange;
   v_recent uuid[];
+  v_ids uuid[];
   v_value jsonb;
   v_confidence numeric;
   v_made int := 0;
@@ -285,7 +287,8 @@ begin
   -- an order with no item left out is measured: the others would read smaller than they
   -- were.
   with o as (
-    select b.order_key, count(*) as items, sum(b.units) as units
+    select b.order_key, count(*) as items, sum(b.units) as units,
+           min(b.occurred_at) as first_at, max(b.occurred_at) as last_at
     from public.persona_bought(p_user_id, p_tz) b group by 1
   ), stored as (
     select e.site || ' ' || e.raw_ref as order_key, count(*) as items
@@ -293,7 +296,7 @@ begin
     where e.user_id = p_user_id and e.type = 'purchased' and btrim(coalesce(e.raw_ref, '')) <> ''
     group by 1
   ), whole as (
-    select o.items, o.units from o join stored on stored.order_key = o.order_key
+    select o.* from o join stored on stored.order_key = o.order_key
     where stored.items = o.items
   )
   select count(*),
@@ -306,12 +309,18 @@ begin
            'units_most', max(whole.units),
            'single_item_orders', count(*) filter (where whole.items = 1),
            'single_item_share', round(count(*) filter (where whole.items = 1)::numeric / nullif(count(*), 0), 3)
-         )
-  into v_whole, v_value
+         ),
+         tstzrange(min(whole.first_at), max(whole.last_at), '[]'),
+         -- The events behind it are the items of the orders that were measured.
+         (select array_agg(r.id) from (
+            select b.id from public.persona_bought(p_user_id, p_tz) b
+            where b.order_key in (select w.order_key from whole w)
+            order by b.occurred_at desc, b.id limit 200) r)
+  into v_whole, v_value, v_measured, v_ids
   from whole;
   if v_whole >= 3 then
     insert into public.traits (user_id, name, kind, maker, value, confidence, evidence, time_window)
-    values (p_user_id, 'order_size', 'behaviour', c_maker, v_value, least(1, v_whole / 20.0), v_recent, v_window);
+    values (p_user_id, 'order_size', 'behaviour', c_maker, v_value, least(1, v_whole / 20.0), v_ids, v_measured);
     v_made := v_made + 1;
   end if;
 
@@ -348,6 +357,7 @@ declare
   v_left jsonb;
   v_counted jsonb;
   v_buying jsonb;
+  v_purchases integer;
   v_stored jsonb;
   v_trait jsonb;
   v_label text;
@@ -402,6 +412,8 @@ begin
   perform set_config('persona.label_scope', p_maker || '|' || p_version, true);
   v_counted := public.traits_compute_behaviour(p_user_id, p_tz);
   v_buying := public.traits_compute_buying(p_user_id, p_tz);
+  -- Every purchase in the persona, whether or not its order is known.
+  select count(*) into v_purchases from public.persona_events(p_user_id) e where e.type = 'purchased';
   v_stored := public.traits_store(p_user_id, p_maker, p_traits);
   perform set_config('persona.label_scope', '', true);
 
@@ -414,7 +426,7 @@ begin
   return jsonb_build_object('maker', p_maker,
                             'counted', (v_counted->>'traits')::integer + (v_buying->>'traits')::integer,
                             'stored', v_stored->'stored', 'searches', v_counted->'searches',
-                            'purchases', v_buying->'purchases', 'orders', v_buying->'orders',
+                            'purchases', v_purchases, 'orders', v_buying->'orders',
                             'left_out', v_left);
 end;
 $$;

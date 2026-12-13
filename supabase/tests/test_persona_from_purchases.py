@@ -374,6 +374,13 @@ class PersonaFromPurchases(unittest.TestCase):
             (4, 1, 3),  # not the 5 items that are left of the order of 6
         )
         self.assertEqual(size["confidence"], 0.2)
+        # The events behind it and its span are those of the four orders it measured.
+        evidence = self.one("select evidence::text[] from public.traits where user_id = %s and name = 'order_size'", user)
+        self.assertEqual(sorted(evidence), sorted(ids))
+        read = self.one("select public.persona_read_scoped(%s)", user)
+        stored = {t["name"]: t for t in read["traits"]}
+        self.assertEqual((stored["order_size"]["from"], stored["order_size"]["to"]), ("2026-03-02", "2026-04-12"))
+        self.assertEqual(stored["buying_cadence"]["to"], "2026-04-20")
 
     def test_a_purchase_stored_with_no_page_address_is_in_no_buying_trait(self):
         """Nothing says which such purchases belong to one order. The eBay reader stores
@@ -391,7 +398,9 @@ class PersonaFromPurchases(unittest.TestCase):
         ]  # fmt: skip
         self.label(user, ids)
         reply = self.publish(user)
-        self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (0, 0, 0))
+        # Five purchases are in the persona, and none of them in an order that is known.
+        self.assertEqual((reply["purchases"], reply["orders"], reply["counted"]), (5, 0, 0))
+        self.assertEqual(self.one("select public.traits_compute_buying(%s)", user)["purchases"], 0)
         # They still stand behind a subject.
         trait = {"kind": "interest", "name": "interest:hand tools", "value": {"purchases": 5},
                  "confidence": 0.5, "evidence": ids}  # fmt: skip

@@ -496,6 +496,16 @@ class PurchasesTest(unittest.TestCase):
         # The slot and the sitting are the searches' own: a purchase has neither.
         self.assertEqual((value["slots"], value["busiest_slot"], value["sittings"]), ({"night": 2}, "night", 1))
 
+    def test_a_purchase_stored_with_its_time_is_counted_in_no_slot(self):
+        """Another collector may store a purchase with its time, and the backend then
+        gives it a slot. The slots of a subject still say when the person searches."""
+        items = [search(0, slot="weekday_daytime")] + [bought(n, slot="night") for n in range(1, 10)]
+        (trait,) = traits_from_labels(items, labelled({n: "hand tools" for n in range(10)}))
+        self.assertEqual((trait["value"]["slots"], trait["value"]["busiest_slot"]), ({"weekday_daytime": 1}, "weekday_daytime"))
+        (alone,) = traits_from_labels(items[1:], labelled({n: "hand tools" for n in range(9)}))
+        self.assertEqual(alone["value"]["slots"], {})
+        self.assertNotIn("busiest_slot", alone["value"])
+
     def test_two_purchases_and_a_search_reach_the_three_an_interest_needs(self):
         items = [bought(0), bought(1), search(2)]
         self.assertEqual(traits_from_labels(items, labelled({0: "a", 1: "a"})), [])

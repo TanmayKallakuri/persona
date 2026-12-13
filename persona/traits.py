@@ -175,9 +175,10 @@ def labels_from_reply(reply: object, items: list) -> Labels:
 
 
 def _slots(items: list, members: list[int]) -> dict[str, int]:
-    """How many of the group's items fell in each slot. An item with no slot, or with any
-    other text there, is counted in none. Slots with no item are left out."""
-    found = [items[i].get("slot") for i in members]
+    """How many of the group's searches fell in each slot. A search with no slot, or with
+    any other text there, is counted in none, and so is every purchase: the slots say when
+    the person searches. Slots with no search are left out."""
+    found = [items[i].get("slot") for i in members if not _bought(items[i])]
     counts = {slot: sum(1 for value in found if isinstance(value, str) and value == slot) for slot in SLOTS}
     return {slot: number for slot, number in counts.items() if number}
 
