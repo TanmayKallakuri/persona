@@ -736,7 +736,7 @@ DECIDE.
 - Browser Use's own benchmark (29 October 2026): Kimi K3.1 Pro 76.7 at $1.89 a task,
   DeepSeek V4.1 Flash 75.0 at 22 cents. No self-hostable model is on that board.
 - A model per user is not supported at our data size: retrieval +14.92%, per-user LoRA
-  +1.07% in the one head-to-head found. The persona as data (statistics, text
+  +1.07% in the clearest head-to-head found (other comparisons point the same way). The persona as data (statistics, text
   propositions, retrieval) fed to a shared model is what the evidence backs.
 - The deciding cost is hosting: the cheapest self-serve attested GPU found for our own
   weights is Phala's H200 at $5.50 an hour with a 24-hour minimum, about $4,000 a month
