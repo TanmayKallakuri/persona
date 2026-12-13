@@ -838,6 +838,32 @@ NOT in place, told to him:
 
 The laptop's `persona` folder is back on `main` at `e3f2eea`, clean.
 
+### "fix all this": the apply waited two minutes for his confirm and got none (12:15 am, 13 December)
+
+Phoenix, 12:05 am, quoting the six "not in place" points: "fix all this".
+
+- **Point 1.** Checked first: no stop or published row lacks its user, 1 user, 0 `app_`
+  functions, 7 policies. Sent `apply_migration` `app_door` once, with the file's exact
+  text. It timed out after 120 s: "The server asked the user a question, and no answer
+  came before the time limit. Do not call this tool again in this turn." Checked after:
+  NOTHING RAN (0 `app_` functions, 7 policies, no queue table, last migration
+  `20261212230607`). This time the prompt stayed up, so he was on an app that shows it
+  and did not press confirm in time. Not sent again, not done another way.
+- **HOW I READ "fix all this", told to him:** once he answers the prompt it covers
+  applying both changes, merging pull requests 32, 33, 34 and 35, deploying the `dream`
+  function with its two new ops, and the one traits run after step O (his 167 searches
+  labelled again under label version 3 by the same model). If he objects to any of
+  these, that one is off.
+- **Points 2 and 3 are his.** Rule 14: only a founder clears a stop. A real site and the
+  sign-in-code decision are founders' calls.
+- **Points 4, 5, 6, settled with no change:** the comparison picks
+  `deepseek-v4-1-flash` for the mapper, the extractor and the labels, which is what
+  `models.toml` has. So GLM's 75-second question does not come up and no labeller change
+  forces a relabel. The main slot stays on `rule:first_job`. Told him it is one line if
+  he and Sidd want it different.
+- NEXT, when he says "apply" and is at the screen: the order is in the section "His
+  go-ahead; Supabase's prompt cancelled by his app" above, then 34 and 35.
+
 ## Roles
 
 - Phoenix and his co-founder Sidd make the product calls.
