@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 8:11 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 12 December 2026, 9:12 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -596,6 +596,53 @@ user account".
 - **Asked of him this turn:** the yes for both database changes and both merges; and, with Sidd, how
   the user signs in at the welcome when a site asks for a code (Kernel's sign-in page,
   or the user driving our own restricted browser through Kernel's live view).
+
+### His go-ahead; Supabase's prompt cancelled by his app; the iPhone app's shell built (9:12 pm, 12 December)
+
+Phoenix, 8:52 pm: "Go ahead" (to: apply both database changes and merge pull requests
+32 and 33 once each is applied and checked). He interrupted that message and asked: "How
+far away from the app building because I'll buy an iPhone then".
+
+- **Told him:** app building starts with the next step; a first build on a phone is about
+  a day of work away; order the iPhone now. From Expo's own blog (2 November 2026): an
+  Expo app runs on an iPhone through Expo Go for free, with no Apple account; the $99
+  program is needed for TestFlight, Sign in with Apple, push and the App Store. Expo Go
+  needs the CLI and the phone signed in to the same Expo account.
+- **The database change did NOT go through.** `apply_migration` for `app_door` was sent
+  twice at about 8:57 pm. Both times: "The client cancelled this confirmation 0.5 s
+  after it was sent. Nothing was run." Checked after: last migration `20261212230607`,
+  7 policies, no `app_` function, no queue table. The app he was on cancels Supabase's
+  prompt by itself. I did not send it a third time and did not go around it. Told him to
+  say "apply" when he is on what he used at about 5:05 pm, where the prompt stayed up.
+  HIS GO-AHEAD FOR BOTH CHANGES AND BOTH MERGES STANDS: on "apply", send `app_door`,
+  then `persona_from_purchases`, each followed by its rolled-back checks, the rename,
+  and its merge.
+- Not done on his go-ahead and still to ask: deploying the `dream` function with its two
+  new ops (not named in the question he answered), and the first traits run after step O
+  (a model run on his data).
+- **Step P, branch `step-p`, head `6ea5a03`, pull request 34 (draft, base `step-n`):
+  the iPhone app's shell.** `app/`: Expo SDK 58, React Native 0.88, TypeScript.
+  - Sign in by emailed code (`src/auth.ts`, `screens/SignIn.tsx`); sites and dream
+    (`screens/Home.tsx`); sign out and delete everything (`screens/Account.tsx`).
+  - `src/door.ts` is the only caller of the backend: the four `app_` functions.
+    `src/config.ts` refuses any key that is not `sb_publishable_`. `src/sessionStore.ts`
+    encrypts the session (AES-256-CTR, new key each write, key in the keychain).
+  - Rule 17 in `CLAUDE.md`; README section "The iPhone app"; a third job in
+    `.github/workflows/tests.yml` (Linux: `npm ci`, `tsc --noEmit`, `npm test`).
+  - Checked here: 63 tests, type check, a clean `npm ci`; 34 of 34 planted faults; the
+    app bundles for iOS (684 modules); four screens rendered in a browser with made-up
+    data and sent to him as a picture.
+  - NOT checked: never opened on an iPhone; no call to Supabase.
+  - `npx expo install` cannot reach `api.expo.dev` from this session. Versions came from
+    `node_modules/expo/bundledNativeModules.json`. Run `npx expo-doctor` on the laptop.
+  - Before the first sign-in, in the Supabase dashboard (his to do): the email template
+    has to show `{{ .Token }}`; who may sign up.
+  - Claude Code's review was started at about 9:12 pm: `out\review-step-p.txt`. The
+    laptop's `persona` folder is on `step-p` for it. Put it back on `main` afterwards.
+  - The planted-fault list is `/tmp/gen/app_faults.py` (gone with the session).
+- **Next in the app, blocked on the founders' decision:** signing in to a site from the
+  phone (Kernel's sign-in page, or the user driving our own restricted browser through
+  Kernel's live view).
 
 ## Roles
 
