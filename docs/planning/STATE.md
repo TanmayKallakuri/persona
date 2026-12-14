@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 1:52 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 2:43 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1077,6 +1077,24 @@ DeepSeek runs the site mapper, extractor and labeller on main; the orchestrator 
 account reader are rules; Kimi and GLM are listed and one line away. Expo's docs: on a Mac
 with Xcode, `npx expo start` then `i` opens the iOS Simulator and installs the matching
 Expo Go. His macOS version is not known. The Mac is not connected to this session.
+
+### The MacBook, looked at (2:43 pm, 14 December)
+
+Phoenix, 2:42 pm: "this is the message form ther macbook". From then this chat is linked to
+the MacBook (`tanmays-macbook-pro-local-claude-personal`) and NOT to the Windows laptop, so
+the welcome and the dream, which run on the Windows laptop, cannot be run from here until
+it is linked again. He has not answered the merge question for pull request 37.
+
+Read-only look through Desktop Commander on the Mac: macOS 27.2.1, Apple M5, 16 GB,
+758 GB free. Xcode 27.2 is installed. NO iOS simulator runtime is installed (0 iPhone
+simulators). Node v26.13.1 (mise), npm 11.20.0, git 2.56.1, `gh` signed in. No watchman.
+No clone of the repository. No folder is connected to the session.
+
+To test the app in the simulator it still needs: the iOS simulator runtime (a download
+from Apple through Xcode, size not confirmed), a clone of the repository, `npm ci` in
+`app/`, `app/.env`, the two Supabase email templates and the sign-up limit, then
+`npx expo start` and `i`. Nothing was downloaded, installed or written on the Mac. Asked
+him for his word before any of it.
 
 ## Roles
 
