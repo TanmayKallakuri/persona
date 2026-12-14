@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 13 December 2026, 11:58 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 13 December 2026, 11:54 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -950,7 +950,7 @@ text-wrap estimate, not by rendering.
 The unanswered question to him still stands: what should the orchestrator decide that a
 fixed rule can't?
 
-### Stop cleared, welcome signed in, dream FAILED at the tab check (11:50 pm, 13 December)
+### Stop cleared, welcome signed in, dream FAILED at the tab check (11:49 pm, 13 December)
 
 Phoenix ran `clear_stop.py` himself at 11:46 pm ("Cleared: 1"; stop 3 has `cleared_at`,
 `cleared_by` founder). Whether he signed in by hand first is not known. Laptop: `main` at
