@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 12:20 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 1:52 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1032,6 +1032,51 @@ Claude Code has not reviewed it.
   adjust the wait if the waited save still brings a page back; start Claude Code's review
   of the diff; fix; mark the pull request ready; Phoenix's yes to merge; Phoenix clears
   stop 4; one welcome, one dream. Put the laptop back on `main` after.
+
+### Step R checked live and reviewed, pull request 37 READY, waiting for his yes (1:52 pm, 14 December)
+
+Phoenix, 1:32 pm: "go ahead". Read as: run the check script and Claude Code's review. Not
+read as a yes to merge. The laptop was on battery the whole time (it sleeps after two
+minutes idle on battery), so each command asked Windows to stay awake while it ran
+(`SetThreadExecutionState`, for that process only).
+
+- **Live check, first version (`a5562ff`, with `start_url`), exit 0:** saved at once: 1 web
+  page after the save, load 0. Saved after 6 s: 0, load 0. So the page comes back when the
+  save is made at once and not after the wait, and `start_url` hid the page of the first.
+- **Claude Code, first review: HOLD.** Must-fix: `start_url` hides a restored tab from the
+  reading job's tab check, so a `signed_in` connection with a profile that reopens the
+  site would be read with no way to see whether that page loaded before the page block.
+  Four should-fix: a dropped browser reads as blank in the look; no test that the look
+  uses the URL `keep()` set; README said five looks, the code does six; no test for the
+  check's `NoKeptSession` branch.
+- **Fixed in `425a683`:** no `start_url` at all (the reader's browser is as on main, and
+  its tab check sees the saved tabs); `tab_gone` at every look; tests for all of it, one on
+  a real browser (after a drop: tab closed, tab list empty, address still `about:blank`);
+  the check exits 0 on the waited round alone; README.
+- **Live check again on `425a683`, 1:46 pm, exit 0:** saved at once: 1 after the save, load
+  starts with 1. Saved after 6 s: 0, load starts with 0. Page block set in both loads.
+- **Claude Code, second review: MERGE**, no must-fix, no should-fix. Its note: "no dream
+  unless the welcome ends signed_in" is procedure, not code; the worst case is another
+  stop, nothing is read. Its database proposal (`connection_signin` moves a `signed_in`
+  connection to `needs_sign_in` on `session_not_kept`) is NOT built: it needs a migration
+  and Phoenix's confirmation. Review files on the laptop: `out\review-step-r.txt`,
+  `out\review-step-r2.txt`.
+- `tests` 626, `tests_browser` 51, planted faults 39 of 39, GitHub green on all three jobs
+  at `425a683`. Pull request 37 is marked ready, mergeable. The laptop is back on `main`
+  `2554b90`, clean.
+- At Kernel there is now one throwaway profile, `persona-` plus 32 zeros, holding a
+  signed-out visit to lambdatest-playground's front page. Nothing deletes it.
+- The practice store's connection is `signed_in` with the profile saved at once on
+  13 December, so a dream before a new welcome would stop the site again (`tab`).
+- **Next:** Phoenix's yes to merge pull request 37 by name; merge; pull `main` on the
+  laptop; Phoenix clears stop 4; one welcome; if `signed_in`, one dream.
+
+Phoenix, 1:35 pm, while this ran: asked whether the models are in the pipeline, and
+whether the app can be tested on his MacBook in Xcode before he buys an iPhone. Answered:
+DeepSeek runs the site mapper, extractor and labeller on main; the orchestrator and the
+account reader are rules; Kimi and GLM are listed and one line away. Expo's docs: on a Mac
+with Xcode, `npx expo start` then `i` opens the iOS Simulator and installs the matching
+Expo Go. His macOS version is not known. The Mac is not connected to this session.
 
 ## Roles
 
