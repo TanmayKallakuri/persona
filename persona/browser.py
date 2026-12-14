@@ -3,7 +3,9 @@ Also the one place that connects Playwright to that browser, for the welcome sig
 code and for the check of a kept session.
 
 A kept session is a Kernel profile named for a connection. It is loaded only into a
-restricted browser, and it is written only by keep(), after a welcome sign-in."""
+restricted browser, and it is written only by keep(), after a welcome sign-in. The one
+other caller of keep() is scripts/kept_tab_check.py, signed out, on a throwaway profile
+whose name no connection can have."""
 
 from __future__ import annotations
 
@@ -21,9 +23,8 @@ from persona.guards import allowed_hosts_ok
 # The name of a connection's Kernel profile: fixed by the database when the connection is made.
 PROFILE_NAME = re.compile(r"persona-[0-9a-f]{32}")
 
-# Where a browser that loads a kept session starts. Kernel restores a profile's saved tabs
-# unless it is given a page to start on, and a restored tab would open the site before the
-# page block is set.
+# The page a tab is moved to before a session is kept. Kernel restores the tabs a profile
+# was saved with, so a kept session is saved with its tab here and not on the site.
 BLANK_PAGE = "about:blank"
 
 
@@ -142,9 +143,7 @@ def _profile_not_confirmed(browser, profile_name: str | None) -> bool:
 def _not_confirmed(browser, allowed_hosts: list[str], profile_name: str | None = None) -> str | None:
     """For a restricted browser: the fixed word for what Kernel's reply does not confirm,
     or None when it confirms the host list, no proxy, no stealth, no solver, no challenge
-    handling and the profile that was asked for. With a profile, a reply that names a page
-    to start on has to name the blank one; a reply that names none is accepted, because the
-    reading job looks at the tabs itself before anything is read."""
+    handling and the profile that was asked for."""
     if getattr(browser, "stealth", None) is not False:
         return "stealth"
     if getattr(browser, "proxy_id", None) is not None:
@@ -170,9 +169,6 @@ def _not_confirmed(browser, allowed_hosts: list[str], profile_name: str | None =
         return "allowed_hosts"
     if _profile_not_confirmed(browser, profile_name):
         return "profile"
-    start_url = getattr(browser, "start_url", None)
-    if profile_name is not None and start_url not in (None, BLANK_PAGE):
-        return "start_url"  # the reply names another page to start on
     return None
 
 
@@ -205,8 +201,9 @@ def _create_restricted(kernel, allowed_hosts: list[str], profile_name: str | Non
     if profile_name is not None:
         # Loaded, and not written back when the browser ends.
         asked["profile"] = {"name": profile_name, "save_changes": False}
-        # Started on a blank page: the tabs the profile was saved with are not restored.
-        asked["start_url"] = BLANK_PAGE
+        # No page to start on is asked for. Kernel would then discard the tabs the profile
+        # was saved with, and the reading job could no longer see that one of them was a
+        # page of the site that loaded before the page block was set.
     try:
         # No stealth argument: it is deprecated and cannot sit beside the solver setting.
         return kernel.browsers.create(**asked)
@@ -225,9 +222,9 @@ def kernel_browser(
     is raised. With no allowed_hosts the browser is not restricted (mapping jobs).
 
     With profile_name the connection's kept session is loaded into the restricted browser,
-    which is asked to start on a blank page. Nothing the browser does is written back to
-    it. NoKeptSession is raised when Kernel holds no profile of that name. A profile is
-    never loaded into a browser with no host list."""
+    with the tabs it was saved with. Nothing the browser does is written back to it.
+    NoKeptSession is raised when Kernel holds no profile of that name. A profile is never
+    loaded into a browser with no host list."""
     if profile_name is not None:
         if allowed_hosts is None:
             raise ValueError("a kept session is loaded only into a restricted browser")

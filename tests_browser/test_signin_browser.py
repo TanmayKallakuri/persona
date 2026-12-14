@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 from persona import signin
 from persona.login_store import Login
 from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
+from persona.welcome import tab_gone
 
 HOST = "shop.test"
 OTHER = "other.test"
@@ -335,6 +336,35 @@ class SessionCheckBrowserTest(BrowserCase):
         # The page's own beacon is the only thing posted: the check pressed and typed nothing.
         posts = [(host, path) for host, path, text in self.requests if text]
         self.assertEqual(posts, [(HOST, "/track")])
+
+
+class GoneTabTest(unittest.TestCase):
+    def test_a_tab_whose_browser_dropped_the_connection_is_gone_and_still_reads_blank(self):
+        """Step R, from Claude Code's review. The welcome looks at the tabs of the browser
+        Kernel restarted. If that browser drops the connection, its tab is closed and still
+        gives the blank address it had, so the address alone would read as a blank start."""
+        import socket
+        import time
+
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = _playwright.chromium.launch(
+            headless=True, channel="chrome", args=[f"--remote-debugging-port={port}"]
+        )
+        try:
+            client = _playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+            context = client.contexts[0]
+            page = context.pages[0] if context.pages else context.new_page()
+            self.assertIs(tab_gone(page), False)
+            self.assertIs(web_page_open(page), False)
+        finally:
+            server.close()
+        deadline = time.monotonic() + 10
+        while not tab_gone(page) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertIs(tab_gone(page), True)
+        self.assertIs(web_page_open(page), False)  # the address it had: it proves nothing
 
 
 if __name__ == "__main__":

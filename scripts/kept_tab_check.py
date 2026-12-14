@@ -12,11 +12,13 @@ It does twice what the welcome does after a sign-in, once saving at once and onc
 the welcome's wait: open the page in a restricted browser, move the tab to a blank page,
 save the browser to the profile, and count the web pages the restarted browser brings
 back. After each save it loads the profile the way a reading job does, sets the page
-block, opens nothing, and counts the web pages the browser starts with.
+block, opens nothing, and counts the web pages the browser starts with. A reading job
+refuses to read when that count is not 0.
 
 It prints four lines of counts and fixed words. It never prints the connection URL, a
 key or an error body. Exit 0 means: the save after the wait brought back no web page, and
-both loads started with the page block set and no web page.
+the load after it started with the page block set and no web page. The round that saves
+at once is there to compare: it is expected to bring a web page back.
 """
 
 from __future__ import annotations
@@ -39,7 +41,13 @@ from persona.guards import host_of
 from persona.mapping import SITES
 from persona.page_guard import PageGuardError, page_guard
 from persona.signin import web_pages
-from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, left_the_site
+from persona.welcome import (
+    RESTORE_LOOK_SECONDS,
+    RESTORE_LOOKS,
+    SETTLE_SECONDS,
+    left_the_site,
+    tab_gone,
+)
 
 SITE = "lambdatest-playground"  # a practice store nobody signs in to with Persona
 # The throwaway profile. A connection's profile is named for a random id, which is never
@@ -51,10 +59,14 @@ UNEXPECTED = "The check stopped on an unexpected error: {}."
 
 def most_web_pages(page, wait: Callable[[float], Any]) -> int:
     """The most tabs that showed a web page at any one of the looks. A tab the browser
-    brings back can take a moment to show its address."""
-    most = web_pages(page)
-    for _ in range(RESTORE_LOOKS):
-        wait(RESTORE_LOOK_SECONDS)
+    brings back can take a moment to show its address. A tab that is gone means the
+    browser dropped the connection, and nothing was seen."""
+    most = 0
+    for look in range(RESTORE_LOOKS + 1):
+        if look:
+            wait(RESTORE_LOOK_SECONDS)
+        if tab_gone(page):
+            raise BrowserConnectError("The browser dropped the connection.")
         most = max(most, web_pages(page))
     return most
 
@@ -151,15 +163,15 @@ def run_check(
             if not saved["saved"]:
                 good = False
                 continue
-            if settle > 0 and saved["after"] != 0:
-                good = False  # the welcome's wait did not give a blank start
             loaded = load_round(api_key, hosts, CHECK_PROFILE, loader, page, guard, wait)
             out(
                 f"Loaded as a reading job does: page block set {_yes(loaded['block'])}, web "
                 f"pages at the start: {_count(loaded['start'])}"
             )
-            if not loaded["block"] or loaded["start"] != 0:
+            if not loaded["block"]:
                 good = False
+            if settle > 0 and (saved["after"] != 0 or loaded["start"] != 0):
+                good = False  # the welcome's wait did not give a blank start
     except BrowserNotRestricted as error:
         out(NOT_CONFIRMED)
         what = getattr(error, "what", None)

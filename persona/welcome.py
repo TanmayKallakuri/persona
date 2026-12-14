@@ -46,7 +46,7 @@ _CODE = re.compile(r"[a-z0-9_]{1,40}")
 # new place into its profile. A save made sooner can keep the tab on the site's page.
 SETTLE_SECONDS = 6.0
 # The save restarts the browser with the tabs the profile now holds. The welcome looks at
-# them this many times, this far apart.
+# them once, and then this many more times, this far apart.
 RESTORE_LOOKS = 5
 RESTORE_LOOK_SECONDS = 1.0
 
@@ -73,18 +73,26 @@ def left_the_site(
         return False
 
 
+def tab_gone(page) -> bool:
+    """Whether the tab is closed, as it is when the browser it belongs to has dropped the
+    connection. A closed tab still gives the last address it had, so it proves nothing."""
+    closed = getattr(page, "is_closed", None)
+    return bool(closed()) if callable(closed) else False
+
+
 def _starts_blank(page: Callable, cdp_url: str, wait: Callable[[float], Any]) -> bool:
     """Whether the session that was just kept starts with no web page open. The save
     restarted this browser with the tabs the profile now holds, so the tabs it shows are
     the tabs a browser that loads the profile would restore. A tab that shows a web page
-    at any look, or a browser that cannot be reached, counts as not blank."""
+    at any look, a tab that is gone, or a browser that cannot be reached, counts as not
+    blank."""
     try:
         with page(cdp_url) as restored:
             for _ in range(RESTORE_LOOKS):
-                if web_page_open(restored):
+                if tab_gone(restored) or web_page_open(restored):
                     return False
                 wait(RESTORE_LOOK_SECONDS)
-            return not web_page_open(restored)
+            return not (tab_gone(restored) or web_page_open(restored))
     except Exception:
         return False
 

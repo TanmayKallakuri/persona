@@ -8,7 +8,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from persona.browser import PROFILE_NAME, BrowserConnectError, BrowserNotRestricted, SessionNotKept
+from persona.browser import (
+    PROFILE_NAME,
+    BrowserConnectError,
+    BrowserNotRestricted,
+    NoKeptSession,
+    SessionNotKept,
+)
 from persona.page_guard import PageGuardError
 from persona.welcome import RESTORE_LOOKS, SETTLE_SECONDS
 
@@ -24,7 +30,7 @@ PAGE = "https://ecommerce-playground.lambdatest.io/"
 HOSTS = ["ecommerce-playground.lambdatest.io"]
 GOOD_LINES = [
     "Saved at once: page opened yes, tab moved yes, saved yes, web pages after the save: 1",
-    "Loaded as a reading job does: page block set yes, web pages at the start: 0",
+    "Loaded as a reading job does: page block set yes, web pages at the start: 1",
     f"Saved after {SETTLE_SECONDS:g} s: page opened yes, tab moved yes, saved yes, "
     "web pages after the save: 0",
     "Loaded as a reading job does: page block set yes, web pages at the start: 0",
@@ -49,12 +55,18 @@ class KeptTabCheckTest(unittest.TestCase):
         self.opens = True  # whether the store's page opens
         self.keeps = True
         self.block_sets = True
+        self.block_fails_on: set[int] = set()  # the loads, counted from 1, whose block fails
+        self.loads = 0
         self.reconnects = True
         self.not_restricted: str | None = None
         # The web pages the restarted browser brings back: after a save at once, and after
         # a save made after the wait.
         self.brought_back = {0.0: 1, SETTLE_SECONDS: 0}
-        self.starts_with = 0  # the web pages a browser that loads the profile starts with
+        # The web pages a browser that loads the profile starts with. None: the ones the
+        # last save brought back, as Kernel does.
+        self.starts_with: int | None = None
+        self.gone_after_the_save = False  # the restarted browser dropped the connection
+        self.holds_a_profile = True
         self.addCleanup(self.assert_nothing_leaked)
 
     def assert_nothing_leaked(self):
@@ -93,6 +105,8 @@ class KeptTabCheckTest(unittest.TestCase):
     @contextlib.contextmanager
     def loader(self, api_key, hosts, profile_name):
         self.assertEqual((api_key, hosts, profile_name), (KEY, HOSTS, NAME))
+        if not self.holds_a_profile:
+            raise NoKeptSession()
         self.events.append("profile loaded")
         self.loading = True
         try:
@@ -104,7 +118,8 @@ class KeptTabCheckTest(unittest.TestCase):
     @contextlib.contextmanager
     def guard(self, cdp_url):
         self.assertEqual(cdp_url, CDP_URL)
-        if not self.block_sets:
+        self.loads += 1
+        if not self.block_sets or self.loads in self.block_fails_on:
             raise PageGuardError()
         self.events.append("block set")
         yield SimpleNamespace()
@@ -117,12 +132,15 @@ class KeptTabCheckTest(unittest.TestCase):
     @contextlib.contextmanager
     def page(self, cdp_url):
         self.assertEqual(cdp_url, CDP_URL)
+        held = self.brought_back[self.settle] if hasattr(self, "settle") else 0
         if getattr(self, "loading", False):
-            tab = self.tabs(self.starts_with)
+            tab = self.tabs(held if self.starts_with is None else self.starts_with)
         elif getattr(self, "saved_in_this_browser", False):
             if not self.reconnects:
                 raise BrowserConnectError("Could not connect to the Kernel browser.")
-            tab = self.tabs(self.brought_back[self.settle])
+            tab = self.tabs(held)
+            if self.gone_after_the_save:
+                tab.is_closed = lambda: True
         else:
             tab = Tab(self)
         self.events.append("playwright connected")
@@ -194,13 +212,25 @@ class KeptTabCheckTest(unittest.TestCase):
         self.assertEqual(self.run_check(), 1)
         self.assertTrue(self.printed[2].endswith("web pages after the save: 2"))
 
-    def test_a_load_that_starts_on_a_web_page_is_exit_1(self):
+    def test_a_load_after_the_waited_save_that_starts_on_a_web_page_is_exit_1(self):
         self.starts_with = 1
         self.assertEqual(self.run_check(), 1)
-        self.assertIn(
+        self.assertEqual(
+            self.printed[3],
             "Loaded as a reading job does: page block set yes, web pages at the start: 1",
-            self.printed,
         )
+        # After the save at once a web page at the start is what is expected: exit 0 above.
+
+    def test_a_restarted_browser_that_dropped_the_connection_is_not_seen_as_blank(self):
+        self.gone_after_the_save = True
+        self.assertEqual(self.run_check(), 1)
+        self.assertTrue(self.printed[2].endswith("saved yes, web pages after the save: not seen"))
+
+    def test_a_profile_kernel_does_not_hold_stops_the_check(self):
+        self.holds_a_profile = False
+        self.assertEqual(self.run_check(), 1)
+        self.assertEqual(self.printed[-1], "Kernel holds no profile to load.")
+        self.assertEqual(len(self.printed), 2)  # the first save's line, then this one
 
     def test_a_page_block_that_cannot_be_set_is_exit_1(self):
         self.block_sets = False
@@ -209,6 +239,15 @@ class KeptTabCheckTest(unittest.TestCase):
             "Loaded as a reading job does: page block set no, web pages at the start: not seen",
             self.printed,
         )
+
+    def test_a_page_block_that_fails_in_the_first_load_only_is_still_exit_1(self):
+        self.block_fails_on = {1}
+        self.assertEqual(self.run_check(), 1)
+        self.assertEqual(
+            self.printed[1],
+            "Loaded as a reading job does: page block set no, web pages at the start: not seen",
+        )
+        self.assertEqual(self.printed[2:], GOOD_LINES[2:])  # the waited round was clean
 
     def test_a_page_that_does_not_open_saves_nothing(self):
         self.opens = False

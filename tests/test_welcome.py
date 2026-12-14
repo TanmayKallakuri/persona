@@ -80,6 +80,23 @@ class FakeTab:
             self.url = address
 
 
+RESTARTED_URL = "wss://cdp.invalid/devtools/browser/made-up-restarted?token=FAKE-CDP-TOKEN-2"
+
+
+class GoneTab:
+    """A tab of a browser that dropped the connection: closed, with the address it had."""
+
+    url = "about:blank"
+
+    def __init__(self, after: int = 0) -> None:
+        self.after, self.asked = after, 0
+        self.context = None
+
+    def is_closed(self) -> bool:
+        self.asked += 1
+        return self.asked > self.after
+
+
 class LateTab:
     """A tab the restarted browser brings back: blank for the first looks, then on a page."""
 
@@ -126,7 +143,7 @@ class WelcomeCase(unittest.TestCase):
         """Nothing printed and nothing sent holds the password, the username, a key, the
         token or the connection URL."""
         text = "\n".join(self.printed) + json.dumps(self.calls)
-        for hidden in (MARKER, USERNAME, KEY, TOKEN, CDP_URL, "FAKE-CDP-TOKEN"):
+        for hidden in (MARKER, USERNAME, KEY, TOKEN, CDP_URL, RESTARTED_URL, "FAKE-CDP-TOKEN"):
             self.assertNotIn(hidden, text)
 
     def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
@@ -169,6 +186,7 @@ class WelcomeCase(unittest.TestCase):
                 if not case.keeps:
                     raise SessionNotKept(409)
                 case.kept.append(profile_name)
+                self.cdp_url = RESTARTED_URL  # the restarted browser answers somewhere new
 
         try:
             yield Restricted()
@@ -179,8 +197,9 @@ class WelcomeCase(unittest.TestCase):
 
     @contextlib.contextmanager
     def page(self, cdp_url):
-        self.assertEqual(cdp_url, CDP_URL)
         after_the_save = "session kept" in self.events
+        # The look after the save connects to the restarted browser's URL.
+        self.assertEqual(cdp_url, RESTARTED_URL if after_the_save else CDP_URL)
         if not (self.reconnects if after_the_save else self.connects):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
         self.events.append("playwright connected")
@@ -324,6 +343,21 @@ class WelcomeTest(WelcomeCase):
                 name,
             )
             self.assertEqual(self.events.count("sign-in"), 1, name)  # the login is typed once
+            self.assert_nothing_leaked()
+
+    def test_a_tab_that_is_gone_after_the_save_proves_nothing(self):
+        """Step R, from Claude Code's review. A browser that drops the connection leaves a
+        closed tab that still gives a blank address. It is not read as a blank start."""
+        for name, tab, looks in (
+            ("gone at the first look", GoneTab(), 0),
+            ("gone at the third look", GoneTab(after=2), 2),
+            ("gone at the last look", GoneTab(after=RESTORE_LOOKS), RESTORE_LOOKS),
+        ):
+            self.setUp()
+            self.restored = [tab]
+            self.assertEqual(self.welcome(), 1, name)
+            self.assertEqual(self.events.count("waited 1"), looks, name)
+            self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept", name)
             self.assert_nothing_leaked()
 
     def test_a_browser_that_cannot_be_reached_after_the_save_is_not_called_kept(self):

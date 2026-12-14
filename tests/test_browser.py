@@ -449,44 +449,22 @@ class KeptSessionBrowserTest(KernelBrowserTest):
                     "captcha_solver": {"enabled": False},
                     "network": {"allowed_hosts": HOSTS, "private_hosts": []},
                     "profile": {"name": PROFILE, "save_changes": False},
-                    "start_url": "about:blank",  # the profile's saved tabs are not restored
                 }
             ],
         )
         self.assertEqual(fake.saved, [])  # a reading browser never saves to the profile
 
-    def test_a_reply_that_names_another_page_to_start_on_yields_nothing(self):
-        """Step R. Kernel restores a profile's saved tabs unless the browser is given a page
-        to start on. A reply that names a page other than the blank one is not accepted."""
-        for name, value in (
-            ("a page of the site", "https://shop.example/account"),
-            ("another blank-looking page", "about:newtab"),
-            ("an empty word", ""),
-            ("not a word", 5),
-        ):
-            fake = self.use(with_profile(start_url=value))
-            with self.assertRaises(BrowserNotRestricted) as raised:
-                with kernel_browser(KEY, list(HOSTS), PROFILE):
-                    self.fail("the browser was yielded")
-            self.assertEqual(raised.exception.what, "start_url", name)
-            self.assertEqual(fake.deleted, ["made-up-session"], name)  # it is still deleted
-        # The blank page, or no word about it, is accepted: the reading job looks at the
-        # tabs itself before anything is read.
-        for value in ("about:blank", None):
-            self.use(with_profile(start_url=value))
-            with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
-                self.assertEqual(cdp_url, CDP_URL)
-        # The profile is still judged first.
-        self.use(with_profile(start_url="https://shop.example/", profile=None))
-        with self.assertRaises(BrowserNotRestricted) as raised:
-            with kernel_browser(KEY, list(HOSTS), PROFILE):
-                self.fail("the browser was yielded")
-        self.assertEqual(raised.exception.what, "profile")
-
-    def test_a_browser_with_no_profile_is_given_no_page_to_start_on(self):
-        fake = self.use(reply(start_url="https://shop.example/"))
+    def test_a_browser_that_loads_a_kept_session_is_given_no_page_to_start_on(self):
+        """Step R. Kernel restores the tabs a profile was saved with, and discards them when
+        the browser is given a page to start on. The reading job has to see those tabs: one
+        that shows a web page loaded before the page block was set."""
+        fake = self.use(with_profile(start_url="https://shop.example/"))
+        with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
+            self.assertEqual(cdp_url, CDP_URL)  # a word in the reply about it is not judged
+        self.assertNotIn("start_url", fake.created[0])
+        fake = self.use(reply())
         with kernel_browser(KEY, list(HOSTS)) as cdp_url:
-            self.assertEqual(cdp_url, CDP_URL)  # the word in the reply is not judged either
+            self.assertEqual(cdp_url, CDP_URL)
         self.assertNotIn("start_url", fake.created[0])
 
     def test_a_reply_that_does_not_confirm_the_profile_yields_nothing(self):
