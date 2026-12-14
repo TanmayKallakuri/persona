@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 13 December 2026, 11:54 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 12:20 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -995,6 +995,42 @@ code through its hosted page or through our own screen (`auth.connections.submit
 lists MFA types sms, email, totp, push, call, security_key; TOTP secrets can be held and
 codes made by code. This widens decision 1 with Sidd. Rule 5 stands: a code is handled by
 code only, never shown to a model, never logged or stored.
+
+### Step R built, pull request 37 open as a draft, NOT run live (14 December)
+
+Built by the session's own follow-up (set at 11:55 pm, fired 11:57 pm), with Phoenix away.
+The laptop was not connected from 11:58 pm on, so nothing here has run against Kernel and
+Claude Code has not reviewed it.
+
+- **Branch `step-r`, head `a5562ff`, pull request 37, DRAFT**, based on main `2554b90`.
+- What it does: (1) a job that ends `page_block_not_set` carries `block` or `tab`, printed
+  as `Page block not set: <word>`; (2) the welcome waits 6 s after moving the tab to a
+  blank page, saves, then looks five times, a second apart, at the tabs the restarted
+  browser brings back: a web page, or a browser it cannot reach, is `session_not_kept`;
+  `keep()` takes the restarted browser's connection URL from `browsers.retrieve` when
+  Kernel gives one; (3) a browser that loads a kept session is created with `start_url`
+  `about:blank`, and a reply naming another page is `browser_not_restricted` with the
+  word `start_url`; (4) `scripts/kept_tab_check.py`, signed out, on `lambdatest-playground`,
+  on the fixed throwaway profile `persona-` plus 32 zeros, never deleted (rule 15 and
+  `tests/test_forget.py` let only `persona/forget.py` delete a profile).
+- Checked in the workspace: `tests` 623 pass (601 on main), `tests_browser` 50 pass,
+  planted faults 32 of 33 (`/tmp/faults_r.py`; the one left is an equivalent change).
+  A trap met on the way: the fault script rewrote a file twice within a second and Python
+  reused the stale compiled file, so the suite failed with the fault gone. Fault runs now
+  use `python -B`, and `__pycache__` was cleared.
+- The kit pinned in `pyproject.toml` is 0.160.0: `browsers.create` takes `start_url`, the
+  reply has a `start_url` field, and `save_profile`'s own text says "Saving restarts the
+  browser ... Open tabs are restored".
+- NOT CONFIRMED: that 6 s is enough; that the reply carries `start_url`; that the
+  restarted browser is reachable for the look; whether a restored tab loads before
+  `start_url` discards it.
+- Known limit, written in the pull request: a look that finds a web page leaves the saved
+  session at Kernel and the connection's status as it was.
+- **Next, in order, when the laptop is back:** on `step-r` run
+  `python scripts/kept_tab_check.py` (rule 9 variables cleared), read its four lines,
+  adjust the wait if the waited save still brings a page back; start Claude Code's review
+  of the diff; fix; mark the pull request ready; Phoenix's yes to merge; Phoenix clears
+  stop 4; one welcome, one dream. Put the laptop back on `main` after.
 
 ## Roles
 
