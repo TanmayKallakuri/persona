@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 13 December 2026, 4:01 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 13 December 2026, 11:58 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -949,6 +949,52 @@ text-wrap estimate, not by rendering.
 
 The unanswered question to him still stands: what should the orchestrator decide that a
 fixed rule can't?
+
+### Stop cleared, welcome signed in, dream FAILED at the tab check (11:50 pm, 13 December)
+
+Phoenix ran `clear_stop.py` himself at 11:46 pm ("Cleared: 1"; stop 3 has `cleared_at`,
+`cleared_by` founder). Whether he signed in by hand first is not known. Laptop: `main` at
+`2554b90`, clean, on power. One `pythonw.exe` was running: his own
+`phoenixfold-dispatcher\dispatcher.py`, not Persona. Left alone.
+
+- **Welcome, 11:48 pm: `signed_in`, steps 5, 21 s, exit 0.** Connection `signed_in`,
+  `signed_in_at` 07:48:35 UTC 14 Dec. Trace run `411d50cc`: signin_open, fill_username,
+  fill_password, signin_submit (landed on `/account`), signin_check. This is the first
+  live run of the welcome since pull request 31.
+- **Dream `4820e074-06d3-49d8-a5bb-42ac7891d945`, 11:49 pm: job 1 account_reader FAILED
+  `page_block_not_set`, 0 steps, 6 s.** Job `f8aaf59b-00a4-4d22-b4b8-482bb9c36288`. No
+  trace rows, no events (still 226). **Stop 4 is OPEN** on `practicesoftwaretesting`,
+  reason `page_block_not_set`. Nothing was retried. Only he clears it, and not before a
+  fix is merged.
+- So step L's second half is NOT proven: it failed its first live run. The code gives one
+  reason code for two causes (`persona/reading.py`): the page block could not be set, or
+  a tab already showed a web page. Which of the two is not recorded.
+- Kernel's docs (read 13 Dec through Context7, `browsers/profiles/save-and-reuse.mdx`):
+  a profile saves open tabs, "By default, a profile restores its saved tabs", and
+  `start_url` on create discards the restored tabs. The welcome moves the tab to
+  `about:blank` before `save_profile`, and a web page still seems to come back. Why is
+  NOT CONFIRMED (not tested: Chromium may not record the blank page as the tab's place).
+- **Next: step R, branch `step-r` from main.** (1) say which of the two causes it was, as
+  a fixed word; (2) the welcome leaves no site tab at all before the save: a new blank
+  tab, the site tab closed; (3) a browser that loads a kept session is created with
+  `start_url` `about:blank` if the installed kit has it, and the reply has to confirm it
+  if it carries it; (4) `scripts/kept_tab_check.py`: with a throwaway profile on a public
+  practice page, signed out, count the web tabs a loaded profile starts with, for the old
+  save, the new save, and with `start_url`. Then tests, pull request, Claude Code review,
+  his yes to merge, his clearing of stop 4, welcome, dream.
+- Not confirmed and to watch: whether a restored tab loads its page before `start_url`
+  discards it. If it does, a page of the site loads with the kept session and no page
+  block, and only the save side (2) prevents that.
+
+Phoenix, 11:48 pm, while this ran: "can we intercept code ? that user gets on the phone,
+there are many apps who do that search for those". Searched. Found: an iPhone app cannot
+read texts (Apple forum); iOS offers the code in a one-time-code field for one tap; a
+Shortcuts automation on a Message trigger can run with no confirmation since iOS 17 and
+can post the text to an address (apps like Fwrd do this); Kernel's Managed Auth takes a
+code through its hosted page or through our own screen (`auth.connections.submit`), and
+lists MFA types sms, email, totp, push, call, security_key; TOTP secrets can be held and
+codes made by code. This widens decision 1 with Sidd. Rule 5 stands: a code is handled by
+code only, never shown to a model, never logged or stored.
 
 ## Roles
 
