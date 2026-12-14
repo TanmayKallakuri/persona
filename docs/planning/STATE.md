@@ -1003,6 +1003,7 @@ The laptop was not connected from 11:58 pm on, so nothing here has run against K
 Claude Code has not reviewed it.
 
 - **Branch `step-r`, head `a5562ff`, pull request 37, DRAFT**, based on main `2554b90`.
+  GitHub green on all three jobs at `a5562ff` (checked 12:25 am).
 - What it does: (1) a job that ends `page_block_not_set` carries `block` or `tab`, printed
   as `Page block not set: <word>`; (2) the welcome waits 6 s after moving the tab to a
   blank page, saves, then looks five times, a second apart, at the tabs the restarted
