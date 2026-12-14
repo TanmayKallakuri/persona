@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 12 December 2026, 9:12 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 13 December 2026, 4:01 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -928,6 +928,27 @@ No pull request is open but 3, the planning branch. Nothing of mine is in flight
 Still his: the stop on `practicesoftwaretesting`; a real site and the sign-in-code
 decision with Sidd; the phone (iPhone, Expo account, the two email templates and who may
 sign up in Supabase, `app/.env`).
+
+### The update graphic for Sidd (13 December, 1:43 am, redone 4:01 pm)
+
+Phoenix, after pull request 36 was merged: "I need to first send a graphical message to
+Sidd with the update". Made as a Design canvas (its index says created 1:43 am),
+"Persona update for Sidd", private to him:
+https://claude.ai/artifact/JpXZBMiBLufjeraU71sYag (slug
+`904e24fc-63c0-45ab-8d43-5858e6a82acd`). First version: one tall text board, 1080 by 2280.
+
+Phoenix, 3:45 pm: "i need in like diagram manner". The board was rewritten as a diagram,
+2000 by 1624, version `1797206492-1921`: the user's side (iPhone app, the app's door, site
+sign-in), the dream (orchestrator, site mapper, account reader, extractor, labeller,
+persona), each box marked live or not proven on the real thing, the model test results
+hung under the four model jobs, and the three decisions for him and Sidd as dark boxes on
+the step each one blocks. It replaced the text board; a copy of that one is in this
+session's workspace only (`/home/claude/design-sidd/backup/`) and in the canvas's version
+history (`1797155061-7f2c`). Layout checked by a script that reads the positions and by a
+text-wrap estimate, not by rendering.
+
+The unanswered question to him still stands: what should the orchestrator decide that a
+fixed rule can't?
 
 ## Roles
 
