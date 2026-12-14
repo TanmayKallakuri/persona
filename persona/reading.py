@@ -12,9 +12,11 @@ and the site waits for the user.
 
 The page block is set before any page is opened and stays until the walk ends. If the
 browser starts with a tab that already shows a web page, that page loaded before the block
-was set: the job ends failed with page_block_not_set and nothing is read. While the
-worker runs, the main process asks the page block whether it is still in place.
-When it is not, the worker is stopped at once and the job ends failed with page_block_lost.
+was set: the job ends failed with page_block_not_set and nothing is read. A block that
+cannot be set ends the job the same way, and the job's detail says which it was: block or
+tab. While the worker runs, the main process asks the page block whether it is still in
+place. When it is not, the worker is stopped at once and the job ends failed with
+page_block_lost.
 Nothing is kept from a read whose page block was not in place when it ended: no extractor
 call, no page, no event. That holds in every state. A walk that ended blocked stays blocked.
 """
@@ -48,6 +50,9 @@ from persona.spend import SpendGuard
 
 ROLE = "account_reader"
 PAGE_REQUEST = "page_request"  # the tool of a trace row for a request the page block failed
+# The two ways a job ends page_block_not_set, as the fixed words scripts/dream.py prints.
+BLOCK_NOT_SET = "block"  # the page block could not be set on the browser
+TAB_OPEN = "tab"  # a tab already showed a web page when the browser started
 
 
 @dataclass
@@ -59,7 +64,10 @@ class ReadingResult:
     danger: list[dict] = field(default_factory=list)
     site_record: None = None  # a reading job stores no site record
     events: list[dict] = field(default_factory=list)
-    detail: str | None = None  # browser_not_restricted: the fixed word for what was not confirmed
+    # A fixed word. browser_not_restricted: what Kernel's reply did not confirm.
+    # page_block_not_set: block (the block could not be set) or tab (a tab already showed
+    # a web page).
+    detail: str | None = None
 
 
 def _counts(trace: list[dict], page_loads: int = 0, worker: WorkerRun | None = None) -> dict:
@@ -149,14 +157,14 @@ def run_reading(
         try:
             blocked = stack.enter_context(block(cdp_url))
         except PageGuardError:
-            return failed_reading("page_block_not_set")
+            return failed_reading("page_block_not_set", detail=BLOCK_NOT_SET)
 
         try:
             with page(cdp_url) as check_page:
                 if web_page_open(check_page):
                     # A tab was already showing a web page: it loaded with the kept session
                     # and before the page block was set. Nothing is read.
-                    return failed_reading("page_block_not_set")
+                    return failed_reading("page_block_not_set", detail=TAB_OPEN)
                 checked = check(check_page, read_addresses[0], host_of(SITES[site]))
         except BrowserConnectError:
             return failed_reading("session_error")

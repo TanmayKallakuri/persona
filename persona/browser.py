@@ -21,6 +21,11 @@ from persona.guards import allowed_hosts_ok
 # The name of a connection's Kernel profile: fixed by the database when the connection is made.
 PROFILE_NAME = re.compile(r"persona-[0-9a-f]{32}")
 
+# Where a browser that loads a kept session starts. Kernel restores a profile's saved tabs
+# unless it is given a page to start on, and a restored tab would open the site before the
+# page block is set.
+BLANK_PAGE = "about:blank"
+
 
 class BrowserConnectError(RuntimeError):
     """Playwright could not connect to the Kernel browser."""
@@ -137,7 +142,9 @@ def _profile_not_confirmed(browser, profile_name: str | None) -> bool:
 def _not_confirmed(browser, allowed_hosts: list[str], profile_name: str | None = None) -> str | None:
     """For a restricted browser: the fixed word for what Kernel's reply does not confirm,
     or None when it confirms the host list, no proxy, no stealth, no solver, no challenge
-    handling and the profile that was asked for."""
+    handling and the profile that was asked for. With a profile, a reply that names a page
+    to start on has to name the blank one; a reply that names none is accepted, because the
+    reading job looks at the tabs itself before anything is read."""
     if getattr(browser, "stealth", None) is not False:
         return "stealth"
     if getattr(browser, "proxy_id", None) is not None:
@@ -163,6 +170,9 @@ def _not_confirmed(browser, allowed_hosts: list[str], profile_name: str | None =
         return "allowed_hosts"
     if _profile_not_confirmed(browser, profile_name):
         return "profile"
+    start_url = getattr(browser, "start_url", None)
+    if profile_name is not None and start_url not in (None, BLANK_PAGE):
+        return "start_url"  # the reply names another page to start on
     return None
 
 
@@ -195,6 +205,8 @@ def _create_restricted(kernel, allowed_hosts: list[str], profile_name: str | Non
     if profile_name is not None:
         # Loaded, and not written back when the browser ends.
         asked["profile"] = {"name": profile_name, "save_changes": False}
+        # Started on a blank page: the tabs the profile was saved with are not restored.
+        asked["start_url"] = BLANK_PAGE
     try:
         # No stealth argument: it is deprecated and cannot sit beside the solver setting.
         return kernel.browsers.create(**asked)
@@ -212,10 +224,10 @@ def kernel_browser(
     host. It is yielded only when Kernel's reply confirms that; if not, BrowserNotRestricted
     is raised. With no allowed_hosts the browser is not restricted (mapping jobs).
 
-    With profile_name the connection's kept session is loaded into the restricted browser.
-    Nothing the browser does is written back to it. NoKeptSession is raised when Kernel
-    holds no profile of that name. A profile is never loaded into a browser with no host
-    list."""
+    With profile_name the connection's kept session is loaded into the restricted browser,
+    which is asked to start on a blank page. Nothing the browser does is written back to
+    it. NoKeptSession is raised when Kernel holds no profile of that name. A profile is
+    never loaded into a browser with no host list."""
     if profile_name is not None:
         if allowed_hosts is None:
             raise ValueError("a kept session is loaded only into a restricted browser")
@@ -268,8 +280,9 @@ class SigninBrowser:
 
     def keep(self, profile_name: str) -> None:
         """Save the browser's session to the connection's profile, replacing what it held.
-        Call it after Playwright has disconnected: the save restarts the browser. Raises
-        SessionNotKept when Kernel does not confirm the save."""
+        Call it after Playwright has disconnected: the save restarts the browser, with the
+        tabs the profile now holds. Raises SessionNotKept when Kernel does not confirm the
+        save."""
         if not isinstance(profile_name, str) or not PROFILE_NAME.fullmatch(profile_name):
             raise SessionNotKept()
         try:
@@ -278,6 +291,15 @@ class SigninBrowser:
             raise SessionNotKept(_status_of(error)) from None
         if _field(profile, "name") != profile_name:
             raise SessionNotKept()
+        # The restarted browser may answer on a new connection URL. When Kernel does not
+        # say, the one from before the save is tried.
+        try:
+            restarted = self._kernel.browsers.retrieve(self._session_id)
+        except APIError:
+            return
+        cdp_url = _field(restarted, "cdp_ws_url")
+        if isinstance(cdp_url, str) and cdp_url:
+            self.cdp_url = cdp_url
 
 
 @contextmanager

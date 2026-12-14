@@ -108,9 +108,12 @@ class FakeKernel:
         self.saved: list[tuple] = []  # (browser id, keywords) of each save to a profile
         self.profile_answer: object = None  # an error to raise when a profile is asked about
         self.save_answer: object = None  # the reply to a save, or the error it raises
+        self.restart_answer: object = None  # what Kernel says of the browser after a save
+        self.asked_about: list[str] = []  # each browser Kernel was asked about
         self.browsers = SimpleNamespace(
-            create=self.create, delete_by_id=self.delete, save_profile=self.save_profile
-        )
+            create=self.create, delete_by_id=self.delete, save_profile=self.save_profile,
+            retrieve=self.browser_state,
+        )  # fmt: skip
         self.profiles = SimpleNamespace(retrieve=self.retrieve)
 
     def __call__(self, api_key):
@@ -127,6 +130,13 @@ class FakeKernel:
         if isinstance(self.profile_answer, BaseException):
             raise self.profile_answer
         return SimpleNamespace(id="made-up-profile-id", name=name)
+
+    def browser_state(self, session_id):
+        self.calls.append("retrieve_browser")
+        self.asked_about.append(session_id)
+        if isinstance(self.restart_answer, BaseException):
+            raise self.restart_answer
+        return self.restart_answer
 
     def save_profile(self, session_id, **keywords):
         self.calls.append("save_profile")
@@ -439,10 +449,45 @@ class KeptSessionBrowserTest(KernelBrowserTest):
                     "captcha_solver": {"enabled": False},
                     "network": {"allowed_hosts": HOSTS, "private_hosts": []},
                     "profile": {"name": PROFILE, "save_changes": False},
+                    "start_url": "about:blank",  # the profile's saved tabs are not restored
                 }
             ],
         )
         self.assertEqual(fake.saved, [])  # a reading browser never saves to the profile
+
+    def test_a_reply_that_names_another_page_to_start_on_yields_nothing(self):
+        """Step R. Kernel restores a profile's saved tabs unless the browser is given a page
+        to start on. A reply that names a page other than the blank one is not accepted."""
+        for name, value in (
+            ("a page of the site", "https://shop.example/account"),
+            ("another blank-looking page", "about:newtab"),
+            ("an empty word", ""),
+            ("not a word", 5),
+        ):
+            fake = self.use(with_profile(start_url=value))
+            with self.assertRaises(BrowserNotRestricted) as raised:
+                with kernel_browser(KEY, list(HOSTS), PROFILE):
+                    self.fail("the browser was yielded")
+            self.assertEqual(raised.exception.what, "start_url", name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)  # it is still deleted
+        # The blank page, or no word about it, is accepted: the reading job looks at the
+        # tabs itself before anything is read.
+        for value in ("about:blank", None):
+            self.use(with_profile(start_url=value))
+            with kernel_browser(KEY, list(HOSTS), PROFILE) as cdp_url:
+                self.assertEqual(cdp_url, CDP_URL)
+        # The profile is still judged first.
+        self.use(with_profile(start_url="https://shop.example/", profile=None))
+        with self.assertRaises(BrowserNotRestricted) as raised:
+            with kernel_browser(KEY, list(HOSTS), PROFILE):
+                self.fail("the browser was yielded")
+        self.assertEqual(raised.exception.what, "profile")
+
+    def test_a_browser_with_no_profile_is_given_no_page_to_start_on(self):
+        fake = self.use(reply(start_url="https://shop.example/"))
+        with kernel_browser(KEY, list(HOSTS)) as cdp_url:
+            self.assertEqual(cdp_url, CDP_URL)  # the word in the reply is not judged either
+        self.assertNotIn("start_url", fake.created[0])
 
     def test_a_reply_that_does_not_confirm_the_profile_yields_nothing(self):
         other = SimpleNamespace(id="x", name="persona-" + "0" * 32)
@@ -589,8 +634,43 @@ class SigninBrowserTest(KernelBrowserTest):
         fake.save_answer = SimpleNamespace(id="made-up-profile-id", name=PROFILE)
         with signin_browser(KEY, list(HOSTS)) as browser:
             self.assertIsNone(browser.keep(PROFILE))
+            self.assertEqual(browser.cdp_url, CDP_URL)  # Kernel named no new one
         self.assertEqual(fake.saved, [("made-up-session", {"name": PROFILE})])
-        self.assertEqual(fake.calls, ["create", "save_profile", "delete"])
+        self.assertEqual(fake.calls, ["create", "save_profile", "retrieve_browser", "delete"])
+        self.assertEqual(fake.asked_about, ["made-up-session"])
+
+    def test_after_the_save_the_restarted_browsers_connection_url_is_used(self):
+        """Step R. The save restarts the browser, and the welcome connects to it again to
+        look at the tabs the profile brought back."""
+        new_url = "wss://made-up.invalid/browser/cdp?jwt=ANOTHER-FAKE-CDP-TOKEN"
+        fake = self.use(reply())
+        fake.save_answer = SimpleNamespace(id="made-up-profile-id", name=PROFILE)
+        fake.restart_answer = SimpleNamespace(cdp_ws_url=new_url)
+        with signin_browser(KEY, list(HOSTS)) as browser:
+            browser.keep(PROFILE)
+            self.assertEqual(browser.cdp_url, new_url)
+            self.assertNotIn("ANOTHER-FAKE-CDP-TOKEN", repr(browser))
+        # A reply with no usable URL, or an error, leaves the one from before the save.
+        for name, answer in (
+            ("no url", SimpleNamespace(cdp_ws_url=None)),
+            ("an empty url", SimpleNamespace(cdp_ws_url="")),
+            ("not a word", SimpleNamespace(cdp_ws_url=5)),
+            ("as a dict with none", {"cdp_ws_url": None}),
+            ("an error", kernel_error(500)),
+        ):
+            fake = self.use(reply())
+            fake.save_answer = SimpleNamespace(id="made-up-profile-id", name=PROFILE)
+            fake.restart_answer = answer
+            with signin_browser(KEY, list(HOSTS)) as browser:
+                self.assertIsNone(browser.keep(PROFILE), name)
+                self.assertEqual(browser.cdp_url, CDP_URL, name)
+        # A save Kernel did not confirm asks nothing about the browser.
+        fake = self.use(reply())
+        fake.save_answer = None
+        with signin_browser(KEY, list(HOSTS)) as browser:
+            with self.assertRaises(SessionNotKept):
+                browser.keep(PROFILE)
+        self.assertNotIn("retrieve_browser", fake.calls)
 
     def test_a_save_kernel_does_not_confirm_is_not_kept(self):
         for name, answer in (

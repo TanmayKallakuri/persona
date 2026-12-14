@@ -1272,6 +1272,27 @@ class StopsTest(DreamCase):
         self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
         self.assertFalse(any(text.startswith("Kernel did not confirm") for text in self.printed))
 
+    def test_which_way_the_page_block_was_not_set_is_printed_after_the_job_line(self):
+        """Step R. One reason code has two causes: the block could not be set, or a tab
+        already showed a web page. The job's fixed word says which."""
+        for word in ("tab", "block"):
+            self.setUp()
+            job = read_job("failed", "page_block_not_set", ())
+            job.detail = word
+            self.read_results = [job]
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0, word)
+            line = f"Page block not set: {word}"
+            self.assertEqual(self.printed.count(line), 1, word)
+            before = self.printed[self.printed.index(line) - 1]
+            self.assertIn("failed (page_block_not_set)", before)
+            self.assertFalse(any(text.startswith("Kernel did not confirm") for text in self.printed))
+            self.assertEqual(self.printed[-1], f"Stopped sites: {SITE_B}")  # still a stop
+        # A job with no word prints no such line, and another code's word keeps its own line.
+        self.setUp()
+        self.read_results = [read_job("failed", "page_block_not_set", ())]
+        self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0)
+        self.assertFalse(any(text.startswith("Page block not set") for text in self.printed))
+
     def test_the_fake_backend_follows_the_contract(self):
         started = self.store.open(self.dream_id, USER, [SITE_B], 4)
         self.assertEqual(started["stopped_sites"], [])

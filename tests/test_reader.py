@@ -727,6 +727,7 @@ class ReadingJobTest(ReadingCase):
             self.the_page = browser_with(*addresses)
             job = self.read()
             self.assertEqual((job.state, job.reason_code), ("failed", "page_block_not_set"), addresses)
+            self.assertEqual(job.detail, "tab", addresses)  # a tab was open, the block was set
             self.assertNotIn("session check", self.events, addresses)
             self.assertNotIn("worker", self.events, addresses)
             self.assertEqual(self.events[-2:], ["block left", "browser deleted"], addresses)
@@ -1066,6 +1067,7 @@ class PageBlockTest(ReadingCase):
         self.block_sets = False
         job = self.read()
         self.assertEqual((job.state, job.reason_code), ("failed", "page_block_not_set"))
+        self.assertEqual(job.detail, "block")  # the block itself, not a tab
         self.assertEqual(self.block_urls, [CDP_URL])
         self.assertEqual(self.events, ["browser started", "browser deleted"])
         self.assertEqual(self.run_arguments, {})  # the worker was not run
