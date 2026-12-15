@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 5:10 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 5:23 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1219,6 +1219,48 @@ window of his). To stop it: `pkill -f 'expo start'`. To start it again:
 
 Still blocked, unchanged: app sign-in (the email question), pull request 37 (his yes by
 name), and this chat is linked to the Mac, not the Windows laptop.
+
+### He tried to sign in: two link emails, no code, and a second EMPTY user (5:22 pm, 14 December)
+
+Phoenix, 5:19 pm: "i didnt get the code on my email go check yourself too". 5:21 pm: "it
+shoudl send the code to the email rather than taking you to another link". That second
+message settles one of the three ways: sign-in from the link is OUT. The email has to
+carry a code, so custom SMTP is the only way left (templates are read-only without it).
+
+Read, nothing changed (Supabase auth logs, `auth.users` by shape, his Gmail, the simulator):
+- 5:18:16 pm: the app posted `/otp` for his Gmail (`kt***@gmail.com`). Supabase made a NEW
+  user `35cee84c-9b8a-4bde-ad52-773ebeb7e573` and sent "Confirm your email address" from
+  `noreply@mail.app.supabase.io`. It reached his inbox at 5:18:17 pm. Body: one "Confirm
+  email address" link, redirect to `http://localhost:3000`, NO code.
+- 5:18:39 pm: the link was opened in Chrome on a Mac: user confirmed, browser session
+  made, redirect to localhost. 5:19:15 pm: opened again, 403 "Email link is invalid or
+  has expired".
+- 5:20:37 pm: a second `/otp` ("Send a new code" in the app). Email "Your sign-in link",
+  one "Sign in" link, NO code. Opened 5:20:52 pm, second browser session.
+- The app in the simulator sits on "The code we sent to ...", waiting for a code that no
+  email carried. Expo log shows no error.
+- The built-in sender allows 2 messages an hour (Supabase docs, `guides/auth/auth-smtp`)
+  and both are used. No more sign-in email before about 6:18 pm on the built-in sender.
+- `auth.users` now has 2 rows. The founder row `582f389f-...` still has NO email and no
+  identity. The new row has his Gmail, 1 email identity, 2 sessions, and 0 rows in all
+  nine public tables with a `user_id` (founder: connections 1, dreams 11, events 226,
+  labels 330, traits 37, trace steps 339, stops 2, published 1, danger 0).
+- So a working sign-in today would open the app on the EMPTY user. To see the founder's
+  data the empty user has to go and the Gmail has to move to the founder row (email is
+  unique). Both are live changes, one a deletion: his yes needed. Asked at 5:23 pm.
+
+Looked up for the choice of mail service:
+- Resend with no domain of his own delivers only to the Resend account's own address
+  (Resend docs, "403 error resend.dev domain"). So Sidd would get nothing.
+- Gmail as custom SMTP: Supabase has a troubleshooting page for it. `smtp.gmail.com`,
+  port 465 or 587, the password has to be a Google app password, which needs 2-Step
+  Verification. A forum reply there says 465 failed and 587 worked on a free Gmail
+  account. Custom SMTP set in the dashboard starts at 30 messages an hour.
+- Told him: Gmail app password, typed into Supabase by him (SMTP Settings: sender and
+  username his Gmail, sender name Persona, host `smtp.gmail.com`, port 587). After he
+  saves, I set both templates ("Confirm sign up", "Magic link or OTP") to subject "Your
+  Persona code" and a body with `{{ .Token }}` and no link, through Claude in Chrome, on
+  his earlier word to set the templates up. Then one test from the app.
 
 ## Roles
 
