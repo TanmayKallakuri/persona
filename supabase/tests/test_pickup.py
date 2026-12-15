@@ -63,13 +63,18 @@ class Pickup(unittest.TestCase):
             self.back_to_owner()
 
     def claim(self, db=None, sites=SITES) -> dict:
-        """One claim as the pipeline's own role, by a pickup that can sign in to `sites`."""
+        """One claim as the pipeline's own role, by a pickup that can sign in to `sites`.
+        A sign-in comes with the name of its claim: it is kept in self.claim_name and left
+        out of what is returned, so the tests that are not about it stay plain."""
         db = db or self.db
         db.execute("set local role service_role")
         try:
-            return self.one("select public.pickup_claim(%s::text[])", sites, db=db)
+            reply = self.one("select public.pickup_claim(%s::text[])", sites, db=db)
         finally:
             self.back_to_owner(db)
+        if reply.get("work") and reply["work"]["kind"] == "welcome":
+            self.claim_name = reply["work"].pop("claim")
+        return reply
 
     def new_user(self, db=None) -> str:
         user = str(uuid.uuid4())
@@ -118,13 +123,21 @@ class Pickup(unittest.TestCase):
     def connection_id(self, user: str, site: str = "shop-a") -> str:
         return self.one("select id::text from public.account_connections where user_id = %s and site = %s", user, site)
 
-    def start(self, user: str, site: str = "shop-a") -> dict:
-        """What a welcome sends before it types: the start mark, as the pipeline's own role."""
+    def start(self, user: str, site: str = "shop-a", claim: str | None = None) -> dict:
+        """What a welcome sends before it types: the start mark, as the pipeline's own
+        role. A pickup's welcome names its claim, and a founder's names none."""
         self.db.execute("set local role service_role")
         try:
-            return self.one("select public.connection_signin_started(%s)", self.connection_id(user, site))
+            return self.one(
+                "select public.connection_signin_started(%s, %s::uuid)", self.connection_id(user, site), claim
+            )
         finally:
             self.back_to_owner()
+
+    def start_refused(self, words: str, user: str, site: str = "shop-a", claim: str | None = None) -> None:
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.start(user, site, claim)
+        self.assertIn(words, str(caught.exception))
 
     def started(self, user: str, site: str = "shop-a") -> bool:
         return self.one(
@@ -166,7 +179,9 @@ class Pickup(unittest.TestCase):
                 )
             )
             self.assertFalse(
-                self.one("select has_function_privilege(%s, 'public.connection_signin_started(uuid)', 'execute')", role)
+                self.one(
+                    "select has_function_privilege(%s, 'public.connection_signin_started(uuid, uuid)', 'execute')", role
+                )
             )
         user = self.new_user()
         for role in ("authenticated", "anon"):
@@ -377,9 +392,10 @@ class Pickup(unittest.TestCase):
 
     def test_a_start_for_a_connection_that_is_gone_is_refused(self):
         self.db.execute("set local role service_role")
-        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
-            self.db.execute("select public.connection_signin_started(gen_random_uuid())")
-        self.assertIn("connection not found", str(caught.exception))
+        for claim in (None, str(uuid.uuid4())):
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("select public.connection_signin_started(gen_random_uuid(), %s::uuid)", (claim,))
+            self.assertIn("connection not found", str(caught.exception))
         self.db.execute("reset role")
 
     def test_a_welcome_run_by_hand_keeps_a_pickup_away_and_is_shown_as_signing_in(self):
@@ -441,6 +457,83 @@ class Pickup(unittest.TestCase):
                 self.assertEqual(self.call(user, "select public.app_connect(%s)", site), {"site": site, "status": "signin_failed"})
                 self.assertEqual(self.connection(user, site), before)
         self.assertEqual(self.claim(), NOTHING)
+
+    # -- a pickup's welcome is tied to its claim ---------------------------------------
+
+    def claimed(self, site: str = "shop-a") -> tuple[str, str]:
+        """A user whose sign-in a pickup was just handed. Returns the user and the claim's name."""
+        user = self.new_user()
+        self.call(user, "select public.app_connect(%s)", site)
+        self.assertEqual(self.claim()["work"], {"kind": "welcome", "user_id": user, "site": site})
+        return user, self.claim_name
+
+    def test_a_sign_in_is_handed_out_with_the_name_of_its_claim(self):
+        user, claim = self.claimed()
+        self.assertEqual(str(uuid.UUID(claim)), claim)
+        self.assertEqual(self.one("select signin_claim::text from public.account_connections where user_id = %s", user), claim)
+        # A claim is made new each time, also within one moment: it is no time and no counter.
+        other, second = self.claimed("shop-b")
+        self.assertNotEqual(second, claim)
+
+    def test_a_pickups_welcome_starts_once_on_its_own_claim(self):
+        user, claim = self.claimed()
+        self.assertEqual(self.start(user, claim=claim)["started"], True)
+        self.assertTrue(self.started(user))
+        self.start_refused("already running", user, claim=claim)
+        self.age(user, 16)  # even when the first is long gone: one pass by code, ever
+        self.start_refused("no longer the one that was handed out", user, claim=claim)
+
+    def test_a_pickups_welcome_is_refused_with_a_claim_that_is_not_the_current_one(self):
+        user, claim = self.claimed()
+        self.start_refused("no longer the one that was handed out", user, claim=str(uuid.uuid4()))
+        self.assertFalse(self.started(user))
+        self.start(user, claim=claim)
+
+    def test_a_pickups_welcome_does_not_start_after_a_founder_ran_the_sign_in_by_hand(self):
+        """The pickup's welcome was held up, and a pass by hand started and ended meanwhile."""
+        for outcome, words in (("signin_error", "no longer the one"), ("signin_rejected", "this site is stopped"), ("signed_in", "no longer the one")):
+            with self.subTest(outcome=outcome), self.db.transaction(force_rollback=True):
+                user, claim = self.claimed()
+                self.start(user)  # a founder's welcome, with no claim
+                self.start_refused("already running", user, claim=claim)  # while it is at work
+                self.db.execute("select public.connection_signin(%s, gen_random_uuid(), %s)", (self.connection_id(user), outcome))
+                self.start_refused(words, user, claim=claim)  # and after it ended
+                self.assertEqual(self.connection(user)[1], outcome)  # the outcome was not cleared by the refused start
+
+    def test_a_pickups_welcome_that_was_held_up_does_not_start_after_its_sign_in_was_closed_and_asked_for_again(self):
+        user, old = self.claimed()
+        self.age(user, 16)  # held up: a laptop that slept, a pickup that was killed
+        self.claim()  # another pickup's claim closes it
+        self.assertEqual(self.connection(user), ("new", "process_ended", True, True))
+        self.start_refused("no longer the one", user, claim=old)
+        self.call(user, "select public.app_connect('shop-a')")  # the user taps again
+        self.start_refused("no longer the one", user, claim=old)  # asked for again, not yet taken
+        self.assertEqual(self.claim()["work"]["user_id"], user)
+        new = self.claim_name
+        self.assertNotEqual(new, old)
+        self.start_refused("no longer the one", user, claim=old)  # taken by the new pickup
+        self.start(user, claim=new)
+        self.start_refused("already running", user, claim=old)  # while the new pass is at work
+        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_error')", (self.connection_id(user),))
+        self.start_refused("no longer the one", user, claim=old)  # and after it ended
+        self.assertFalse(self.one("select count(*) > 1 from public.account_connections where user_id = %s", user))
+
+    def test_no_welcome_starts_on_a_site_that_is_stopped_for_the_user(self):
+        user, claim = self.claimed()
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')", (user,))
+        self.start_refused("this site is stopped", user, claim=claim)
+        self.start_refused("this site is stopped", user)  # nor a founder's
+        self.assertFalse(self.started(user))
+        self.db.execute("update public.site_stops set cleared_at = now(), cleared_by = 'test' where user_id = %s", (user,))
+        self.start(user)  # a founder cleared the stop and runs it by hand
+
+    def test_only_a_founder_starts_a_welcome_on_a_connection_that_is_past_new(self):
+        for status in ("signed_in", "needs_sign_in"):
+            with self.subTest(status=status), self.db.transaction(force_rollback=True):
+                user, claim = self.claimed()
+                self.db.execute("update public.account_connections set status = %s where user_id = %s", (status, user))
+                self.start_refused("no longer the one", user, claim=claim)
+                self.start(user)  # signing in again by hand stays possible
 
     # -- asking again ------------------------------------------------------------------
 

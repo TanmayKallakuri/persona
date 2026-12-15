@@ -15,8 +15,9 @@ One pass, never repeated by code. When the site blocks the sign-in or rejects th
 the backend opens a stop, and it refuses a welcome for that site until a founder clears it.
 
 Before anything is typed the welcome marks its start at the backend. The backend refuses
-the mark while another welcome is at work on the connection, so two never type at once,
-and a sign-in with no mark is known never to have reached the site.
+the mark while the site is stopped or another welcome is at work on the connection, so
+two never type at once, and a sign-in with no mark is known never to have reached the
+site. A welcome a pickup runs names its claim, and is refused once any pass was made.
 
 The password is in nothing this module returns, prints or sends.
 """
@@ -124,9 +125,12 @@ def run_welcome(
     new_run_id: Callable[[], str] = lambda: str(uuid.uuid4()),
     out: Callable[[str], Any] = print,
     wait: Callable[[float], Any] = time.sleep,
+    claim: str | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
-    0 when the session is kept and recorded, 1 otherwise. logins is the login store."""
+    0 when the session is kept and recorded, 1 otherwise. logins is the login store.
+    claim is given by a pickup: the name of the handing-out this welcome is for. The
+    backend then lets it start only while that is the current one and no pass was made."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -170,7 +174,7 @@ def run_welcome(
                     # Marked with the page ready and nothing typed yet. Without the mark
                     # nothing is typed.
                     try:
-                        store.connection_signin_started(connection_id)
+                        store.connection_signin_started(connection_id, claim)
                         started = True
                     except DreamStoreError as error:
                         refused = error

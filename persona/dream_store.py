@@ -18,7 +18,7 @@ import httpx
 FINISH_JOB_TRIES = 3
 FINISH_JOB_WAIT_SECONDS = 2.0
 # What a claim hands out, and the fields each kind comes with.
-WORK_FIELDS = {"welcome": ("user_id", "site"), "dream": ("dream_id", "user_id")}
+WORK_FIELDS = {"welcome": ("user_id", "site", "claim"), "dream": ("dream_id", "user_id")}
 
 
 class DreamStoreError(Exception):
@@ -184,11 +184,16 @@ class DreamStore:
             {"op": "connection_open", "user_id": user_id, "site": site}, "connection_id"
         )
 
-    def connection_signin_started(self, connection_id: str) -> dict:
+    def connection_signin_started(self, connection_id: str, claim: str | None = None) -> dict:
         """Mark that a welcome is about to type the login for this connection. The backend
-        refuses while another welcome is at work on it. Sent once: a mark that may or may
-        not have landed is not sent again, and the welcome stops without typing."""
-        reply = self._object({"op": "connection_signin_started", "connection_id": connection_id}, "started")
+        refuses while the site is stopped or another welcome is at work on the connection.
+        claim is what a pickup's welcome was handed: with it the mark is given only while
+        that claim is the current one and no pass was made on it. Sent once: a mark that
+        may or may not have landed is not sent again, and the welcome stops without typing."""
+        body = {"op": "connection_signin_started", "connection_id": connection_id}
+        if claim is not None:
+            body["claim"] = claim
+        reply = self._object(body, "started")
         if reply["started"] is not True:
             raise DreamStoreError(200, "the reply does not say the start was marked")
         return reply
@@ -229,8 +234,8 @@ class DreamStore:
 
     def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
-        is a welcome (user_id, site) or a dream (dream_id, user_id), and the database has
-        marked it as taken. signin_sites are the sites the caller can sign in to: a
+        is a welcome (user_id, site, and the claim that names this handing-out) or a dream
+        (dream_id, user_id), and the database has marked it as taken. signin_sites are the sites the caller can sign in to: a
         welcome is handed out for those only. Sent once: a claim whose reply is lost is not
         asked for again, because the work it took would be handed out to nobody a second
         time."""
