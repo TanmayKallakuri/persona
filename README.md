@@ -162,7 +162,9 @@ npm test
 
 The app's tests run on GitHub with the three suites. They use no phone, no network and no backend.
 
-Not checked: the app has not been opened on an iPhone, and has made no call to Supabase. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do is not covered.
+Run once for real, on 14 December 2026, in the iOS simulator on a Mac (iPhone 18 Pro, iOS 27.2, Expo Go 58.0.9): the first open went straight to the home screen, Supabase Auth logged one anonymous sign-up, and the home screen listed the practice store, which is `app_state` answering for the new account. Closing and opening Expo Go, and stopping and starting Expo, each came back to the home screen with no second account made.
+
+Not checked: the app has not been opened on an iPhone. In the simulator nothing was tapped, so connecting a site, starting a dream, the Account tab and "delete everything" have not run against Supabase, and neither has a lost session or a start with no connection. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do in those cases is not covered.
 
 The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 
