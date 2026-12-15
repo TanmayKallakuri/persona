@@ -2,12 +2,13 @@
 
 It prices each call from the token counts the API returns and the model's prices in
 models.toml, keeps the day's total in a git-ignored local file, and refuses a call once
-the total has reached the cap.
+the total has reached the cap. PERSONA_SPEND_FILE names another place for that file.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable
@@ -16,6 +17,16 @@ from persona.config import DEFAULT_DAILY_CAP_USD, REPO_ROOT
 from persona.models import Model
 
 SPEND_PATH = REPO_ROOT / ".spend.json"
+# Set on a host whose machine starts clean each time: the day's total has to be in a place
+# that lasts, or the cap would never be reached there.
+SPEND_FILE = "PERSONA_SPEND_FILE"
+
+
+def spend_path(environ=None) -> Path:
+    """Where the day's total is kept: the file named by PERSONA_SPEND_FILE, or the one in
+    the repo folder."""
+    named = (os.environ if environ is None else environ).get(SPEND_FILE, "").strip()
+    return Path(named) if named else SPEND_PATH
 
 
 class SpendCapReached(Exception):
@@ -27,14 +38,19 @@ class SpendFileError(Exception):
 
 
 class SpendGuard:
-    def __init__(self, cap_usd: float = DEFAULT_DAILY_CAP_USD, path: Path = SPEND_PATH) -> None:
+    def __init__(self, cap_usd: float = DEFAULT_DAILY_CAP_USD, path: Path | None = None) -> None:
         self.cap_usd = cap_usd
-        self.path = path
+        self.path = spend_path() if path is None else path
 
     def total_today(self) -> float:
         try:
             text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
+            if not self.path.parent.is_dir():
+                # Found before a call is made: a call that cannot be recorded is not made.
+                raise SpendFileError(
+                    f"The folder for the spend file {self.path} is missing, so no call is allowed."
+                ) from None
             return 0.0
         try:
             data = json.loads(text)

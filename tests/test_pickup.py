@@ -449,21 +449,40 @@ class ScriptsTest(unittest.TestCase):
         script = load_script("pickup")
         calls: list = []
 
-        def pickup(store):
-            calls.append(store)
+        def pickup(store, max_pieces):
+            calls.append((store, max_pieces))
             return 1
 
         with mock.patch.object(script, "load_config", self.config):
             self.assertEqual(script.main([], pickup=pickup, sleep=self.fail), 1)
         self.assertEqual(len(calls), 1)
-        self.assertIsInstance(calls[0], DreamStore)
+        self.assertIsInstance(calls[0][0], DreamStore)
+        self.assertEqual(calls[0][1], pickup_module.MAX_PIECES)
+
+    def test_max_limits_what_one_look_takes(self):
+        script = load_script("pickup")
+        limits: list[int] = []
+
+        def pickup(store, max_pieces):
+            limits.append(max_pieces)
+            if len(limits) == 3:
+                raise KeyboardInterrupt
+            return 0
+
+        with mock.patch.object(script, "load_config", self.config), mock.patch("builtins.print"):
+            self.assertEqual(script.main(["--max", "1"], pickup=pickup, sleep=self.fail), 0)
+            self.assertEqual(script.main(["--max", "3", "--every", "30"], pickup=pickup, sleep=lambda seconds: None), 0)
+        self.assertEqual(limits, [1, 3, 3])
+        for value in ("0", "-1", "many", "1.5", str(pickup_module.MAX_PIECES + 1)):
+            with self.subTest(value=value), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                script.main(["--max", value], pickup=self.fail, sleep=self.fail)
 
     def test_every_keeps_looking_until_it_is_stopped_by_hand(self):
         script = load_script("pickup")
         looks: list[int] = []
         waits: list[float] = []
 
-        def pickup(store):
+        def pickup(store, max_pieces):
             looks.append(1)
             return 1  # a look that went badly does not end the watch
 

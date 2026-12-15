@@ -1,0 +1,90 @@
+"""Step W: the pickup, hosted on Modal.
+
+    modal deploy deploy/modal_app.py
+
+Modal starts `pickup` every two minutes. Each start takes one piece of the work the app
+asked for (a sign-in or a dream), runs it with scripts/pickup.py and ends. Only one
+container runs at a time, so two starts never overlap: a start that comes while a dream
+is being run waits for it.
+
+What the container holds:
+
+- the code the pipeline runs, and nothing else from the folder this is deployed from: no
+  .env, no app, no tests, no docs;
+- the main environment (pyproject.toml) and the worker's own environment, .venv-bu;
+- the Modal secret `persona`: the four keys and the practice store's test login. A
+  person puts it there with deploy/make_modal_secret.py. This file never reads a value;
+- a Volume for the spend guard's daily total, so the cap holds from one start to the next.
+
+This file is read twice: on the machine that deploys it, and again inside the container.
+It imports nothing of the pipeline, so it loads where the pipeline is not installed.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import modal
+
+REPO = Path(__file__).resolve().parent.parent
+HOME = "/persona"  # the code's folder in the container
+STATE = "/state"  # where the Volume is mounted
+SECRET = "persona"
+
+# Everything that goes into the image, by name. Nothing else in the folder is sent.
+FOLDERS = ("persona", "scripts", "worker")
+FILES = ("pyproject.toml", "README.md", "models.toml", "requirements-bu.txt", "requirements-bu.lock")
+
+EVERY_MINUTES = 2
+# A dream has three hours in scripts/pickup.py, and one start runs one piece.
+TIMEOUT_SECONDS = 4 * 60 * 60
+
+
+def build_image() -> modal.Image:
+    image = modal.Image.debian_slim(python_version="3.13")
+    for name in FOLDERS:
+        image = image.add_local_dir(REPO / name, f"{HOME}/{name}", copy=True, ignore=["**/__pycache__", "**/*.pyc"])
+    for name in FILES:
+        image = image.add_local_file(REPO / name, f"{HOME}/{name}", copy=True)
+    return image.run_commands(
+        f"python -m pip install --no-cache-dir -e {HOME}",
+        f"python -m venv {HOME}/.venv-bu",
+        # The lock is the Windows worker's frozen list. Given as constraints it pins every
+        # package this environment shares with it, and installs none that only Windows needs.
+        f"{HOME}/.venv-bu/bin/python -m pip install --no-cache-dir"
+        f" -r {HOME}/requirements-bu.txt -c {HOME}/requirements-bu.lock",
+    )
+
+
+app = modal.App("persona-pickup")
+state = modal.Volume.from_name("persona-state", create_if_missing=True)
+# The files exist only where this is deployed from. Inside the container the image is
+# already built, and the plain one stands in for it.
+image = build_image() if modal.is_local() else modal.Image.debian_slim(python_version="3.13")
+
+
+@app.function(
+    image=image,
+    schedule=modal.Period(minutes=EVERY_MINUTES),
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    env={
+        # The welcome reads the login from the secret: there is no credential store here.
+        "PERSONA_LOGINS_FROM": "environment",
+        # The container starts clean each time, so the day's spend total lives on the Volume.
+        "PERSONA_SPEND_FILE": f"{STATE}/spend.json",
+    },
+    max_containers=1,
+    timeout=TIMEOUT_SECONDS,
+    retries=0,  # nothing is run twice
+    memory=1024,
+)
+def pickup() -> None:
+    try:
+        ended = subprocess.run([sys.executable, f"{HOME}/scripts/pickup.py", "--max", "1"], cwd=HOME)
+    finally:
+        state.commit()  # what this start spent is kept for the next
+    if ended.returncode != 0:
+        raise RuntimeError(f"The pickup ended with exit code {ended.returncode}. Its own lines above say why.")
