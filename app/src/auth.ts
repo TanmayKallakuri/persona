@@ -32,7 +32,7 @@ const MADE = 'persona.account_made';
 const OFFLINE = 'No connection. Check the internet and try again.';
 
 function line(error: { message?: string; status?: number }): string {
-  if (error.status === 429) return 'Too many tries. Try again later.';
+  if (error.status === 429) return 'Persona cannot start right now. Try again later.';
   const text = (error.message ?? '').toLowerCase();
   if (text.includes('network request failed') || text.includes('failed to fetch')) return OFFLINE;
   return 'Persona could not start. Try again.';

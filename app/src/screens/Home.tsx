@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { DoorError, type Door, type Site, type State } from '../door';
 import { Orb } from '../Orb';
-import { Pulse } from '../Pulse';
-import { colors, space } from '../theme';
-import { Button, Card, Problem } from '../ui';
-import { canStartDream, dreamEnds, dreamLines, dreamProgress, errorLine, siteName, statusLine } from '../words';
+import { colors, space, type } from '../theme';
+import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
+import { canStartDream, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, siteName, statusLine } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs
 
 export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () => void }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null); // what is being done: a site key, 'dream' or 'refresh'
+  // What is being done: a site key, 'dream' or 'refresh'. The first read starts with the screen.
+  const [busy, setBusy] = useState<string | null>('refresh');
   const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
@@ -77,6 +77,10 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
+    // The light takes the screen without a sound, so a screen reader is told. Queued: the
+    // button that had the focus is going away, and an iPhone drops what is said while it
+    // moves the focus.
+    AccessibilityInfo.announceForAccessibilityWithOptions('Dreaming', { queue: true });
     const timer = setInterval(() => {
       // Also when the look below is skipped or fails: the time left moves on regardless.
       setNow(Date.now());
@@ -94,85 +98,105 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const startDream = () => void run('dream', () => door.startDream());
 
   const dream = dreamLines(state?.dream ?? null);
-  const refresh = <RefreshControl refreshing={busy === 'refresh'} onRefresh={pull} tintColor={colors.dim} />;
+  // The first read shows its own spinner, so the pull's spinner stays away until there is a state.
+  const refresh = (
+    <RefreshControl refreshing={busy === 'refresh' && state !== null} onRefresh={pull} tintColor={colors.dim} />
+  );
   // While a dream runs the screen is the dream: there is nothing for the user to do.
   if (dreaming && state?.dream) {
     return (
       <ScrollView testID="home" contentContainerStyle={styles.dreaming} refreshControl={refresh}>
-        <Problem text={problem} />
-        <Orb />
-        <Text style={styles.dreamingTitle}>{dream.title}</Text>
-        <Text style={styles.ends}>{dreamEnds(state.dream, now)}</Text>
-        <Text style={[styles.dim, styles.centered]}>{dreamProgress(state.dream)}</Text>
+        <FadeIn ms={600} style={styles.dreamingBody}>
+          <Orb />
+          <Text accessibilityRole="header" style={styles.dreamingTitle}>{dream.title}</Text>
+          <Text accessibilityLabel={dreamEndsSpoken(state.dream, now)} style={styles.ends}>{dreamEnds(state.dream, now)}</Text>
+          <Text style={[styles.dim, styles.centered]}>{dreamProgress(state.dream)}</Text>
+          <Problem text={problem} />
+        </FadeIn>
+      </ScrollView>
+    );
+  }
+  // Until the first state has come the screen says nothing about dreams or sites: it does not know.
+  if (state === null) {
+    return (
+      <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
+        <Text accessibilityRole="header" style={styles.title}>Persona</Text>
+        {busy === 'refresh' ? (
+          <Waiting label="Loading" />
+        ) : (
+          <>
+            <Problem text={problem} />
+            <Button label="Try again" onPress={pull} />
+          </>
+        )}
       </ScrollView>
     );
   }
   return (
     <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
-      <Text style={styles.title}>Persona</Text>
-      <Problem text={problem} />
+      <Text accessibilityRole="header" style={styles.title}>Persona</Text>
+      <FadeIn ms={250} style={styles.rest}>
+        <Problem text={problem} />
 
-      <Card>
-        <View style={styles.dreamTop}>
-          <Pulse on={dreaming} />
-          <View style={styles.grow}>
+        <Card>
+          <View accessible style={styles.pair}>
             <Text style={styles.cardTitle}>{dream.title}</Text>
             <Text style={styles.dim}>{dream.detail}</Text>
           </View>
-        </View>
-        {state && !dreaming ? (
           <Button
             label="Start dreaming"
             onPress={startDream}
             busy={busy === 'dream'}
             disabled={busy !== null || !canStartDream(state.sites, state.dream)}
           />
-        ) : null}
-        {state && !dreaming && !canStartDream(state.sites, state.dream) ? (
-          <Text style={styles.dim}>Sign in to a site first. Dreaming reads the sites you are signed in to.</Text>
-        ) : null}
-      </Card>
+          {!canStartDream(state.sites, state.dream) ? (
+            <Text style={styles.dim}>Dreaming needs a site you are signed in to.</Text>
+          ) : null}
+        </Card>
 
-      <Text style={styles.section}>Your sites</Text>
-      {state === null ? (
-        <Text style={styles.dim}>{busy === 'refresh' ? 'Loading' : 'Pull down to load.'}</Text>
-      ) : state.sites.length === 0 ? (
-        <Text style={styles.dim}>No site can be connected yet.</Text>
-      ) : (
-        state.sites.map((site) => (
-          <Card key={site.site}>
-            <Text style={styles.cardTitle}>{siteName(site.site)}</Text>
-            <Text style={[styles.dim, site.status === 'signed_in' && !site.paused && styles.good]}>{statusLine(site)}</Text>
-            {site.status === 'not_connected' && !site.paused ? (
-              <Button
-                label={`Connect ${siteName(site.site)}`}
-                onPress={() => connect(site)}
-                busy={busy === site.site}
-                disabled={busy !== null}
-                kind="quiet"
-              />
-            ) : null}
-            {(site.status === 'new' || site.status === 'needs_sign_in') && !site.paused ? (
-              <Text style={styles.dim}>Signing in to a site from the app is not built yet.</Text>
-            ) : null}
-          </Card>
-        ))
-      )}
+        <Text accessibilityRole="header" style={styles.section}>Your sites</Text>
+        {state.sites.length === 0 ? (
+          <Text style={styles.dim}>No sites are available yet.</Text>
+        ) : (
+          state.sites.map((site) => (
+            <Card key={site.site}>
+              <View accessible style={styles.pair}>
+                <Text style={styles.cardTitle}>{siteName(site.site)}</Text>
+                <Text style={[styles.dim, site.status === 'signed_in' && !site.paused && styles.good]}>{statusLine(site)}</Text>
+              </View>
+              {site.status === 'not_connected' && !site.paused ? (
+                <Button
+                  label={`Connect ${siteName(site.site)}`}
+                  onPress={() => connect(site)}
+                  busy={busy === site.site}
+                  disabled={busy !== null}
+                  kind="quiet"
+                />
+              ) : null}
+              {(site.status === 'new' || site.status === 'needs_sign_in') && !site.paused ? (
+                <Text style={styles.dim}>Signing in to a site from the app is not built yet.</Text>
+              ) : null}
+            </Card>
+          ))
+        )}
+      </FadeIn>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { padding: space.l, gap: space.m },
-  dreaming: { flexGrow: 1, padding: space.l, gap: space.s, alignItems: 'center', justifyContent: 'center' },
-  dreamingTitle: { color: colors.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.5, marginTop: space.m },
-  ends: { color: colors.accent, fontSize: 20, fontWeight: '600' },
+  // It fills the screen, so that the spinner of the first read sits in the middle of what is left.
+  content: { flexGrow: 1, padding: space.l, gap: space.m },
+  rest: { gap: space.m },
+  dreaming: { flexGrow: 1, padding: space.l, justifyContent: 'center' },
+  dreamingBody: { alignItems: 'center', gap: space.s },
+  dreamingTitle: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: -0.5, marginTop: space.m, textAlign: 'center' },
+  ends: { color: colors.accent, ...type.lead, fontWeight: '600', textAlign: 'center' },
   centered: { textAlign: 'center' },
-  title: { color: colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.5 },
-  section: { color: colors.dim, fontSize: 13, fontWeight: '600', letterSpacing: 0.6, textTransform: 'uppercase', marginTop: space.s },
-  dreamTop: { flexDirection: 'row', alignItems: 'center', gap: space.m },
-  grow: { flex: 1, gap: 4 },
-  cardTitle: { color: colors.text, fontSize: 18, fontWeight: '600' },
-  dim: { color: colors.dim, fontSize: 15, lineHeight: 21 },
+  title: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: -0.5 },
+  section: { color: colors.dim, ...type.small, fontWeight: '600', letterSpacing: 0.6, textTransform: 'uppercase', marginTop: space.s },
+  pair: { gap: space.xs },
+  cardTitle: { color: colors.text, ...type.lead, fontWeight: '600' },
+  dim: { color: colors.dim, ...type.body },
   good: { color: colors.good },
 });

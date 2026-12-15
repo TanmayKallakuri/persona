@@ -46,7 +46,7 @@ test('a start that failed is a plain sentence, never the backend text, and leave
   expect(await refused.auth.start()).toBe('Persona could not start. Try again.');
   expect(await refused.auth.hadAccount()).toBe(false);
   const limited = setUp({ error: { message: backend, status: 429 } });
-  expect(await limited.auth.start()).toBe('Too many tries. Try again later.');
+  expect(await limited.auth.start()).toBe('Persona cannot start right now. Try again later.');
   const unreachable = setUp({ error: { message: 'Network request failed', status: 0 } });
   expect(await unreachable.auth.start()).toBe(OFFLINE);
   const offline = setUp(new TypeError('Network request failed'));
