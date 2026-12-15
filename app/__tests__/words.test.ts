@@ -1,5 +1,7 @@
 import type { Dream, Site } from '../src/door';
-import { canStartDream, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, siteName, statusLine, when } from '../src/words';
+import {
+  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine, when,
+} from '../src/words';
 
 const site = (status: Site['status'], paused = false): Site => ({ site: 'amazon', status, paused });
 const dream = (more: Partial<Dream>): Dream => ({ status: 'open', startedAt: null, finishedAt: null, sites: 2, sitesRead: 1, ...more });
@@ -10,17 +12,38 @@ test('a site has a name people know, or its key with a capital', () => {
   expect(siteName('target')).toBe('Target');
 });
 
+const STATUSES = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const;
+
 test('every status has its own line, and a pause is said first', () => {
-  const lines = (['not_connected', 'new', 'signed_in', 'needs_sign_in', 'unknown'] as const).map((s) => statusLine(site(s)));
-  expect(new Set(lines).size).toBe(5);
+  const lines = STATUSES.map((s) => statusLine(site(s)));
+  expect(new Set(lines).size).toBe(STATUSES.length);
   expect(statusLine(site('signed_in'))).toBe('Signed in');
   // Whatever the status under it, a paused site says that it is paused and who stopped.
-  for (const status of ['not_connected', 'new', 'signed_in', 'needs_sign_in', 'unknown'] as const) {
+  for (const status of STATUSES) {
     expect(statusLine(site(status, true))).toBe('Paused. Persona hit a problem on this site and stopped reading it.');
   }
-  // The lines of a site that waits for a sign-in are as they were.
-  expect(statusLine(site('new'))).toBe('Connected. Waiting for your sign-in.');
-  expect(statusLine(site('needs_sign_in'))).toBe('Needs you to sign in again');
+  // A sign-in the app asked for: on its way, not finished, failed.
+  expect(statusLine(site('new'))).toBe('Signing you in. This can take a few minutes.');
+  expect(statusLine(site('signin_retry'))).toBe('The sign-in did not finish. You can try again.');
+  expect(statusLine(site('signin_failed'))).toBe('Persona could not sign in to this site.');
+  expect(statusLine(site('needs_sign_in'))).toBe('Persona was signed out of this site.');
+});
+
+test('a sign-in can be asked for on a site that is not connected or whose sign-in did not finish', () => {
+  expect(connectLabel(site('not_connected'))).toBe('Connect Amazon');
+  expect(connectLabel(site('signin_retry'))).toBe('Try Amazon again');
+  for (const status of ['new', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const) {
+    expect(connectLabel(site(status))).toBeNull();
+  }
+  // A paused site waits for a founder: nothing can be asked for.
+  for (const status of STATUSES) expect(connectLabel(site(status, true))).toBeNull();
+});
+
+test('a sign-in is on its way while a site is new and not paused', () => {
+  expect(signingIn([site('signed_in'), site('new')])).toBe(true);
+  expect(signingIn([site('new', true)])).toBe(false);
+  expect(signingIn(STATUSES.filter((status) => status !== 'new').map((status) => site(status)))).toBe(false);
+  expect(signingIn([])).toBe(false);
 });
 
 test('every refusal has its own sentence and none is a backend message', () => {

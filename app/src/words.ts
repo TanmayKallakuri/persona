@@ -22,9 +22,13 @@ export function statusLine(site: Site): string {
     case 'signed_in':
       return 'Signed in';
     case 'new':
-      return 'Connected. Waiting for your sign-in.';
+      return 'Signing you in. This can take a few minutes.';
+    case 'signin_retry':
+      return 'The sign-in did not finish. You can try again.';
+    case 'signin_failed':
+      return 'Persona could not sign in to this site.';
     case 'needs_sign_in':
-      return 'Needs you to sign in again';
+      return 'Persona was signed out of this site.';
     case 'not_connected':
       return 'Not connected';
     default:
@@ -115,6 +119,20 @@ export function dreamProgress(dream: Dream): string {
 }
 
 /** Whether a dream may be started from what the app can see. The backend decides. */
+/** Whether the app may ask for a sign-in to this site, and what the button says. Null:
+ * there is nothing to ask for. */
+export function connectLabel(site: Site): string | null {
+  if (site.paused) return null;
+  if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
+  if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  return null;
+}
+
+/** A sign-in is on its way for one of the sites, so the state is worth another look soon. */
+export function signingIn(sites: Site[]): boolean {
+  return sites.some((site) => site.status === 'new' && !site.paused);
+}
+
 export function canStartDream(sites: Site[], dream: Dream | null): boolean {
   if (dream?.status === 'open') return false;
   return sites.some((site) => site.status === 'signed_in' && !site.paused);

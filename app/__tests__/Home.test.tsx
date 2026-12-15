@@ -21,6 +21,11 @@ const RESTING: State = {
   ],
   dream: null,
 };
+/** The same with nothing on its way: no sign-in is being made for any site. */
+const SETTLED: State = {
+  ...RESTING,
+  sites: RESTING.sites.map((site) => (site.status === 'new' ? { ...site, status: 'signed_in' as const } : site)),
+};
 const DREAMING: State = {
   ...RESTING,
   dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0 },
@@ -76,7 +81,7 @@ test('the sites are shown with what each needs', async () => {
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
   expect(screen.getByText('Signed in')).toBeOnTheScreen();
   expect(screen.getByText('Not connected')).toBeOnTheScreen();
-  expect(screen.getByText('Connected. Waiting for your sign-in.')).toBeOnTheScreen();
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
   expect(screen.getByText('Paused. Persona hit a problem on this site and stopped reading it.')).toBeOnTheScreen();
   // Only the site that is not connected has a connect button.
   expect(screen.getAllByRole('button', { name: /^Connect / })).toHaveLength(1);
@@ -301,12 +306,82 @@ test('while a dream runs the state is read again every half minute, and not othe
   expect(screen.queryByRole('alert')).toBeNull();
   await screen.unmount();
 
-  const resting = setUp(RESTING);
+  // With no dream and no sign-in on its way, nobody is at work and nothing is asked again.
+  const resting = setUp(SETTLED);
   await render(<Home door={resting.door} onSessionEnded={resting.ended} />);
   await act(async () => {
     jest.advanceTimersByTime(120_000);
   });
   expect(resting.door.state).toHaveBeenCalledTimes(1);
+});
+
+test('while a sign-in is on its way the state is read again, and the site changes without a pull', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(RESTING); // walmart is being signed in
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  await act(async () => {
+    jest.advanceTimersByTime(61_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(3);
+  // The sign-in is done: the line changes by itself, and the watching ends with it.
+  door.state.mockImplementation(async () => SETTLED);
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(4);
+  expect(screen.queryByText('Signing you in. This can take a few minutes.')).toBeNull();
+  expect(screen.getAllByText('Signed in')).toHaveLength(2);
+  await act(async () => {
+    jest.advanceTimersByTime(120_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(4);
+  // A sign-in that is on its way is not a dream: a screen reader is not told one started.
+  expect(said).not.toHaveBeenCalled();
+});
+
+test('connecting a site shows the sign-in as on its way and starts the watching', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(SETTLED);
+  door.connect.mockImplementationOnce(async () => {
+    door.state.mockImplementation(async () => ({
+      ...SETTLED,
+      sites: SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const } : site)),
+    }));
+  });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: /eBay/ })).toBeNull(); // nothing more to ask for
+  expect(door.state).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    jest.advanceTimersByTime(31_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(3);
+});
+
+test('a sign-in that did not finish can be asked for again, and one that failed cannot', async () => {
+  const { door, ended } = setUp({
+    sites: [
+      { site: 'ebay', status: 'signin_retry', paused: false },
+      { site: 'walmart', status: 'signin_failed', paused: false },
+      { site: 'target', status: 'needs_sign_in', paused: false },
+      { site: 'bestbuy', status: 'signin_retry', paused: true },
+    ],
+    dream: null,
+  });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('The sign-in did not finish. You can try again.')).toBeOnTheScreen();
+  expect(screen.getByText('Persona could not sign in to this site.')).toBeOnTheScreen();
+  expect(screen.getByText('Persona was signed out of this site.')).toBeOnTheScreen();
+  expect(screen.getByText('Signing in again from the app is not built yet.')).toBeOnTheScreen();
+  // One button besides the dream's: the retry of the one site that may be retried.
+  expect(screen.getAllByRole('button')).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: /Walmart|Target|Best Buy|^Connect / })).toBeNull();
+  await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
+  expect(door.connect).toHaveBeenCalledWith('ebay');
+  expect(door.state).toHaveBeenCalledTimes(2);
 });
 
 test('before the first reply the screen only waits: it does not say there is no dream, and offers nothing to tap', async () => {

@@ -5,9 +5,11 @@ import { DoorError, type Door, type Site, type State } from '../door';
 import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
 import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
-import { canStartDream, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, siteName, statusLine } from '../words';
+import {
+  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine,
+} from '../words';
 
-const WATCH_MS = 30_000; // how often the state is read again while a dream runs
+const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
 
 export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () => void }) {
   const [state, setState] = useState<State | null>(null);
@@ -81,13 +83,20 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
     // button that had the focus is going away, and an iPhone drops what is said while it
     // moves the focus.
     AccessibilityInfo.announceForAccessibilityWithOptions('Dreaming', { queue: true });
+  }, [dreaming]);
+
+  // Somebody else is at work, a dream or a sign-in, and the screen shows what the backend
+  // last said. It is asked again every so often, so the user does not have to pull.
+  const watching = dreaming || (state !== null && signingIn(state.sites));
+  useEffect(() => {
+    if (!watching) return;
     const timer = setInterval(() => {
       // Also when the look below is skipped or fails: the time left moves on regardless.
       setNow(Date.now());
       void run(null, () => door.state());
     }, WATCH_MS);
     return () => clearInterval(timer);
-  }, [dreaming, door, run]);
+  }, [watching, door, run]);
 
   const pull = () => void run('refresh', () => door.state());
   const connect = (site: Site) =>
@@ -164,17 +173,17 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
                 <Text style={styles.cardTitle}>{siteName(site.site)}</Text>
                 <Text style={[styles.dim, site.status === 'signed_in' && !site.paused && styles.good]}>{statusLine(site)}</Text>
               </View>
-              {site.status === 'not_connected' && !site.paused ? (
+              {connectLabel(site) ? (
                 <Button
-                  label={`Connect ${siteName(site.site)}`}
+                  label={connectLabel(site)!}
                   onPress={() => connect(site)}
                   busy={busy === site.site}
                   disabled={busy !== null}
                   kind="quiet"
                 />
               ) : null}
-              {(site.status === 'new' || site.status === 'needs_sign_in') && !site.paused ? (
-                <Text style={styles.dim}>Signing in to a site from the app is not built yet.</Text>
+              {site.status === 'needs_sign_in' && !site.paused ? (
+                <Text style={styles.dim}>Signing in again from the app is not built yet.</Text>
               ) : null}
             </Card>
           ))
