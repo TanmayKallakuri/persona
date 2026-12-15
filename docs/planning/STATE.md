@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 9:00 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 9:58 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1507,6 +1507,125 @@ NOT a yes for pull request 37.
   service) is the step after.
 - Asked him, as a card: merge 37; where the runner runs; how site sign-in works for now;
   what to do with the staged dream.
+
+### Hosting on Modal started; 37 merged; step U in pull request 40; step V in pull request 41 (9:58 pm, 14 December)
+
+**His answers on the card (about 9:05 pm):** merge 37 = yes; where the pipeline runs = "i
+dont know"; site sign-in from the app = "Practice store only, test login"; the staged
+demo dream = "Remove it when the real run is ready" (tell him when it is removed).
+
+**Hosting.** 9:10 pm: "can we host our pipeline somewhere becasue eventually the pipeline
+needs to be somewhere when app goes live". Answer given: Modal, as PLAN.md step 5 says.
+Checked on the web that evening: Starter is $0 plus compute with $30 of credit a month
+and 3 seats; scheduled functions are "limited" (other pages say 5 cron jobs); one page
+says a card has to be on file. Kernel also hosts Python apps (`kernel deploy`): not
+tried, second choice.
+
+- 9:21 pm "give me the linlk to modal": gave modal.com. 9:26 pm his screenshot: workspace
+  `personatesting01`, Starter, $30.00 credits, environment `main`.
+- 9:29 pm "yes go ahead" to "Want me to install Modal's tool on the MacBook and start
+  `modal setup`?". Done: `uv tool install modal==1.7.0 --python 3.15` (the client needs
+  Python 3.11 to 3.15; the Mac's system Python is 3.9.6, uv keeps a 3.15.2). The tool is
+  `~/.local/bin/modal`. `modal setup` opened a browser tab and he approved it: the token
+  is in `~/.modal.toml`, profile `personatesting01`. Never open that file.
+- **The Mac has Socket Firewall.** `/etc/zshenv` wraps `npm`, `pip`, `pip3`, `uv`,
+  `yarn`, `pnpm`, `cargo`, `gem` and `bundle` in `/usr/local/bin/sfw`. Call them by their
+  plain names so an install goes through it. Never call `/opt/homebrew/bin/uv` and the
+  like by path: that goes around his firewall.
+- **The secret.** I first listed eight entries for him to type into Modal. 9:33 pm: "i
+  can give u the file you tyep yourself i dont wanna make mistakes". Declined the file
+  (keys and the password stay out of the chat) and put a script on the Mac instead:
+  `~/Developer/persona-modal/make_modal_secret.py` (source in
+  `/home/claude/modal-setup/`, sha256 starts `8b0af6760d10ee64`). It takes the path of a
+  `.env`, reads the four keys (and `DAILY_CAP_USD` if set), asks for the practice store's
+  username and password, and creates the Modal secret `persona` through a JSON file only
+  he can read, deleted before it ends. `--replace` overwrites. It prints names only.
+  Tried here against a stand-in for the tool with made-up values: a Windows file with a
+  byte-order mark, CRLF and quotes is read right; nothing is sent when a key is missing.
+  `modal secret create --from-dotenv` would have failed: the tool's environment has no
+  `python-dotenv`. He is to save the laptop's `.env` as `~/Downloads/persona.env` and run
+  `python3 ~/Developer/persona-modal/make_modal_secret.py ~/Downloads/persona.env`.
+  As of 9:57 pm: no secret in Modal and no such file in Downloads. When it is there:
+  check with `modal secret list` (names only), and the copy in Downloads should go (his
+  hand, or his yes).
+
+**Pull request 37 MERGED** at 9:15 pm on the card's yes, head `4c760b0` (main merged in,
+tests 626 and 51 here, three jobs green). **Main is `2d4db24`.**
+
+**Step U, the interface fixes: pull request 40, ready, head `4a07654`.**
+
+- Two builder subagents worked in `/tmp/u1` (Home, `ui.tsx`, `words.ts`) and `/tmp/u2`
+  (`App.tsx`, `Start.tsx`, `Account.tsx`, one line in `auth.ts`) from the combined review.
+  Merged into `step-u` with no conflict. My own changes on top: the tab bar's role is
+  `tabbar` (React Native gives `tablist` no trait on an iPhone: `RCTViewManager.m` lines
+  106 to 108), the doubted sign-in line names Persona, the two new scroll views do not
+  bounce, `Pulse.tsx` deleted.
+- `tsc` clean, jest 170 in 13 suites. GitHub green on `514af67`; on `4a07654` the app and
+  worker jobs are green and the main job was still running at 9:57 pm.
+- Claude Code review (`out/review-step-u.txt` in the Mac clone): merge, nothing that must
+  be fixed. Fixed from it: the delete line is `accessible={false}` so it is read once,
+  "Dreaming" is announced with `{ queue: true }`, the app's own waiting view is named
+  `Opening`. Left: an old error can be spoken again when the dreaming screen gives way.
+- Seen in the simulator from `step-u`: the dreaming screen (9:39 pm, "23 h 2 min") and
+  the Account tab. The Mac clone is on `step-u` at `4a07654`, Expo still pid 57852.
+- **Waiting: his yes to merge pull request 40 by name.** After it: close the app in the
+  simulator, `git checkout main && git pull` on the Mac, open the app.
+- Not built from the review, for him to decide: a line saying Persona only reads; hours
+  or minutes for the time left; hiding buttons that cannot work yet; an introduction on
+  Home; whether Account earns a tab; the delete promise for kept sign-ins.
+
+**Step V, the pickup: pull request 41, draft, head `69be63b` (`/tmp/v`, branch `step-v`).**
+
+- Database, `supabase/migrations/PENDING_pickup.sql`, NOT applied: `signin_asked_at` and
+  `signin_claimed_at` on `account_connections`, `runner_asked_at` and `runner_claimed_at`
+  on `dreams`. `app_connect` and `app_start_dream` set the asked mark. `pickup_claim()`
+  (service role only) hands out one piece for each call, a sign-in before a dream, oldest
+  first, `for update skip locked`, and marks it. Hand-made rows have no mark and are never
+  handed out. Lost work is closed and never rerun: a taken sign-in with no outcome after
+  15 minutes gets `process_ended`; a taken open dream with no job start or end for an
+  hour is stopped and its running job abandoned. `app_state` gains `signin_failed`, and
+  shows a new connection nobody asked a sign-in for as `not_connected`. `new` now means
+  a sign-in was asked for and has not ended.
+- The `dream` function gets the op `claim`. `DreamStore.claim()` sends it once.
+- `persona/pickup.py` and `scripts/pickup.py` (`persona/runner.py` already exists and is
+  the worker's runner, hence the other name): claim, run `scripts/welcome.py` or
+  `scripts/dream.py --dream` as a child process with a deadline (10 minutes, 3 hours),
+  go on when one fails. A child starts without the rule 9 variables; a dream's child
+  without any `PERSONA_LOGIN_` variable; a welcome's with its own site's four only.
+- `EnvLoginStore` in `persona/login_store.py`: `PERSONA_LOGINS_FROM=environment` and
+  `PERSONA_LOGIN_<SITE>_USERNAME`, `_PASSWORD`, `_SIGNIN_URL`, `_CHECK_URL`, with
+  `set_login.py`'s checks. `scripts/welcome.py` picks the store. `persona/welcome.py`,
+  `persona/signin.py` and `scripts/dream.py` are unchanged.
+- Here: `tests` 661, `tests_browser` 51, `supabase/tests` 21 + 28 + 23 against the
+  throwaway Postgres. 66 of 66 planted faults caught (`/tmp/faults_v.py`); the first run
+  caught 61 and the five misses are in the pull request's text.
+- Claude Code review started at 9:57 pm in a worktree on the Mac,
+  `~/Developer/persona-review-v` (mine, to remove after): `out/review-step-v.txt` there.
+- **Needs his word, each by name:** apply the migration (then rename the file to its
+  dated name), deploy the `dream` function, merge pull request 41.
+- The app's lines for `new` and `signin_failed` (`door.ts`, `words.ts`, `Home.tsx`) come
+  after pull request 40 is merged: same files.
+
+**Next, step W, the host:** a Modal app that runs the pickup on a schedule. Image with
+Python 3.13, the main environment and `.venv-bu` from `requirements-bu.txt` (the lock is
+the Windows one), the secret `persona`, `PERSONA_LOGINS_FROM=environment`. The spend
+guard keeps the day's total in `.spend.json` in the repo folder: on a host that starts
+clean each time the cap would never be reached, so the file has to live on a Modal
+Volume. Deploying from the Mac needs his yes. Then: remove the staged dream
+(`86afd045-5b0f-469a-b7cb-423bfc65cc82`, tell him), and the first real run from the app.
+
+**Things that cost time tonight:**
+
+- The throwaway Postgres was down. Start it with
+  `su -s /bin/bash postgres -c '/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pg -o "-k /tmp/pgsock -p 54329 -c listen_addresses=" -l /tmp/pg/log.txt start'`.
+  The three SQL test files share one database name: never run two at once.
+- Stop a fault script with `kill -INT`, never TERM: its `finally` puts the file back, and
+  a new file cannot be restored from git. A test that commits rows has to roll back its
+  connections before its cleanup deletes them, or a failing run hangs on its own locks.
+- Jest 30: `restoreAllMocks` does not clear a spy's calls, and a spy on a method that is
+  already spied is the same spy. `mockClear()` in `beforeEach`.
+- `getpass` turns the echo off with a flush, so input typed ahead is thrown away. A test
+  that drives it has to type after the prompt.
 
 ## Roles
 
