@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 8:53 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 9:00 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1462,8 +1462,51 @@ simulator shows the dreaming screen: 8:41 pm "Ends in about 24 h", 8:46 pm "Ends
 about 23 h 55 min" (start 8:40:27 pm, so correct). Stills 19 s apart show the rings
 moved and the glow changed size. Screenshot sent to him: "Persona dreaming screen.png".
 
-**Waiting on Phoenix:** his yes to merge pull request 39 by name; pull request 37; when
-to remove the staged dream; the founder's data; the empty Gmail user.
+**Waiting on Phoenix (as of 8:53 pm):** his yes to merge pull request 39 by name; pull
+request 37; when to remove the staged dream; the founder's data; the empty Gmail user.
+
+### Pull request 39 MERGED; five UI reviewers out; pipeline-in-the-app questions asked (9:00 pm, 14 December)
+
+Phoenix, 8:55 pm, to "Want me to merge pull request 39 (the dreaming screen) into
+main?": "merge and also deploy a subagent army to work on UI on what feels off or can we
+imporved rest lets intitate persona pipeline into the app". A yes to merging 39, a
+request for subagents on the UI, and a go to start wiring the real pipeline into the app.
+NOT a yes for pull request 37.
+
+- **Merged 39** at 8:57 pm with the head sha pinned (`436e7a8`, three jobs green).
+  **Main is now `22f5531`.** Open: 37 (`step-r`), 3 (planning).
+- **Mac:** clone on `main` at `22f5531`, clean. Switching the branch under the running
+  Expo threw "Tried to register two views with the same name RNSVGCircle" (30 error
+  lines, a red screen in the simulator for about half a minute): fast refresh ran the
+  SVG library's set-up twice. Closing and opening the app cleared it (8:59 pm: the
+  dreaming screen, "Ends in about 23 h 41 min"). RULE FOR NEXT TIME: close the app in
+  the simulator before changing the branch on the Mac, open it after.
+- The Mac has only the system Python 3.9.6, no `.venv`, no repo `.env`: it cannot run
+  the pipeline as it stands.
+- **UI reviewers:** five read-only subagents launched at 8:58 pm on `/tmp/u` (worktree
+  on branch `step-u` from `22f5531`, `app/node_modules` linked to `/tmp/t`'s). Lenses:
+  visual design, wording, accessibility, states and motion, first-time user. Brief:
+  `/home/claude/ui-review/BRIEF.md`, screenshots in `/home/claude/ui-review/shots/`,
+  reports to `/home/claude/ui-review/reports/` (`visual.md`, `wording.md`,
+  `accessibility.md`, `states.md`, `first-time.md`). They may not edit code or touch any
+  outside system. Next: combine, apply the polish on `step-u`, test, look in the
+  simulator, pull request. Anything that is a product decision goes to Phoenix, not into
+  the code.
+- **Pipeline into the app, what the code says today:** the pipeline reaches the backend
+  only through the `dream` Edge Function (open, start_job, finish_job, finish, state,
+  clear_stop, connection_open, connection_signin, kept_sessions_pending,
+  kept_session_done). Nothing lists work that is waiting, so a runner cannot find a dream
+  the app opened or a connection the app made. Needed: (1) a backend function and
+  endpoint that list waiting work, service role only (a migration and a function deploy:
+  his confirmation); (2) `scripts/runner.py`, a loop that runs the welcome for a waiting
+  connection once and picks up an open dream, in its own main process, never retrying
+  (rules 10, 14, 15); (3) a machine with the keys: the Windows laptop today, Modal later;
+  (4) pull request 37, or a dream after a fresh welcome fails as on 13 December; (5) for
+  now the practice store only, with the test login saved on the runner (`set_login.py`
+  is per site, not per user). Real users signing in from the app (Kernel's sign-in
+  service) is the step after.
+- Asked him, as a card: merge 37; where the runner runs; how site sign-in works for now;
+  what to do with the staged dream.
 
 ## Roles
 
