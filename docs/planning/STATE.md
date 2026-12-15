@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 8:47 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 8:46 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1400,7 +1400,7 @@ pull request 37.
 **Waiting on Phoenix (as of 8:31 pm):** pull request 37 (his yes by name); whether to
 move the founder's data onto the app's account; whether to delete the empty Gmail user.
 
-### Step T: the dreaming screen with a wavy light. Built, shown live, PR 39 (8:47 pm, 14 December)
+### Step T: the dreaming screen with a wavy light. Built, shown live, PR 39 (8:46 pm, 14 December)
 
 Phoenix, 8:32 pm: "why can' i see the dreaming process". Answered: the app is on the new
 empty account with no site signed in, the app cannot do the site sign-in, and the runner
@@ -1412,7 +1412,8 @@ and a dream there. He did not answer that. At some point before 8:32 pm he tappe
 Phoenix, 8:35 pm: "can u run the dreaming for demo and have a cool scifi like wavy round
 cirle in the middle of the screenin and it shows dreaming ends in [time left]". Read as:
 build that screen, and show a dream running on it tonight. A real run is not possible
-from here (see above), so the dream on show is STAGED, and he was told so at 8:42 pm.
+from here (see above), so the dream on show is STAGED, and he was told so in the message
+that went with the first screenshot.
 
 Phoenix, 8:37 pm: asked whether `aiuxplayground.com/prompts/design-apple-style-ui` is
 good for UI. Fetched once. It is a free copy-paste prompt for a coding agent about
