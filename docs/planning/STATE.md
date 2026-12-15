@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 1:45 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 1:59 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2168,6 +2168,36 @@ belongs to (`app_connect`, `pickup_claim`, a user id on the registry row); regis
 `SITES` entries, sign-in and check addresses and approved hosts for each real site (hosts
 and read addresses on his word); the code step. None of the sign-in addresses for AMC,
 Best Buy, Walmart or Luma has been looked at in a browser.
+
+### What a Google sign-in gives and does not give (1:59 pm, 15 December)
+
+**His words, 1:56 pm:** "the pattern i see here is a google login gives acces to a lot of
+services like fitbit, calender, and alos if people have google login for some of the other
+accounrs then that helps us right". He has not said whether he ran the login script.
+
+**Read today in Google's own pages (not from memory):**
+- Calendar read is a *sensitive* scope: Google review, usually 3 to 5 business days, no
+  security assessment.
+- `gmail.readonly` is *restricted*: review plus a yearly outside security assessment
+  (CASA) when the data passes through our servers.
+- Fitbit is now the Google Health API with Google OAuth 2.0. Every scope is restricted.
+  The old Fitbit Web API was switched off (the pages give 30 October and 2 November
+  2026). A user has to have linked Fitbit / Google Health to the Google account.
+- YouTube, Search, Maps, Chrome, Play and Shopping activity come only through the Data
+  Portability API (restricted scopes), offered in 29 European countries and regions. The
+  United States is not on the list. Not usable for his account.
+- Testing status: 100 named test users, and each consent ends after seven days. Published
+  but unverified: an unverified-app warning and a hard cap of 100 users.
+- Google may stop sign-ins from browsers controlled by automation. So the cloud browser
+  cannot press "Continue with Google" on any site, and rule 3 forbids disguising it.
+
+**Told him:** "Sign in with Google" on another site gives that site an identity, not us a
+way in: a token is issued to one app. Accounts made that way have no password for the
+script. What helps is Gmail: receipts from those sites, and emailed sign-in codes (Luma)
+that code, never a model, can read there. Text-message codes stay a separate problem.
+
+**Not decided, not built:** Google sign-in in the app, which scopes, and which publishing
+status. No Google Cloud project exists for Persona that I know of.
 
 ## Roles
 
