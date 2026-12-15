@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 1:40 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 1:50 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2016,6 +2016,50 @@ way is an SMS filter extension (the developer's server receives the text and sen
 texts from senders not in the contacts; SMS, not iMessage; needs a real app build, not
 Expo Go). In the EU only, a default carrier messaging app can receive SMS and RCS. I
 have not read Apple's documentation for the filter extension tonight. No build asked.
+
+### Step X is LIVE: 43 merged, the migration applied, `dream` version 7, Modal redeployed (1:50 am, 15 December)
+
+**His word, 1:42 am:** "yes", with the welcome section of my message attached, to: merge
+pull request 43, apply the welcome migration, deploy the `dream` function again, deploy
+the pickup to Modal again. He also asked me to look at github.com/3eif/imessage-mcp
+"after you are done".
+
+**Done:**
+- The migration applied at 1:42 am as `20261215094232_welcome`. Checked: both function
+  bodies live have the file's md5 (`app_state`, `connection_account_name`), the column
+  and its check are there, grants as written. 0 names stored.
+- `dream` version 7 deployed with the Supabase connector (the op
+  `connection_account_name`), JWT checking off as before. The old pickup's `claim`
+  calls kept working against it (1:44, 1:46, 1:48 am: "Nothing waits.").
+- The file renamed (`aaf4753`), GitHub green, pull request 43 merged at 1:46 am.
+  **Main is `c126697`.** Open pull requests: 3 (planning docs) only.
+- Mac: app closed, clone pulled to `c126697`, `modal deploy` again (deployed in 77
+  seconds, log `/tmp/persona-setup/modal-deploy2.log`), app reopened.
+- The simulator shows the new Home for the existing app user
+  (`/tmp/persona-setup/home-welcome.png`): heading "Welcome" with no name, the card
+  "Persona finished a dream. It read 1 site and found 12 things you bought." / "What you
+  can do now" with its two lines / "Persona does not act for you yet.", then "Last dream
+  finished, 15 Dec, 1:03 am. 1 of 1 site read." and the practice store as signed in.
+
+**Not yet seen:** a name. The existing user's welcome ran before this step. It needs a
+new user: Account, delete, Connect, dream. That run is also the first test of the
+selector `[data-test="nav-menu"]` on the real practice store: read Modal's log for
+"Account name: stored" or "not read". A run of the redeployed pickup had not shown in
+Modal's log by 1:50 am: check for "Nothing waits." after 1:48:34.
+
+**github.com/3eif/imessage-mcp:** it is Misento's own repository and holds no source,
+only its README and listing files ("This repository holds its documentation and
+directory metadata, not its source"). Cloned read-only to
+`/home/claude/3eif/imessage-mcp` (web fetch of github.com was rate limited). What the
+README adds: new texts reach agents when the user opens Misento, and on iOS 27 also
+when a Messages notification arrives; sending needs iOS 26.4 and access to all
+contacts; eight tools, among them `misento_wait_for_messages`. So on iOS 26 it is no
+hands-off way to catch a code.
+
+**Open with him:** his 1:26 am direction (a schema and a table for each site, dreaming
+as the pattern step over the tables, logins from a CSV) against what is built, no
+decision yet; the practice-site rule and the persona step in a dream; whether to look
+into Apple's SMS filter extension for codes.
 
 ## Roles
 
