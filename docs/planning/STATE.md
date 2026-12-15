@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 1:14 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 1:40 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1969,6 +1969,53 @@ now (now that it knows you well)".
   done), so seeing a name needs a new user: Account, delete, Connect again.
 - Live steps after it, each on his word: merge, apply the migration, deploy `dream`
   version 7, `modal deploy` again.
+
+### Step X is pull request 43, reviewed twice; his direction at 1:26 am; Misento (1:40 am, 15 December)
+
+**Pull request 43, `step-x`, a draft, head `1df796f`** (three commits on main `bc4b121`).
+What it is: see the section before this one. What changed on the way:
+- First review (`out/review-step-x.txt` on the Mac, do not merge): the card said "things
+  you bought or looked for" (the reader keeps order lines only) and "Each dream teaches
+  Persona more" (a second dream keeps only what is new and makes no traits). Now: "It
+  read N sites and found M things you bought." and "Start another dream 24 hours after
+  the last one began. It keeps what is new." / "Connect more sites as they are added." /
+  "Persona does not act for you yet."
+- Also from it: a text equal to the login's username or password (any letter case) is
+  not kept as a name; the reader waits up to `READ_MS` for the element; a word ending
+  in a period is not the first name; the name is tested to be in no other call.
+- Second review (`out/review-step-x2.txt`, merge): three wording points, done in
+  `1df796f` (not seen by it). Rule 10 in `CLAUDE.md` has a new sentence: the welcome may
+  read the name, from a page on the site's own host, with no request sent, the one read
+  without rule 12's page block; never printed, logged, in an error or passed to a model.
+- Here: `tests` 736, `tests_browser` 51, `supabase/tests` 32 + 42 + 23, app `tsc` clean
+  and jest 183, 55 of 55 planted faults (`/tmp/faults_x.py`). GitHub was green on
+  `3076bfb`; check `1df796f`.
+- NOT checked: the selector `[data-test="nav-menu"]` against the real practice store.
+- Live steps, each on his word: merge 43 (after renaming `PENDING_welcome.sql` once
+  applied), apply the migration, deploy `dream` version 7 (the op
+  `connection_account_name`), `modal deploy` again from the Mac on main. To see a name:
+  a new user (Account, delete, Connect, dream). The current app user has none.
+
+**His direction, 1:26 am (a transcript he pasted, probably from a talk with Sidd):** the
+system gets a CSV of usernames and passwords; it scrapes the user's data signed in and
+maps danger zones so nothing is modified; the data goes into a schema for each website,
+which a model may propose from the data, then into a table for each site; only then a
+dreaming phase looks across the tables for patterns. I told him where the build differs:
+(1) one fixed `events` table of searches and purchases, not a schema per site; (2) in the
+app "dream" is the data pull, and the pattern step is `scripts/traits.py` by hand;
+(3) no CSV intake, one shared practice login, and where a real user's login lives is
+undecided. No decision from him yet. This reorders what comes after step X.
+
+**Misento, 1:36 am:** he asked me to look at misento.app/agents for capturing iMessages,
+then said "but we can reverse engineer the app logic and build for our usage". What I
+found: an iPhone app (iOS 26+) that shares chosen iMessage chats with agents through an
+MCP connector, a paid Max plan, an AWS Nitro Enclave; its pages do not say how it reads
+the chats or whether codes are covered. An Apple forum answer says there is no public
+API to read Messages history from a third-party app. For login codes the public Apple
+way is an SMS filter extension (the developer's server receives the text and sender of
+texts from senders not in the contacts; SMS, not iMessage; needs a real app build, not
+Expo Go). In the EU only, a default carrier messaging app can receive SMS and RCS. I
+have not read Apple's documentation for the filter extension tonight. No build asked.
 
 ## Roles
 
