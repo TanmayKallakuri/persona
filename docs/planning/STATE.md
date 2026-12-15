@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 1:59 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 2:08 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2102,6 +2102,39 @@ a test account holding a few orders, made by a person.
 
 **Waiting on him:** which real sites (his own accounts with order history), and whether
 the one-tap code step is the feature he wants.
+
+### His list of real sites, and a first look at each (2:08 am, 15 December)
+
+**His words, 2:06 am:** "we already have amazon, lets look at walmart, youtube, gmail,
+social media(dont have to look right now) , linkedin, luma, amctheatre, bestbuy".
+
+**Looked up tonight (web):**
+- Luma: the default sign-in is an emailed 6-digit code, no password; a phone code, a
+  Google or Apple account and passkeys also work; a password is optional and is set
+  under Settings, Password & Security. Luma's API needs Luma Plus and a key opens one
+  calendar (for hosts), so it gives no attendee history.
+- Gmail: the scopes that read mail are restricted. Google asks for verification and a
+  yearly security assessment by an outside assessor for an app that handles that data
+  on a server. Personal use and development or testing are exceptions, and an
+  unverified app is capped at 100 users.
+- Walmart: people report the "press and hold" human check looping even in ordinary
+  Firefox. Walmart and Best Buy offer passkeys beside passwords.
+**From memory, not checked tonight:** Google blocks sign-in from automated browsers, so
+Gmail and YouTube go through Google sign-in (OAuth); YouTube's API gives subscriptions,
+likes and playlists and no watch history; LinkedIn's terms bar automation and it
+restricts accounts, and its sign-in API gives name, email and photo only; Best Buy and
+AMC sign in with email and password; the bot defences of Best Buy and AMC are unknown.
+
+**What I told him it means:** only Walmart, Best Buy and AMC hold order-like data that
+today's reader keeps. YouTube, Gmail, LinkedIn and Luma need the schema for each site
+that he described at 1:26 am. Three builds come before any of it: a real site connected
+only by the user its login belongs to; the code step at the welcome; Google sign-in for
+Gmail and YouTube. Gmail alone would carry receipts from most of the other stores.
+Proposed order: AMC and Best Buy first, then Luma (with a password set), then Gmail and
+YouTube through Google, Walmart as a test of the wall, LinkedIn not automated.
+
+**Waiting on him:** a go for the real-site connection for his user, then his logins for
+AMC and Best Buy typed into a script on the Mac (not through me).
 
 ## Roles
 
