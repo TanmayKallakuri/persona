@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { DoorError, type Door, type Site, type State } from '../door';
+import { Orb } from '../Orb';
 import { Pulse } from '../Pulse';
 import { colors, space } from '../theme';
 import { Button, Card, Problem } from '../ui';
-import { canStartDream, dreamLines, errorLine, siteName, statusLine } from '../words';
+import { canStartDream, dreamEnds, dreamLines, dreamProgress, errorLine, siteName, statusLine } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs
 
@@ -13,6 +14,7 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null); // what is being done: a site key, 'dream' or 'refresh'
+  const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
   const working = useRef(false); // something the user asked for is running
@@ -73,7 +75,11 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
-    const timer = setInterval(() => void run(null, () => door.state()), WATCH_MS);
+    setNow(Date.now());
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      void run(null, () => door.state());
+    }, WATCH_MS);
     return () => clearInterval(timer);
   }, [dreaming, door, run]);
 
@@ -86,12 +92,21 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const startDream = () => void run('dream', () => door.startDream());
 
   const dream = dreamLines(state?.dream ?? null);
+  const refresh = <RefreshControl refreshing={busy === 'refresh'} onRefresh={pull} tintColor={colors.dim} />;
+  // While a dream runs the screen is the dream: there is nothing for the user to do.
+  if (dreaming && state?.dream) {
+    return (
+      <ScrollView testID="home" contentContainerStyle={styles.dreaming} refreshControl={refresh}>
+        <Problem text={problem} />
+        <Orb />
+        <Text style={styles.dreamingTitle}>{dream.title}</Text>
+        <Text style={styles.ends}>{dreamEnds(state.dream, now)}</Text>
+        <Text style={[styles.dim, styles.centered]}>{dreamProgress(state.dream)}</Text>
+      </ScrollView>
+    );
+  }
   return (
-    <ScrollView
-      testID="home"
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={busy === 'refresh'} onRefresh={pull} tintColor={colors.dim} />}
-    >
+    <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
       <Text style={styles.title}>Persona</Text>
       <Problem text={problem} />
 
@@ -147,6 +162,10 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
 
 const styles = StyleSheet.create({
   content: { padding: space.l, gap: space.m },
+  dreaming: { flexGrow: 1, padding: space.l, gap: space.s, alignItems: 'center', justifyContent: 'center' },
+  dreamingTitle: { color: colors.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.5, marginTop: space.m },
+  ends: { color: colors.accent, fontSize: 20, fontWeight: '600' },
+  centered: { textAlign: 'center' },
   title: { color: colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.5 },
   section: { color: colors.dim, fontSize: 13, fontWeight: '600', letterSpacing: 0.6, textTransform: 'uppercase', marginTop: space.s },
   dreamTop: { flexDirection: 'row', alignItems: 'center', gap: space.m },

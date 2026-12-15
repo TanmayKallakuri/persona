@@ -8,6 +8,10 @@ export const colors = {
   accentText: '#17131f',
   danger: '#ff8f8f',
   good: '#8fe3b0',
+  // The dreaming light.
+  orbViolet: '#9d8cff',
+  orbCyan: '#7fe7ff',
+  orbPink: '#ff9ecf',
 };
 
 export const space = { s: 8, m: 16, l: 24, xl: 40 };
