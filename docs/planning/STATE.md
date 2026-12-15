@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 2:08 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 1:45 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2135,6 +2135,39 @@ YouTube through Google, Walmart as a test of the wall, LinkedIn not automated.
 
 **Waiting on him:** a go for the real-site connection for his user, then his logins for
 AMC and Best Buy typed into a script on the Mac (not through me).
+
+### The login script for real sites is on the Mac (1:45 pm, 15 December)
+
+**His words, 1:41 pm:** "give me the script i will sign in in each". 1:44 pm: "can u
+suggest websites where users log in that explains there charateristics".
+
+**State after the 11 hour pause (checked):** nothing changed. Main `c126697`, the pickup
+on Modal runs every two minutes ("Nothing waits."), the same two connections, no name
+stored (he did not run the new-user test), the registry as before, the Mac on battery.
+
+**The script:** `~/Developer/persona-modal/add_site_logins.py` on the Mac (sha256
+`7e1c43bccfae46f4…`, the same bytes as `/home/claude/modal-setup/add_site_logins.py`).
+He runs it himself: `python3 ~/Developer/persona-modal/add_site_logins.py`. It asks for
+the email and the password (hidden, twice) of AMC Theatres, Best Buy, Walmart, Luma and
+LinkedIn, Enter skips a site, and it stores `PERSONA_LOGIN_<SITE>_USERNAME` and
+`_PASSWORD` in a second Modal secret, **`persona-logins`**, replacing it whole
+(`--force`). It prints names only, masks typed values in Modal's error text, clears the
+proxy variables for the call, and refuses to run without a terminal. Tested here against
+a stand-in for Modal's tool (six cases). It is not in the repo yet: add it under
+`deploy/` with the real-site step.
+
+**Why a second secret and only two values a site:** a Modal secret cannot be read back or
+changed in part, and the Mac does not hold the keys in `persona`. The sign-in and check
+addresses are not secret: the plan is to set them in `deploy/modal_app.py` (`env=`), in
+git and reviewed, so a wrong address is fixed with a pull request and not by typing
+passwords again. `modal_app.py` must then name both secrets, and `persona-logins` has to
+exist before that deploy.
+
+**Not built yet (the real-site step):** a real site connected only by the user its login
+belongs to (`app_connect`, `pickup_claim`, a user id on the registry row); registry rows,
+`SITES` entries, sign-in and check addresses and approved hosts for each real site (hosts
+and read addresses on his word); the code step. None of the sign-in addresses for AMC,
+Best Buy, Walmart or Luma has been looked at in a browser.
 
 ## Roles
 
