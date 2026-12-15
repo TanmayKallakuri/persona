@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 2:43 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 4:16 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1095,6 +1095,30 @@ from Apple through Xcode, size not confirmed), a clone of the repository, `npm c
 `app/`, `app/.env`, the two Supabase email templates and the sign-up limit, then
 `npx expo start` and `i`. Nothing was downloaded, installed or written on the Mac. Asked
 him for his word before any of it.
+
+### Setting up the MacBook for the simulator (4:16 pm, 14 December)
+
+Phoenix, 4:11 pm: "can u install what all is needee". Read as a yes to the set-up I had
+listed for the MacBook (simulator runtime, clone, packages, start the app). NOT a yes to
+merging pull request 37, which he has still not answered.
+
+Done on the Mac, through Desktop Commander:
+- `xcodebuild -downloadPlatform iOS` started at 4:12 pm under `nohup`, log in
+  `/tmp/persona-setup/ios-runtime.log`: iOS 27.2 Simulator (24B8117), 8.32 GB, 8% at
+  4:15 pm. A `caffeinate -i -s -w <pid>` keeps the Mac awake until that process ends. The
+  Mac is on power.
+- `gh repo clone TanmayKallakuri/persona` into `~/Developer/persona`, `main` at `2554b90`.
+- `npm ci` in `app/`: exit 0. `npx expo-doctor`: 20 of 20 checks passed.
+- `app/.env` made from the example with the backend address filled in. The publishable
+  key line is EMPTY: rule 1, he pastes it himself. Until then the app shows its notice
+  and does nothing.
+
+Not done yet: the app has not been started in the simulator (no runtime yet). A follow-up
+in this session is set for about 4:48 pm to check the download and start the app with
+`npx expo start --ios` from `~/Developer/persona/app`.
+
+His to do: paste the publishable key into `~/Developer/persona/app/.env`; in the Supabase
+dashboard both email templates showing `{{ .Token }}` and sign-up limited to him and Sidd.
 
 ## Roles
 
