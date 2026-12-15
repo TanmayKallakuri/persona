@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 2:10 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 2:20 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2245,6 +2245,35 @@ place before anything is typed, pickup or by hand); `app_connect`, `pickup_claim
 `app_state` follow the same rule. After it, each real site still needs: its key and
 address in `SITES`, sign-in and check addresses, approved hosts and read addresses (his
 word), the second secret named in `deploy/modal_app.py`, and a deploy (his word).
+
+### Google Cloud set up in his Chrome, up to the last click (2:20 pm, 15 December)
+
+**His words:** 2:11 pm, with my seven steps attached: "use claude in chrome to do this".
+2:14 pm: "please do not add billing". Card answer on the project: "Reuse My Project 85406
+(Recommended)".
+
+**What I changed in his Google account (none of it mine before):**
+- His account holds 22 projects, Google's limit, so no new one could be made, and a
+  deleted one frees its slot only after 30 days (Google's page). On his answer I renamed
+  **My Project 85406** (`swift-temple-496403-t7`, number 293521261450) to **Persona**.
+  It already held one client, `wa-bot-desktop` (Desktop, 14 May 2026), left untouched.
+- Google Auth Platform was already set up there (Testing, External). Branding: app name
+  changed from `tanmay-wa-bot` to `Persona` (shared with the wa-bot client). Support and
+  developer email were already his Gmail.
+- Audience: added his own Gmail as the one test user (1 test user of 100).
+- Gmail API enabled. Calendar API was already enabled.
+- Data Access (declared scopes): left empty. Not in his list. Check when the first
+  consent is tried.
+- No billing touched. The Essential Contacts prompt was dismissed with "Remind me later".
+
+**Left for him, in two open tabs:** the Create client form (Web application, name
+"Persona backend", redirect `https://ruvbwscqoueqjmecnrmo.supabase.co/functions/v1/google/callback`)
+with **Create** not pressed, and Supabase's Edge Function Secrets page with the names
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` typed and no values. He presses Create,
+pastes the two values, presses Bulk save, and says "saved". I never see either value.
+
+**Console quirk:** typing "/" in a field jumps to the console's search box. Set a field
+that holds an address with `form_input`, not by typing.
 
 ## Roles
 
