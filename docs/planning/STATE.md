@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 4:23 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 4:41 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1127,6 +1127,29 @@ public key the app ships with (`app/.env.example` says both values are public by
 It is not in the repository and was not written into any reply. The file is git-ignored
 and the clone is clean. This changes what I said at 4:15 pm, that the line was his to
 paste. The legacy anon key is disabled in the project. Simulator download: 26% at 4:23 pm.
+
+### App sign-in is BLOCKED on Supabase's email settings (4:41 pm, 14 December)
+
+Phoenix asked what values the email settings need, then: "lets set it up use computer use
+to set it up please". Done through Claude in Chrome (the dashboard is a website). NOTHING
+was changed in Supabase.
+
+- **The email templates cannot be edited on this project.** The Emails page says "Set up
+  custom SMTP to edit templates. Emails will be sent using the default templates", and the
+  subject field of "Magic link or OTP" is read-only. Its default body is "Your sign-in
+  link" with one link and NO code. So README prerequisite 2 for the app (both templates
+  showing `{{ .Token }}`) cannot be met without custom SMTP, and the app's code sign-in
+  cannot work until then. Template pages: `/auth/templates/magic-link-or-otp`.
+- Supabase's docs (`guides/auth/auth-smtp`): the built-in sender only delivers to
+  addresses on the project's team (others fail "Email address not authorized") and is
+  rate-limited; custom SMTP lifts that, with 30 messages an hour to start.
+- **The founder user has no email.** `auth.users` has 1 row, the founder
+  `582f389f-...`, with no email. A sign-in from the app with his email would make a new,
+  empty user. To see the existing data in the app his email has to be attached to that
+  row. Not done: he has not named the email or said yes.
+- Asked him to choose: a mail service for custom SMTP (he makes the account and types its
+  password himself), or changing the app to sign in from the link (a new build step).
+- The Chrome tab used for this is closed.
 
 ## Roles
 
