@@ -624,7 +624,7 @@ class WelcomeScriptTest(WelcomeCase):
         with (
             mock.patch.object(welcome_script, "load_config", lambda: CONFIG),
             mock.patch.object(welcome_script, "DreamStore", lambda url, token: self.store),
-            mock.patch.object(welcome_script, "KeyringLoginStore", lambda: self.logins),
+            mock.patch.object(welcome_script, "machine_logins", lambda environ, take=False: self.logins),
             mock.patch.object(
                 welcome_script,
                 "run_welcome",

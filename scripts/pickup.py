@@ -9,19 +9,24 @@ dream. Each waits in the database until a pickup takes it. The pickup runs
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream, one after the other,
 each in a process of its own. Work that was taken is never taken again.
 
+A pickup takes sign-ins only for the sites this machine holds a usable login for, so a
+machine with a login missing leaves those sign-ins waiting and takes dreams only.
+
 The first form is for a host that starts it on a schedule. The second is for a machine
-that stays on. It prints the kind of each piece and how its script ended, and nothing
-that names a user.
+that stays on. Its own lines name the kind of each piece and how its script ended, and
+never a user.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, dream_url
+from persona.logins import machine_logins, ready_sites
 from persona.pickup import MAX_PIECES, run_pickup
 
 SHORTEST_WAIT_SECONDS = 10
@@ -47,7 +52,19 @@ def pieces(value: str) -> int:
     return number
 
 
-def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep) -> int:
+def sites_to_sign_in(logins=None, out=print) -> list[str]:
+    """The sites this machine can sign in to now. A login that is there and cannot be used
+    is said in one line, with no value in it."""
+    logins = machine_logins(os.environ) if logins is None else logins
+    sites, problems = ready_sites(logins)
+    for line in problems:
+        out(line)
+    if not sites:
+        out("This machine holds no usable login: sign-ins are left waiting.")
+    return sites
+
+
+def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep, sites=sites_to_sign_in) -> int:
     sys.stdout.reconfigure(errors="replace", line_buffering=True)
     sys.stderr.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -62,10 +79,10 @@ def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep) -> 
         return 1
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
     if args.every is None:
-        return pickup(store, max_pieces=args.max)
+        return pickup(store, sites(), max_pieces=args.max)
     try:
         while True:
-            pickup(store, max_pieces=args.max)
+            pickup(store, sites(), max_pieces=args.max)  # looked up each time: a login may have been saved since
             sleep(args.every)
     except KeyboardInterrupt:
         print("Stopped by hand.")

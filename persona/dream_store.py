@@ -218,12 +218,14 @@ class DreamStore:
         )
         return reply["done"] is True
 
-    def claim(self) -> dict | None:
+    def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
         is a welcome (user_id, site) or a dream (dream_id, user_id), and the database has
-        marked it as taken. Sent once: a claim whose reply is lost is not asked for again,
-        because the work it took would be handed out to nobody a second time."""
-        work = self._object({"op": "claim"}, "work")["work"]
+        marked it as taken. signin_sites are the sites the caller can sign in to: a
+        welcome is handed out for those only. Sent once: a claim whose reply is lost is not
+        asked for again, because the work it took would be handed out to nobody a second
+        time."""
+        work = self._object({"op": "claim", "signin_sites": list(signin_sites)}, "work")["work"]
         if work is None:
             return None
         if not isinstance(work, dict) or work.get("kind") not in WORK_FIELDS:

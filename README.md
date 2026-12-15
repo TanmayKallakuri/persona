@@ -91,16 +91,36 @@ python scripts/pickup.py              # take what waits now, then end
 python scripts/pickup.py --every 60   # keep looking, every 60 seconds
 ```
 
-A pickup asks the `dream` endpoint for one piece of work at a time (the op `claim`). The database marks the piece as taken in the same transaction and never hands it out again. For a sign-in the pickup runs `scripts/welcome.py`, and for a dream `scripts/dream.py --dream`, each in a process of its own, one after the other. A sign-in has 10 minutes and a dream 3 hours. A script that fails or is stopped at its deadline is not run again, and the pickup goes on to the next piece.
+A pickup asks the `dream` endpoint for one piece of work at a time (the op `claim`). The database marks the piece as taken in the same transaction and never hands it out again. For a sign-in the pickup runs `scripts/welcome.py --claimed`, and for a dream `scripts/dream.py --dream`, each in a process of its own, one after the other. A sign-in has 10 minutes and a dream 3 hours. A script that fails is not run again, and the pickup goes on to the next piece.
 
-- Only what the app asked for is handed out. A connection or a dream a founder makes by hand is never taken by a pickup, so the scripts in this README still work as before. Do not run `scripts/welcome.py` by hand for a connection that is waiting for a pickup: the two would sign in at once.
-- A sign-in that was taken and has no outcome after 15 minutes is closed with the code `process_ended`. A dream that was taken, is still open and has had no job start or end for an hour is stopped, and its running job is marked abandoned. Both happen at the next claim. Nothing is run again by code: the site waits for a founder, and the user can start a new dream a day after the lost one began.
-- The app shows a connection as signing in until the sign-in is recorded, and as failed after a sign-in that kept no session. It does not ask for a second sign-in from the app.
-- The pickup's own lines name the kind of each piece and how its script ended. They name no user and no dream.
+- **Which sign-ins.** With each claim the pickup names the sites this machine holds a usable login for, and it is handed sign-ins for those only. A machine with a login missing leaves those sign-ins waiting and takes dreams. The login is one for a site and is shared by every user, so the database hands a sign-in out for a practice site only. A real site needs the user's own login first, and that is not built.
+- **Only what the app asked for.** A connection or a dream a founder makes by hand is never taken by a pickup, so the scripts in this README still work as before. Run by hand, `scripts/welcome.py` refuses a sign-in that waits for a pickup or that a pickup has taken, so the two do not sign in at once.
+- **The deadline.** A script that reaches it is stopped together with everything it started. On macOS and Linux it gets an interrupt first, the same as Ctrl+C, so that it closes its browser and stops its worker, and what is left after 30 seconds is killed. On Windows the whole process tree is killed at once. It is not run again.
+- **Lost work.** A sign-in that was taken and has no outcome after 15 minutes is closed with the code `process_ended`. A dream that was taken, is still open and has had no job start or end for an hour is stopped, and its running job is marked abandoned. Both happen at the next claim. Nothing is run again by code.
+- **Asking again.** The app shows a connection as signing in until the sign-in is recorded. A sign-in closed as `process_ended` never reported an end, so the app offers it again and a new tap asks for a new pass. A sign-in that ended with an answer from the site and kept no session is shown as failed, and the app cannot ask again: a founder runs the welcome by hand.
+- **What is printed.** The pickup's own lines name the kind of each piece and how its script ended, and no user. The scripts print below them what they print for a founder, so a dream's id is in the log.
 
-On a host with no credential store the welcome takes the login from the host's secret store. `PERSONA_LOGINS_FROM=environment` switches it on, and the login of a site is four variables: `PERSONA_LOGIN_<SITE>_USERNAME`, `_PASSWORD`, `_SIGNIN_URL` and `_CHECK_URL`, with the site key in capitals and every other character as `_`. A person puts them there. The same checks apply as in `scripts/set_login.py`: every field is set, both addresses are https, and the check address is on the site's own host. The pickup hands these variables to the welcome of that site only. A dream's process is started without any of them, and the worker's environment never held them.
+On a host with no credential store the welcome takes the login from the host's secret store. `PERSONA_LOGINS_FROM=environment` switches it on, and the login of a site is four variables: `PERSONA_LOGIN_<SITE>_USERNAME`, `_PASSWORD`, `_SIGNIN_URL` and `_CHECK_URL`, with the site key in capitals and every other character as `_`. A person puts them there. The same checks apply as in `scripts/set_login.py`: every field is set, both addresses are https, and the check address is on the site's own host. The pickup hands these variables to the welcome of that site only, and the welcome takes them out of its own environment before it starts a browser. A dream's process is started without any of them, and the worker's environment never held them.
 
-Not checked: no pickup has run against Supabase yet, so a sign-in asked for from the app and a dream opened from the app have not been taken by one. The claim's rules are tested against a throwaway Postgres (`supabase/tests/test_pickup.py`), and the pickup with made-up scripts and a made-up endpoint (`tests/test_pickup.py`).
+Not checked: no pickup has run against Supabase yet, so a sign-in asked for from the app and a dream opened from the app have not been taken by one. The claim's rules are tested against a throwaway Postgres (`supabase/tests/test_pickup.py`). The pickup is tested with made-up scripts and a made-up endpoint, and its deadline with real processes on Linux (`tests/test_pickup.py`). The Windows way of stopping a script has run only where GitHub runs the tests.
+
+### The pickup on Modal
+
+`deploy/modal_app.py` runs the pickup on Modal, so that no laptop has to stay on.
+
+```
+python3 deploy/make_modal_secret.py /path/to/.env    # once, by a person, in their own terminal
+modal deploy deploy/modal_app.py
+```
+
+- Modal starts the function every two minutes. Each start takes one piece of work at most (`scripts/pickup.py --max 1`) and ends. Only one container runs at a time, so a start that comes while a dream is being run waits for it. A start is never retried.
+- The image holds `persona/`, `scripts/`, `worker/` and five files, each named in `deploy/modal_app.py`. Nothing else from the folder it is deployed from is sent: no `.env`, no app, no tests, no docs.
+- The worker's environment is built from `requirements-bu.txt` with `requirements-bu.lock` as constraints. The lock is the Windows worker's frozen list, so every package the two environments share has the same version. A package only Linux needs is not pinned.
+- The four keys and the practice store's test login are in the Modal secret `persona`. `deploy/make_modal_secret.py` puts them there: a person gives it the path of the pipeline's `.env` and types the practice store's username and password when asked. The values go to Modal through a file only that user can read, which is deleted before the script ends. It prints the names of the entries and never a value. `--replace` overwrites the secret.
+- The spend guard's total for the day is a file on the Modal Volume `persona-state`, named by `PERSONA_SPEND_FILE`. The container starts clean each time, and with the file in the repo folder the day's cap would never be reached there. If the folder named for the file is missing, no model call is made.
+- A start whose pickup ends with an error is shown as failed in Modal.
+
+Not checked: this has not been deployed. The image has never been built, so the Linux worker environment has never run a job, and nothing has run from Modal against Kernel, Tinfoil or Supabase. `tests/test_modal_host.py` reads the app file as text (Modal's client is not installed in the test environment) and runs the secret script with a made-up tool. The app file was loaded once by hand with Modal's client 1.7.0.
 
 The signed-in sessions kept at Kernel are outside the database. When a connection's row is deleted, the name of its Kernel profile is queued, and the runner deletes the queued profiles at Kernel:
 
@@ -237,7 +257,7 @@ The script stores nothing and reads no user's data. Every call goes through the 
 
 What it does not tell: how a model does on a real site or on a real person's data, and a handful of calls is a small sample, so a close result is not a result.
 
-Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored.
+Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored. `PERSONA_SPEND_FILE` names another file for it, for a host whose machine starts clean each time.
 
 ## Dreaming phase
 

@@ -143,9 +143,10 @@ Deno.serve(async (req: Request) => {
       args = { p_id: value('id') }
       break
     case 'claim':
-      // Sent by a pickup: one piece of work the app asked for, marked as taken.
+      // Sent by a pickup: one piece of work the app asked for, marked as taken. A sign-in
+      // is handed out only for a site the pickup names.
       fn = 'pickup_claim'
-      args = {}
+      args = { p_signin_sites: value('signin_sites') }
       break
     default:
       return reply(400, {
