@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 5:27 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 6:02 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1297,6 +1297,71 @@ Looked up (Supabase docs, Expo docs, Apple developer forums; web search and Cont
 Put to him as a choice (his and Sidd's call, and the switch is a Supabase setting):
 open straight in with no sign-up now and add "keep my account" with Apple when the iPhone
 is here; or Sign in with Apple only; or stay with the emailed code. Not built.
+
+### Step S: the app opens straight in, no sign-up. Built, run live, PR 38 (6:02 pm, 14 December)
+
+Phoenix, 5:34 pm, to "Want me to turn on anonymous sign-ins in Supabase and rebuild the
+app's first screen so it opens straight in with no sign-up?": "yeah lets move with that
+for now". A yes to those two things. NOT a yes to merging, to moving the founder's data,
+or to deleting the empty Gmail user.
+
+**Supabase (live, changed by me through Claude in Chrome):** "Allow anonymous sign-ins"
+switched ON and saved at about 5:37 pm ("Successfully updated settings"). Checked first,
+read-only: `anon` and `authenticated` hold no table privilege in `public`;
+`authenticated` can execute only the four `app_` functions; row security is on for all
+12 public tables. Left as found: "Allow new users to sign up" on, "Allow manual linking"
+off, "Confirm email" on. The dashboard warns that no CAPTCHA is set. The tab is closed.
+
+**Code: branch `step-s`, pull request 38 (draft), head `f5ffe6d`** (three commits:
+`2ed71d7`, `6dd5845`, `f5ffe6d`). Worktree `/tmp/s`, with `app/node_modules` linked to
+`/tmp/p/app/node_modules` (not committed). Faults: `/tmp/faults_s.py`, 31 of 31 caught.
+- `app/src/auth.ts`: `start()` (`signInAnonymously`, one call at a time), `hadAccount()`,
+  `remember()`, `signOut()`. A mark `persona.account_made` in AsyncStorage.
+- `app/src/screens/Start.tsx` replaces `SignIn.tsx`: with no notice it starts by itself,
+  with a notice it waits for a tap.
+- `app/App.tsx`: a new account is made by itself only when `getSession()` says cleanly
+  that nothing is stored AND no mark is set. `getSession` error or throw: "could not open
+  your account", Try again, nothing made. `INITIAL_SESSION` is ignored (auth-js 2.120.0
+  sends it as null for a failed load too: read in the installed source). Before ANY new
+  account the phone is asked for its session once more. After delete-everything:
+  "Everything is deleted." and a tap. Lost account: "can no longer be reached" and a tap.
+- `Account.tsx`: no sign-out. Says the account lives on this phone.
+- README updated. No new library. No change in `supabase/`.
+- Checks: `tsc` clean, `npm test` 107 pass (11 suites), Python `tests` 601 pass. GitHub
+  green on `2ed71d7` and `6dd5845`; on `f5ffe6d` two of three jobs green, one running.
+
+**Claude Code review (on the Mac, read-only, `claude -p`):** first pass on `2ed71d7`:
+verdict MERGE, no must-fix, seven should-fix. Fixed in `f5ffe6d`: mark removed before the
+session ends; an unreadable mark taken as set; a stored session with no mark gets one;
+only starting a new account unsays "deleted"; an unannounced sign-out still leaves the
+screen. NOT fixed, written into the README as cases that still lose the account: (a) the
+token has run out and the renewal is refused with something that is not a server error,
+a 429 for one: the library deletes the session itself; (b) the session store writes the
+key before the encrypted session, so a kill between the two during a renewal loses it.
+Second pass on the fixes: started 5:59 pm, not back yet. Files in the Mac clone's `out/`:
+`review-step-s.txt`, `review-step-s2.txt`, the prompts and the diffs.
+Claude Code on the Mac printed: its sign-in "can end at any time from now until
+2026-12-17", run `claude auth login`.
+
+**Live, in the simulator on the Mac (clone on `step-s`):**
+- 5:45:33 pm: the app, on the first commit, went straight to Home with no screen in
+  between. Auth log: one `POST /signup` 200, login method `anonymous`, user
+  `fcac293c-cf1f-433d-8485-eca3a04acadf`. Home shows "No dream yet" and "Practice
+  store, Not connected", so `app_state` answered for the anonymous user.
+- Expo Go closed and opened again (5:46 pm): Home again, no new user.
+- Expo stopped and started again on `f5ffe6d` (6:00 pm, new pid 49657, log
+  `/tmp/persona-setup/expo2.log`): Home again. `auth.users`: 3 rows, 1 anonymous, 1
+  anonymous session, newest user still the 5:45 pm one. So the phone kept its account.
+- NOT tried live: the Account tab, delete everything, a lost session, no connection.
+  `simctl` cannot tap.
+
+**`auth.users` now, 3 rows:** the founder (`582f389f-...`, no email, all the data); the
+empty Gmail user from 5:18 pm (`35cee84c-...`); the app's anonymous user (`fcac293c-...`,
+no data). The app in the simulator shows the anonymous user's empty account.
+
+**Waiting on Phoenix:** his yes to merge pull request 38 by name (and 37, still open);
+whether to move the founder's data onto the app's account; whether to delete the empty
+Gmail user.
 
 ## Roles
 
