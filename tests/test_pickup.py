@@ -588,7 +588,7 @@ class StopSignalTest(unittest.TestCase):
             pid = 1
 
             def __init__(self, *arguments, **named):
-                test.signal(signal.SIGHUP, None)  # raised here, nobody would know of the script
+                test.signal(signal.SIGTERM, None)  # raised here, nobody would know of the script
 
             def wait(self, timeout=None):
                 waited.append(timeout)
