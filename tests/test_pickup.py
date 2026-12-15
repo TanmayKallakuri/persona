@@ -38,7 +38,6 @@ from persona.pickup import (
     interrupt_on_stop_signals,
     run_pickup,
     run_script,
-    stop_tree,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -503,8 +502,12 @@ class RunScriptTest(unittest.TestCase):
         self.assertFalse((self.folder / "went-on").exists())  # and then the pickup ended: the signal was not lost
 
     def test_a_pickup_that_is_interrupted_takes_its_script_with_it(self):
+        """With no handler set (run_script called from elsewhere), Ctrl+C raises where it lands."""
+        raised = []
+
         def interrupted(self_, timeout=None):
-            if timeout is not None and timeout > 100:  # the long wait for the script's end
+            if not raised:  # the first look for the script's end
+                raised.append(timeout)
                 self.wait_for("beat-parent", "beat-helper")
                 raise KeyboardInterrupt
             return real_wait(self_, timeout=timeout)
@@ -552,9 +555,41 @@ class StopSignalTest(unittest.TestCase):
         with mock.patch.object(signal, "signal", lambda sign, handler: self.handlers.__setitem__(sign, handler)):
             interrupt_on_stop_signals()
         self.signal = self.handlers[signal.SIGINT]
+        self.stopped: list = []
+        self.waits: list = []
 
     def fresh(self) -> None:
         _Stop.asked = _Stop.holding = _Stop.noted = False
+
+    def run_script(self, script, seconds: float = 60, stop=None):
+        """run_script with a made-up script and a made-up stop. The interrupt it raises is
+        expected: what the test looks at is what happened before it."""
+        stop = stop or (lambda process, grace: self.stopped.append(process))
+        with (
+            mock.patch.object(subprocess, "Popen", script),
+            mock.patch.object(pickup_module, "_stop_tree", stop),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            run_script(["made-up"], {}, seconds)
+        self.assertEqual((_Stop.holding, _Stop.noted), (False, False))  # nothing is left held
+
+    def script(self, when_started=None, when_waited=None):
+        test = self
+
+        class Script:
+            def __init__(self, *arguments, **named):
+                if when_started:
+                    when_started()
+
+            def wait(self, timeout=None):
+                test.waits.append(timeout)
+                if len(test.waits) > 500:
+                    raise AssertionError("the pickup waits for this script without end")
+                if when_waited:
+                    when_waited()
+                raise subprocess.TimeoutExpired("made-up", timeout)  # it runs on
+
+        return Script
 
     def test_one_handler_takes_ctrl_c_and_every_signal_that_would_end_the_pickup(self):
         self.assertEqual(set(self.handlers), {signal.SIGINT, *STOP_SIGNALS})
@@ -564,9 +599,23 @@ class StopSignalTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.signal(signal.SIGTERM, None)
         for sign in self.handlers:
-            self.signal(sign, None)  # between the interrupt and the stop, and at any time after
+            self.signal(sign, None)  # at any time after
 
-    def test_a_signal_while_a_script_is_being_stopped_waits_for_the_stop_and_is_raised_once(self):
+    def test_a_signal_while_a_script_runs_stops_the_script_and_then_interrupts(self):
+        script = self.script(when_waited=lambda: self.signal(signal.SIGTERM, None))
+        self.run_script(script)
+        self.assertEqual([type(process) for process in self.stopped], [script])
+        self.assertEqual(self.waits, [pickup_module.LOOK_SECONDS])  # seen at the next look, not after the script's hours
+        self.assertLessEqual(pickup_module.LOOK_SECONDS, 1)
+        self.signal(signal.SIGINT, None)  # raised once: a later signal does nothing
+
+    def test_a_signal_while_a_script_is_being_started_stops_that_script(self):
+        script = self.script(when_started=lambda: self.signal(signal.SIGTERM, None))  # raised there, nobody would know of the script
+        self.run_script(script)
+        self.assertEqual([type(process) for process in self.stopped], [script])
+        self.assertEqual(self.waits, [])  # it did not wait for the script first
+
+    def test_a_signal_while_a_script_is_stopped_at_its_deadline_waits_for_the_stop(self):
         order = []
 
         def stopping(process, grace):
@@ -574,45 +623,35 @@ class StopSignalTest(unittest.TestCase):
             self.signal(signal.SIGTERM, None)
             order.append("the stop ends")
 
-        with mock.patch.object(pickup_module, "_stop_tree", stopping):
-            with self.assertRaises(KeyboardInterrupt):
-                stop_tree(object(), 1)
-            self.assertEqual(order, ["the stop begins", "the stop ends"])
-            stop_tree(object(), 1)  # raised once: a later stop ends as usual
-            self.signal(signal.SIGINT, None)
+        self.run_script(self.script(), seconds=0, stop=stopping)
+        self.assertEqual(order, ["the stop begins", "the stop ends"])  # stopped once, and to its end
 
-    def test_a_signal_while_a_script_is_being_started_stops_that_script(self):
-        test = self
+    def test_a_stop_that_fails_does_not_lose_the_signal(self):
+        def failing(process, grace):
+            self.stopped.append(process)
+            raise OSError("made-up")
 
-        class Started:
-            pid = 1
+        # Told to end while the script runs, and the stop then fails.
+        self.run_script(self.script(when_waited=lambda: self.signal(signal.SIGTERM, None)), stop=failing)
+        self.assertEqual(len(self.stopped), 1)  # and the stop is not tried twice
 
-            def __init__(self, *arguments, **named):
-                test.signal(signal.SIGTERM, None)  # raised here, nobody would know of the script
+        def signalled_then_failing(process, grace):
+            self.signal(signal.SIGTERM, None)
+            failing(process, grace)
 
-            def wait(self, timeout=None):
-                waited.append(timeout)
-                return 0
-
-        waited: list = []
-        stopped: list = []
-        with (
-            mock.patch.object(subprocess, "Popen", Started),
-            mock.patch.object(pickup_module, "_stop_tree", lambda process, grace: stopped.append(process)),
-            self.assertRaises(KeyboardInterrupt),
-        ):
-            run_script(["made-up"], {}, 5)
-        self.assertEqual([type(process) for process in stopped], [Started])
-        self.assertEqual(waited, [])  # it did not sit out the script's hours first
+        # Told to end in the middle of a deadline stop that fails.
+        self.fresh()
+        self.stopped = []
+        self.run_script(self.script(), seconds=0, stop=signalled_then_failing)
+        self.assertEqual(len(self.stopped), 1)
 
     def test_a_signal_while_a_script_fails_to_start_is_raised_and_not_the_failure(self):
-        def failing(*arguments, **named):
+        def failing():
             self.signal(signal.SIGTERM, None)
             raise OSError("made-up")
 
-        with mock.patch.object(subprocess, "Popen", failing), self.assertRaises(KeyboardInterrupt):
-            run_script(["made-up"], {}, 5)
-        self.assertFalse(_Stop.holding)
+        self.run_script(self.script(when_started=failing))
+        self.assertEqual(self.stopped, [])
 
     def test_a_script_that_fails_to_start_leaves_nothing_held(self):
         with mock.patch.object(subprocess, "Popen", mock.Mock(side_effect=OSError("made-up"))), self.assertRaises(OSError):
@@ -620,6 +659,39 @@ class StopSignalTest(unittest.TestCase):
         self.assertFalse(_Stop.holding)
         with self.assertRaises(KeyboardInterrupt):  # so the next signal interrupts as usual
             self.signal(signal.SIGTERM, None)
+
+    def test_with_no_signal_the_deadline_stops_the_script_once_and_none_is_returned(self):
+        script = self.script(when_waited=lambda: time.sleep(0.05))  # each look takes a little while
+        with mock.patch.object(subprocess, "Popen", script), mock.patch.object(pickup_module, "_stop_tree", lambda process, grace: self.stopped.append(process)):
+            self.assertIsNone(run_script(["made-up"], {}, 0.2))
+        self.assertEqual([type(process) for process in self.stopped], [script])
+        self.assertTrue(self.waits and all(0 < wait <= pickup_module.LOOK_SECONDS for wait in self.waits))
+        self.assertFalse(_Stop.holding)
+
+    def test_an_error_while_waiting_stops_the_script_and_goes_on_up(self):
+        def broken():
+            raise RuntimeError("made-up")
+
+        script = self.script(when_waited=broken)
+        with (
+            mock.patch.object(subprocess, "Popen", script),
+            mock.patch.object(pickup_module, "_stop_tree", lambda process, grace: self.stopped.append(process)),
+            self.assertRaises(RuntimeError),
+        ):
+            run_script(["made-up"], {}, 60)
+        self.assertEqual([type(process) for process in self.stopped], [script])
+        self.assertFalse(_Stop.holding)
+
+
+class EndpointTest(unittest.TestCase):
+    """The dream endpoint is TypeScript and has no test of its own here: this reads its text."""
+
+    def test_the_endpoint_passes_on_the_two_values_the_pickup_and_its_welcome_send(self):
+        text = (ROOT / "supabase" / "functions" / "dream" / "index.ts").read_text(encoding="utf-8")
+        start = text.index("case 'connection_signin_started':")
+        self.assertIn("p_claim: value('claim')", text[start : text.index("break", start)])
+        claim = text.index("case 'claim':")
+        self.assertIn("p_signin_sites: value('signin_sites')", text[claim : text.index("break", claim)])
 
 
 class EnvLoginStoreTest(unittest.TestCase):

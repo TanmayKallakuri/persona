@@ -126,6 +126,7 @@ class WelcomeCase(unittest.TestCase):
         self.check_reply: tuple[int, dict] | None = None  # the answer to the check before the save
         self.start_reply: tuple[int, dict] = (200, {"connection_id": CONNECTION, "started": True})
         self.claim: str | None = None  # the claim a pickup's welcome was started with
+        self.echo = lambda claim: claim  # what the backend says of the claim it was sent
         self.signin_status = 200
         self.restricted = True
         self.not_confirmed: str | None = None
@@ -166,7 +167,10 @@ class WelcomeCase(unittest.TestCase):
                 expected["claim"] = self.claim
             self.assertEqual(body, expected)
             self.events.append("start marked" if self.start_reply[0] == 200 else "start refused")
-            return self.start_reply[0], json.dumps(self.start_reply[1])
+            reply = dict(self.start_reply[1])
+            if self.echo and reply.get("started") is True:
+                reply["claim"] = self.echo(body.get("claim"))  # the backend gives back the claim it checked
+            return self.start_reply[0], json.dumps(reply)
         self.assertEqual(body["op"], "connection_signin")
         self.events.append("result recorded")
         if self.signin_status != 200:
@@ -492,6 +496,25 @@ class WelcomeTest(WelcomeCase):
             self.printed,
             ["The dream endpoint replied 400: this sign-in is no longer the one that was handed out", "Stopped. Nothing was typed."],
         )
+
+    def test_a_mark_that_does_not_give_the_claim_back_is_no_mark_for_a_pickups_welcome(self):
+        """An endpoint that does not pass the claim on would mark a founder's pass."""
+        for name, echo in (("no claim in the reply", None), ("null", lambda claim: None), ("another", lambda claim: CONNECTION)):
+            with self.subTest(name):
+                self.setUp()
+                self.claim = "99999999-8888-4777-8666-555555555555"
+                self.echo = echo
+                self.assertEqual(self.welcome(), 1)
+                self.assertNotIn("sign-in", self.events)
+                self.assertEqual(self.recorded(), [])
+                self.assertEqual(
+                    self.printed,
+                    ["The dream endpoint replied 200: the reply does not say the claim was checked", "Stopped. Nothing was typed."],
+                )
+        # A founder's welcome names none and needs none back.
+        self.setUp()
+        self.echo = None
+        self.assertEqual(self.welcome(), 0)
 
     def test_a_start_the_backend_refuses_types_nothing_and_records_nothing(self):
         """Another welcome is at work on the connection, or the mark could not be made."""

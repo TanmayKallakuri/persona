@@ -196,6 +196,10 @@ class DreamStore:
         reply = self._object(body, "started")
         if reply["started"] is not True:
             raise DreamStoreError(200, "the reply does not say the start was marked")
+        # The backend gives back the claim it checked. One that never saw the claim (an
+        # endpoint that does not pass it on) would have marked this as a founder's pass.
+        if claim is not None and reply.get("claim") != claim:
+            raise DreamStoreError(200, "the reply does not say the claim was checked")
         return reply
 
     def connection_signin(
