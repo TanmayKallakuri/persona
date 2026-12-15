@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Session } from '@supabase/supabase-js';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
@@ -39,7 +39,12 @@ export default function App() {
   const [unread, setUnread] = useState(false);
   const [tab, setTab] = useState<'home' | 'account'>('home');
 
-  const seen = useCallback((next: Session | null) => {
+  // The id of the account that was deleted from this phone. Its session can still be
+  // stored for a moment, or for good when the phone could not remove it: it counts as none.
+  const gone = useRef<string | null>(null);
+
+  const seen = useCallback((found: Session | null) => {
+    const next = found && found.user.id === gone.current ? null : found;
     setSession(next);
     if (next) setHad(true);
     else setTab('home');
@@ -81,7 +86,7 @@ export default function App() {
     try {
       const { data, error } = await built.client.auth.getSession();
       if (error) return NOT_READ;
-      if (data.session) {
+      if (data.session && data.session.user.id !== gone.current) {
         seen(data.session);
         setDeleted(false);
         return null;
@@ -94,6 +99,18 @@ export default function App() {
     return failed;
   }, [built, seen]);
   const starter = useMemo(() => ({ start }), [start]);
+
+  // Shows what the phone holds now. For after a sign-out, which the library announces as
+  // soon as the session is off the phone, or not at all when it could not take it off.
+  const look = useCallback(() => {
+    if ('problem' in built) return;
+    return built.client.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!error) seen(data.session);
+      })
+      .catch(() => undefined);
+  }, [built, seen]);
 
   // The backend answered as if nobody were signed in. That can be a session that is gone,
   // or a token the backend no longer takes. The sign-in service is asked for a new token
@@ -139,10 +156,11 @@ export default function App() {
           ) : (
             <Account
               door={built.door}
-              // The library says when the session has ended. Should it say nothing, the
-              // app still leaves the deleted account's screen.
-              auth={{ signOut: () => built.auth.signOut().then(() => seen(null)) }}
-              onDeleted={() => setDeleted(true)}
+              auth={{ signOut: () => built.auth.signOut().then(look) }}
+              onDeleted={() => {
+                gone.current = session.user.id;
+                setDeleted(true);
+              }}
               onSessionEnded={sessionDoubted}
             />
           )}

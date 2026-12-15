@@ -37,25 +37,31 @@ type Reply = { data: unknown; error: unknown; status?: number };
 /** A made-up backend client: what the phone holds, and what the backend answers. */
 function setUp(held: Reply | Error = { data: { session: SESSION }, error: null }) {
   let tell: (event: string, session: unknown) => void = () => undefined;
+  let stored = held;
+  let made = 0;
   const unsubscribe = jest.fn();
   const client = {
     rpc: jest.fn(async (_name: string, _args: unknown): Promise<Reply> => ({ data: STATE, error: null })),
     auth: {
       getSession: jest.fn(async (): Promise<Reply> => {
-        if (held instanceof Error) throw held;
-        return held;
+        if (stored instanceof Error) throw stored;
+        return stored;
       }),
       onAuthStateChange: jest.fn((listener: typeof tell) => {
         tell = listener;
         return { data: { subscription: { unsubscribe } } };
       }),
       refreshSession: jest.fn(async (): Promise<Reply> => ({ data: { session: SESSION }, error: null })),
-      // As the real client does, a new account and a sign-out are announced to whoever listens.
+      // As the real client does: a new account is a new id, it is stored, and it is announced
+      // to whoever listens. A sign-out takes the session off the phone and is announced too.
       signInAnonymously: jest.fn(async (): Promise<{ error: unknown }> => {
-        tell('SIGNED_IN', SESSION);
+        const session = { user: { id: `made-up-${++made}` } };
+        stored = { data: { session }, error: null };
+        tell('SIGNED_IN', session);
         return { error: null };
       }),
-      signOut: jest.fn(async (_args: unknown) => {
+      signOut: jest.fn(async (_args: unknown): Promise<{ error: unknown }> => {
+        stored = NONE_STORED;
         tell('SIGNED_OUT', null);
         return { error: null };
       }),
@@ -105,6 +111,25 @@ test('an account that could not be made says why in a plain sentence, and calls 
   await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(2);
   expect(screen.getByText('eBay')).toBeOnTheScreen();
+});
+
+test('a mark that cannot be read makes nothing by itself', async () => {
+  jest.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('made-up storage failure'));
+  const { client } = setUp(NONE_STORED);
+  await render(<App />);
+  expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('a first start that cannot ask the phone for its session a second time makes nothing', async () => {
+  const { client } = setUp(NONE_STORED);
+  client.auth.getSession
+    .mockResolvedValueOnce(NONE_STORED)
+    .mockResolvedValueOnce({ data: { session: null }, error: { message: 'made-up failure', status: 0 } });
+  await render(<App />);
+  expect(screen.getByRole('alert')).toHaveTextContent(NOT_READ);
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+  expect(client.rpc).not.toHaveBeenCalled();
 });
 
 test('a phone that had an account and holds none now says so, and makes a new one only when asked', async () => {
@@ -340,11 +365,38 @@ test('a token renewed while everything is being deleted does not change what the
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
 });
 
-test('a sign-out the library does not announce still leaves the deleted account behind', async () => {
-  const { client } = setUp();
+test('a deleted account whose session the phone could not remove is not brought back', async () => {
+  const { client, tell } = setUp();
+  // The sign-out announces nothing and leaves the session where it was.
   client.auth.signOut.mockResolvedValueOnce({ error: null });
   await render(<App />);
   await deleteEverything(client);
   expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Delete everything' })).toBeNull();
+  // A late word from the library about the old session changes nothing.
+  await act(async () => tell(SESSION, 'TOKEN_REFRESHED'));
+  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  // Starting again makes a new account. The old session is not taken for one.
+  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('eBay')).toBeOnTheScreen();
+});
+
+test('a new account started while the old sign-out is still running keeps its screen', async () => {
+  let finish: () => void = () => undefined;
+  const { client, tell } = setUp();
+  client.auth.signOut.mockImplementationOnce(async () => {
+    tell(null, 'SIGNED_OUT');
+    await new Promise<void>((resolve) => (finish = resolve));
+    return { error: null };
+  });
+  await render(<App />);
+  await deleteEverything(client);
+  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  expect(screen.getByText('eBay')).toBeOnTheScreen();
+  await act(async () => finish());
+  expect(screen.getByText('eBay')).toBeOnTheScreen();
+  expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
+  expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
 });
