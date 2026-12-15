@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 6:13 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 6:14 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1332,8 +1332,7 @@ off, "Confirm email" on. The dashboard warns that no CAPTCHA is set. The tab is 
 - `Account.tsx`: no sign-out. Says the account lives on this phone.
 - README updated, with what was run for real. No new library. No change in `supabase/`.
 - Checks: `tsc` clean, `npm test` 110 pass (11 suites), Python `tests` 601 pass. GitHub
-  green on all three jobs for every commit up to `2854c5b`; on `8df0de8` the app job is
-  green and the two Python jobs were still running at 6:12 pm.
+  green on all three jobs for `8df0de8` (6:14 pm). Pull request 38 marked READY.
 
 **Claude Code review (on the Mac, read-only, `claude -p`), three passes, each MERGE with
 no must-fix.** Pass 1 on `2ed71d7`: seven should-fix. Fixed: mark removed before the
