@@ -312,7 +312,7 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 
 ## What the app's greeting needs (step X)
 
-Migration `PENDING_welcome.sql`. It is not applied to the project yet. When it is, the file takes its dated name and this section says what was checked.
+Migration `20261215094232_welcome`, applied on 15 December 2026. Checked after: the two function bodies in the project have the same md5 as the ones in the file; the column and its length check are there; `anon` runs neither function, `authenticated` runs `app_state` and not `connection_account_name`, and the service role runs both. No name was stored when this was written: the one connection signed in from the app had its welcome before this step.
 
 - `account_connections` gets `account_name`: the name the site shows for the signed-in account, at most 60 characters. It goes when the connection goes, and with everything else when the user deletes everything.
 - `connection_account_name(connection_id, name)` stores it, for the service role only, through the `dream` endpoint's op of the same name. Runs of blanks become one. It refuses a text that is empty, longer than 60, or holds a digit, an at sign or a control character (`not a name`), and a connection that is missing or not signed in. The welcome holds the name to letters and a few marks before it sends it.
@@ -475,7 +475,7 @@ After the migration was applied: the six function bodies in the database match t
 - The legacy keys were turned off in the dashboard on 12 December 2026, under Settings, API Keys, where they can be turned back on. The dashboard's list of connected apps held one app, the Claude connector, and it works with them off. After the switch all three functions answered as before. The dashboard says a disabled key is refused in the `apikey` header and stays valid as a JWT, so retiring the old tokens fully means rotating the JWT secret. That is not done.
 - One secret key for each function was considered and left out. Every function is handed every key in `SUPABASE_SECRET_KEYS`, so a key of its own would not keep one function's key from another.
 - The functions are deployed from the repo's files with the Supabase CLI, not pasted: `supabase functions deploy <name> --project-ref <ref> --no-verify-jwt --use-api`.
-- One exception: version 6 of `dream` (15 December 2026, the ops `claim` and `connection_signin_started`) was deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
+- One exception: versions 6 and 7 of `dream` (15 December 2026: the ops `claim` and `connection_signin_started`, then `connection_account_name`) were deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
 
 ## Deployment notes
 
