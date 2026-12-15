@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 12:04 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 12:26 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1844,6 +1844,55 @@ pull, `modal deploy deploy/modal_app.py`; delete the staged dream
 `86afd045-5b0f-469a-b7cb-423bfc65cc82` and tell him; he taps Connect in the simulator.
 The cost of a Modal start every two minutes is not measured: read Modal's usage page
 after the first hour.
+
+### 40, 41 and 42 MERGED; the migration applied; `dream` version 6 deployed; the Mac not reachable (12:26 am, 15 December)
+
+**His words.** 12:09 am, to my list of seven live steps: "merge things if they werent".
+I took that as a yes for the three merges only and asked about the other four with a
+card. 12:13 am he chose "Yes, all four (Recommended)": apply the pickup migration,
+deploy the `dream` function, deploy the pickup to his Modal workspace, permanently
+delete the staged demo dream.
+
+**Done, in this order:**
+
+1. Pull request 40 merged at 12:10 am (`abe5bed`).
+2. Step V: main merged in, the app commit cherry-picked (`7fe6885`; `tsc` clean, jest
+   176, `tests` 703). 154 of 154 planted faults on `ff38dca`.
+3. The migration applied at 12:18 am as `20261215081824_pickup`. Checked: the six
+   function bodies live have the same md5 as the file's; six columns, two indexes;
+   `anon` runs none, `authenticated` runs the three `app_` functions only, the service
+   role runs `pickup_claim` and `connection_signin_started`. One connection is new, not
+   asked, no outcome (the app's anonymous user): the app shows it as not connected.
+4. `dream` version 6 deployed at 12:20 am with the Supabase connector (entrypoint
+   `index.ts`, JWT checking off as before), from the text of the file. Versions 1 to 5
+   were CLI deploys from Windows with the path `supabase/functions/dream/index.ts`.
+   Nothing has called version 6 yet. The cloud shell cannot reach supabase.co, so there
+   was no probe. `supabase/README.md` says so.
+5. The file renamed to its dated name (`063b0cb`), pull request 41 marked ready and
+   merged at 12:25 am (`60be4d2`). GitHub green on `063b0cb`.
+6. Pull request 42 merged at 12:25 am (`bc4b121`, GitHub green on `5bb57f7`). No second
+   reviewer read step W.
+
+**Main is `bc4b121`.** Open pull requests: 3 (planning docs) only.
+
+**Not done, and why.** The Mac left the bridge some time after 12:00 am ("The device
+this session is bound to is not connected to the bridge"; the Desktop Commander tools
+are gone from the session). Everything left needs it:
+
+- On the Mac: close the app (`xcrun simctl terminate booted host.exp.Exponent`), in
+  `~/Developer/persona` `git checkout main && git pull` (it is on `step-u` at
+  `4a07654`), then `~/.local/bin/modal deploy deploy/modal_app.py` (his yes is given;
+  rule 9 does not bind `modal`, but nothing on the Mac sets a proxy), reopen the app
+  (`xcrun simctl openurl booted "exp://127.0.0.1:8081"`; Expo may need a restart if the
+  Mac slept).
+- Then delete the staged dream `86afd045-5b0f-469a-b7cb-423bfc65cc82` (his yes is given;
+  tell him when it is done), and he taps Connect.
+- After the first hour read Modal's usage page for what a start every two minutes costs.
+- Then: remove `~/Developer/persona-review-v` on the Mac; `claude auth login` there
+  before 17 December.
+
+The throwaway Postgres here had stopped (start it with the `pg_ctl` line in the summary
+before the SQL tests).
 
 ## Roles
 
