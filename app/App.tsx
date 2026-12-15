@@ -100,14 +100,15 @@ export default function App() {
   }, [built, seen]);
   const starter = useMemo(() => ({ start }), [start]);
 
-  // Shows what the phone holds now. For after a sign-out, which the library announces as
-  // soon as the session is off the phone, or not at all when it could not take it off.
+  // For after a sign-out. The library announces it as soon as the session is off the
+  // phone, and not at all when it could not take it off. Only that second case is acted
+  // on here: a deleted account's session that is still stored counts as none.
   const look = useCallback(() => {
     if ('problem' in built) return;
     return built.client.auth
       .getSession()
       .then(({ data, error }) => {
-        if (!error) seen(data.session);
+        if (!error && data.session && data.session.user.id === gone.current) seen(data.session);
       })
       .catch(() => undefined);
   }, [built, seen]);

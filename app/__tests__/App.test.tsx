@@ -395,6 +395,8 @@ test('a new account started while the old sign-out is still running keeps its sc
   expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
   await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
   expect(screen.getByText('eBay')).toBeOnTheScreen();
+  // Even when the look after the sign-out read the phone before the new session was stored.
+  client.auth.getSession.mockResolvedValueOnce(NONE_STORED);
   await act(async () => finish());
   expect(screen.getByText('eBay')).toBeOnTheScreen();
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
