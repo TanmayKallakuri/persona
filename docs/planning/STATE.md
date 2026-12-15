@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 5:22 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 5:27 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1262,6 +1262,41 @@ Looked up for the choice of mail service:
   saves, I set both templates ("Confirm sign up", "Magic link or OTP") to subject "Your
   Persona code" and a body with `{{ .Token }}` and no link, through Claude in Chrome, on
   his earlier word to set the templates up. Then one test from the app.
+
+### He does not want the mail set-up: other sign-up methods looked up (5:27 pm, 14 December)
+
+Phoenix, 5:24 pm: "no i dont want to add the app in sign up as that is a fatigue find some
+other signup method". Read as: no Gmail app password, and find a sign-up that is not the
+emailed code. He did NOT answer the question about the empty user; nothing was deleted or
+attached. Nothing changed in Supabase.
+
+Looked up (Supabase docs, Expo docs, Apple developer forums; web search and Context7):
+- **Anonymous sign-in** (`supabase.auth.signInAnonymously()`, already in supabase-js
+  2.120, no new library). Switch "Allow anonymous sign-ins" in the dashboard's Auth
+  settings. No email, no code, no mail service. The account can't be reached again if the
+  user signs out, deletes the app or changes phone, until an identity is linked. Linking
+  keeps the same user id and the data. Supabase recommends a CAPTCHA against abuse, since
+  anyone with the public key can make users.
+- **Sign in with Apple, native** (`expo-apple-authentication`, included in Expo Go, then
+  `signInWithIdToken({provider: 'apple', token})`). Native-only needs no secret and no
+  Services ID: only "Client IDs" on the Apple provider, with `host.exp.Exponent` for Expo
+  Go. A build outside Expo Go needs an Apple Developer account. An ID token can also be
+  linked to the signed-in user with `linkIdentity({provider, token, ...})` (manual linking
+  has to be on). NOT testable on the Mac as far as I can tell: Apple forum threads report
+  Sign in with Apple failing in the Simulator (AuthorizationError 1000) while working on a
+  phone, and Apple Account sign-in failing in the Simulator on Xcode 27.1. Expo's page
+  says "limited testing" on the Simulator and recommends a real device. Not tried here.
+- **Passkeys**: Supabase Auth beta since 28 May 2026. Needs a domain and a native
+  WebAuthn library that Expo Go does not carry (rule 17). Not now.
+- **Google sign-in**: Google Cloud set-up and a client secret typed into Supabase. More
+  set-up for him than the Gmail app password. **SMS code**: paid SMS provider, still a code.
+- Checked in the repo (`main`, `2554b90`): the four `app_` functions act only on
+  `auth.uid()`, no email anywhere, so they work for an anonymous user. `Account.tsx` has
+  a sign-out, which with an anonymous account would lose the account: it has to change.
+
+Put to him as a choice (his and Sidd's call, and the switch is a Supabase setting):
+open straight in with no sign-up now and add "keep my account" with Apple when the iPhone
+is here; or Sign in with Apple only; or stay with the emailed code. Not built.
 
 ## Roles
 
