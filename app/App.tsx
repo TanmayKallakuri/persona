@@ -41,12 +41,8 @@ export default function App() {
 
   const seen = useCallback((next: Session | null) => {
     setSession(next);
-    if (next) {
-      setHad(true);
-      setDeleted(false);
-    } else {
-      setTab('home');
-    }
+    if (next) setHad(true);
+    else setTab('home');
   }, []);
 
   // A session that could not be read or renewed is not a session that is gone. Only a
@@ -57,7 +53,12 @@ export default function App() {
     setUnread(false);
     built.client.auth
       .getSession()
-      .then(({ data, error }) => (error ? setUnread(true) : seen(data.session)))
+      .then(({ data, error }) => {
+        if (error) return setUnread(true);
+        seen(data.session);
+        // A session found with no mark gets one: the account was made, the mark was not.
+        if (data.session) void built.auth.remember();
+      })
       .catch(() => setUnread(true));
   }, [built, seen]);
 
@@ -82,12 +83,15 @@ export default function App() {
       if (error) return NOT_READ;
       if (data.session) {
         seen(data.session);
+        setDeleted(false);
         return null;
       }
     } catch {
       return NOT_READ;
     }
-    return built.auth.start();
+    const failed = await built.auth.start();
+    if (!failed) setDeleted(false);
+    return failed;
   }, [built, seen]);
   const starter = useMemo(() => ({ start }), [start]);
 
@@ -135,7 +139,9 @@ export default function App() {
           ) : (
             <Account
               door={built.door}
-              auth={built.auth}
+              // The library says when the session has ended. Should it say nothing, the
+              // app still leaves the deleted account's screen.
+              auth={{ signOut: () => built.auth.signOut().then(() => seen(null)) }}
               onDeleted={() => setDeleted(true)}
               onSessionEnded={sessionDoubted}
             />

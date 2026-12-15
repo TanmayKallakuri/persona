@@ -174,12 +174,36 @@ test('a session that could not be renewed at the start is not taken for no sessi
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
 });
 
+test('nothing is made while the mark is still being read', async () => {
+  let finish: (mark: string | null) => void = () => undefined;
+  jest.mocked(AsyncStorage.getItem).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+  const { client } = setUp(NONE_STORED);
+  await render(<App />);
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button')).toBeNull();
+  await act(async () => finish('1'));
+  expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('a session the library ends while it could not be read is said to be out of reach', async () => {
+  await AsyncStorage.setItem(MARK, '1');
+  const { client, tell } = setUp(new Error('made-up storage failure'));
+  await render(<App />);
+  expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
+  await act(async () => tell(null, 'SIGNED_OUT'));
+  expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
 test('a phone that holds a session shows the home screen, read through the one function', async () => {
   const { client, tell } = setUp();
   await render(<App />);
   expect(screen.getByText('eBay')).toBeOnTheScreen();
   expect(client.rpc.mock.calls).toEqual([['app_state', undefined]]);
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+  // A session found with no mark gets one.
+  expect(await AsyncStorage.getItem(MARK)).toBe('1');
   // The library's first report cannot take the session away.
   await act(async () => tell(null, 'INITIAL_SESSION'));
   expect(screen.getByText('eBay')).toBeOnTheScreen();
@@ -273,7 +297,7 @@ test('the account tab says where the account lives and offers no signing out', a
 });
 
 test('deleting everything says so, ends the session of this phone, and makes a new account only when asked', async () => {
-  const { client } = setUp(NONE_STORED);
+  const { client, tell } = setUp(NONE_STORED);
   await render(<App />);
   expect(await AsyncStorage.getItem(MARK)).toBe('1');
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
@@ -291,4 +315,36 @@ test('deleting everything says so, ends the session of this phone, and makes a n
   // The new account opens on the home screen, not on the tab the old one was left on.
   expect(screen.getByText('eBay')).toBeOnTheScreen();
   expect(await AsyncStorage.getItem(MARK)).toBe('1');
+  // The new account is not said to be deleted when its own session ends later.
+  await act(async () => tell(null, 'SIGNED_OUT'));
+  expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+});
+
+async function deleteEverything(client: ReturnType<typeof setUp>['client']) {
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  await fireEvent.changeText(screen.getByLabelText('Type DELETE to confirm'), 'DELETE');
+  client.rpc.mockResolvedValueOnce({ data: { deleted: true }, error: null });
+  await fireEvent.press(screen.getByRole('button', { name: 'Delete everything' }));
+}
+
+test('a token renewed while everything is being deleted does not change what the app says', async () => {
+  const { client, tell } = setUp();
+  client.auth.signOut.mockImplementationOnce(async () => {
+    tell(SESSION, 'TOKEN_REFRESHED');
+    tell(null, 'SIGNED_OUT');
+    return { error: null };
+  });
+  await render(<App />);
+  await deleteEverything(client);
+  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
+});
+
+test('a sign-out the library does not announce still leaves the deleted account behind', async () => {
+  const { client } = setUp();
+  client.auth.signOut.mockResolvedValueOnce({ error: null });
+  await render(<App />);
+  await deleteEverything(client);
+  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Delete everything' })).toBeNull();
 });

@@ -22,6 +22,8 @@ export type Auth = {
   start(): Promise<string | null>;
   /** Whether an account was made on this phone and not deleted from it. */
   hadAccount(): Promise<boolean>;
+  /** Marks the phone as having an account. For a stored session found with no mark. */
+  remember(): Promise<void>;
   /** Ends this phone's session, after its account was deleted. */
   signOut(): Promise<void>;
 };
@@ -39,6 +41,9 @@ function line(error: { message?: string; status?: number }): string {
 export function makeAuth(client: AuthClient, notes: Notes): Auth {
   let starting: Promise<string | null> | null = null;
 
+  // The account exists whether or not the mark could be written.
+  const remember = () => notes.setItem(MADE, '1').catch(() => undefined);
+
   async function make(): Promise<string | null> {
     try {
       const { error } = await client.signInAnonymously();
@@ -46,12 +51,12 @@ export function makeAuth(client: AuthClient, notes: Notes): Auth {
     } catch {
       return OFFLINE;
     }
-    // The account exists whether or not the mark could be written.
-    await notes.setItem(MADE, '1').catch(() => undefined);
+    await remember();
     return null;
   }
 
   return {
+    remember,
     start() {
       // One phone, one account: a call that comes while another runs gets that one's answer.
       starting ??= make().finally(() => {
@@ -63,14 +68,18 @@ export function makeAuth(client: AuthClient, notes: Notes): Auth {
       try {
         return (await notes.getItem(MADE)) === '1';
       } catch {
-        return false;
+        // A mark that cannot be read is taken as set: the app then asks before it makes anything.
+        return true;
       }
     },
     async signOut() {
+      // The mark goes first. The library ends the session on the phone and only then
+      // tells the backend, so a new account can be started while this call still runs,
+      // and its mark must not be taken away by the old one's.
+      await notes.removeItem(MADE).catch(() => undefined);
       // This phone's session only. It ends here whatever the backend answers: after
       // "delete everything" the backend has no account left to answer for.
       await client.signOut({ scope: 'local' }).catch(() => undefined);
-      await notes.removeItem(MADE).catch(() => undefined);
     },
   };
 }

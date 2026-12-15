@@ -16,7 +16,8 @@ function setUp(reply: Reply = { error: null }, notesBroken = false) {
   const client: AuthClient = {
     signInAnonymously: () => answer(['signInAnonymously']),
     signOut: async (args) => {
-      await answer(['signOut', args]);
+      // What the mark was when the session was ended.
+      await answer(['signOut', args, kept.get('persona.account_made') ?? null]);
       return { error: null };
     },
   };
@@ -69,19 +70,49 @@ test('two starts at once make one account, and a later start is its own', async 
   expect(await third).toBeNull();
 });
 
-test('signing out is local, takes the mark away and never throws', async () => {
+test('signing out is local, takes the mark away before the session ends, and never throws', async () => {
   const fine = setUp();
   await fine.auth.start();
   await fine.auth.signOut();
-  expect(fine.calls).toEqual([['signInAnonymously'], ['signOut', { scope: 'local' }]]);
+  expect(fine.calls).toEqual([['signInAnonymously'], ['signOut', { scope: 'local' }, null]]);
   expect(await fine.auth.hadAccount()).toBe(false);
   await expect(setUp(new Error('made-up failure')).auth.signOut()).resolves.toBeUndefined();
 });
 
-test('a mark that cannot be read or written stops nothing', async () => {
-  const { auth, calls } = setUp({ error: null }, true);
+test('an account started while a sign-out still runs keeps its mark', async () => {
+  let finish: (reply: { error: null }) => void = () => undefined;
+  const kept = new Map<string, string>();
+  const notes: Notes = {
+    getItem: async (key) => kept.get(key) ?? null,
+    setItem: async (key, value) => void kept.set(key, value),
+    removeItem: async (key) => void kept.delete(key),
+  };
+  const auth = makeAuth(
+    { signInAnonymously: async () => ({ error: null }), signOut: () => new Promise((resolve) => (finish = resolve)) },
+    notes,
+  );
+  await auth.start();
+  const leaving = auth.signOut();
+  await Promise.resolve();
+  await Promise.resolve();
   expect(await auth.start()).toBeNull();
-  expect(await auth.hadAccount()).toBe(false);
+  finish({ error: null });
+  await leaving;
+  expect(await auth.hadAccount()).toBe(true);
+});
+
+test('a session found with no mark can be given one', async () => {
+  const { auth, calls } = setUp();
+  await auth.remember();
+  expect(await auth.hadAccount()).toBe(true);
+  expect(calls).toEqual([]);
+});
+
+test('a mark that cannot be read is taken as set, and one that cannot be written stops nothing', async () => {
+  const { auth, calls } = setUp({ error: null }, true);
+  expect(await auth.hadAccount()).toBe(true);
+  expect(await auth.start()).toBeNull();
+  await expect(auth.remember()).resolves.toBeUndefined();
   await expect(auth.signOut()).resolves.toBeUndefined();
-  expect(calls).toEqual([['signInAnonymously'], ['signOut', { scope: 'local' }]]);
+  expect(calls).toEqual([['signInAnonymously'], ['signOut', { scope: 'local' }, null]]);
 });

@@ -69,9 +69,9 @@ test('of Supabase Auth, the app uses an account with no sign-up, the session and
   for (const path of FILES) {
     for (const match of read(path).matchAll(/\bauth\s*\??\.\s*([A-Za-z]+)\s*\(/g)) onClient.add(match[1]);
   }
-  // auth.start, auth.hadAccount and auth.signOut are the app's own three, in src/auth.ts.
+  // auth.start, auth.hadAccount, auth.remember and auth.signOut are the app's own four, in src/auth.ts.
   expect([...onClient].sort()).toEqual(
-    ['getSession', 'hadAccount', 'onAuthStateChange', 'refreshSession', 'signOut', 'start', 'startAutoRefresh', 'stopAutoRefresh'],
+    ['getSession', 'hadAccount', 'onAuthStateChange', 'refreshSession', 'remember', 'signOut', 'start', 'startAutoRefresh', 'stopAutoRefresh'],
   );
   const inAuth = [...read(join(ROOT, 'src', 'auth.ts')).matchAll(/\bclient\s*\??\.\s*([A-Za-z]+)\s*\(/g)].map((m) => m[1]);
   expect([...new Set(inAuth)].sort()).toEqual(['signInAnonymously', 'signOut']);
