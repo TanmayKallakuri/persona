@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 5:23 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 5:22 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1247,7 +1247,8 @@ Read, nothing changed (Supabase auth logs, `auth.users` by shape, his Gmail, the
   labels 330, traits 37, trace steps 339, stops 2, published 1, danger 0).
 - So a working sign-in today would open the app on the EMPTY user. To see the founder's
   data the empty user has to go and the Gmail has to move to the founder row (email is
-  unique). Both are live changes, one a deletion: his yes needed. Asked at 5:23 pm.
+  unique). Both are live changes, one a deletion: his yes needed. Asked in the reply
+  that followed this check.
 
 Looked up for the choice of mail service:
 - Resend with no domain of his own delivers only to the Resend account's own address
