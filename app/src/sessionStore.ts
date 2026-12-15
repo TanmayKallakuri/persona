@@ -59,7 +59,7 @@ export class EncryptedStore {
       } catch {
         // Falls through: what is stored cannot be read.
       }
-      // The user signs in again.
+      // What cannot be read is no session. The app then says the account is out of reach.
       await this.remove(key);
       return null;
     });

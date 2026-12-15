@@ -35,8 +35,8 @@ export function statusLine(site: Site): string {
 export function errorLine(code: DoorCode): string {
   switch (code) {
     case 'sign_in_first':
-      // The app goes back to the sign-in screen by itself when the session is really gone.
-      return 'We could not confirm your sign-in. Try again.';
+      // The app says so by itself when the phone's session is really gone.
+      return 'We could not confirm your account. Try again.';
     case 'not_approved':
       return 'This site is not available yet.';
     case 'site_stopped':
@@ -92,6 +92,27 @@ export function dreamLines(dream: Dream | null): { title: string; detail: string
     return { title: 'Last dream stopped early', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
   }
   return { title: 'Dream status not known', detail: 'Update the app.' };
+}
+
+// "About a day" is the app's own estimate. The backend sets no end for a dream.
+const DREAM_MS = 24 * 60 * 60 * 1000;
+
+/** How long an open dream still has, counted as a day from its start. */
+export function dreamEnds(dream: Dream, now: number): string {
+  const started = dream.startedAt ? new Date(dream.startedAt).getTime() : NaN;
+  if (Number.isNaN(started)) return 'This takes about a day.';
+  const left = Math.min(started + DREAM_MS - now, DREAM_MS);
+  if (left <= 0) return 'Taking longer than a day. Still dreaming.';
+  const minutes = Math.ceil(left / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const span = hours === 0 ? `${rest} min` : rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
+  return `Ends in about ${span}`;
+}
+
+/** What an open dream has read so far. */
+export function dreamProgress(dream: Dream): string {
+  return `${sitesRead(dream)} so far. You can close the app.`;
 }
 
 /** Whether a dream may be started from what the app can see. The backend decides. */

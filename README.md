@@ -71,7 +71,7 @@ It reads 18 columns by exact header name and nothing else, so the IP address, th
 
 ## The app's door
 
-The phone app signs the user in with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
+The phone app holds an account made with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
 
 | Function | What it does |
 |---|---|
@@ -96,12 +96,12 @@ An entry is not marked done in its first hour. A welcome that was already runnin
 
 What deleting everything does not do:
 
-- A stop goes with the account. A person who deletes everything and signs up again starts with no stop.
+- A stop goes with the account. A person who deletes everything and starts again starts with no stop.
 - The user's access token works until it expires. With the account gone it can read the list of sites and nothing else.
 - A dream that is running reads on until its job ends. Nothing it read is stored.
 - Supabase Auth keeps its own audit log. It holds no rows today, and whether an entry that names a deleted user would stay has not been checked.
 
-Who may sign up is a setting of Supabase Auth and is not in this repository. It is set when the app's sign-in is built.
+There is no sign-up, so nothing decides who may have an account. "Allow anonymous sign-ins" is on in Supabase Auth, a setting that is not in this repository, and anyone who holds the app, or the project's address and publishable key, can make an account. Such an account is a signed-in user like any other: it can call the four functions and nothing else. No CAPTCHA is set, so only Supabase's own rate limit stands in the way of accounts made in bulk. That has to change before anyone but the founders gets the app.
 
 The SQL of this step has its own tests, against a throwaway Postgres and never against Supabase: see the top of `supabase/tests/test_app_door.py`.
 
@@ -109,10 +109,10 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 
 `app/` is the phone app: Expo and React Native, iPhone only for now. This first part is the shell around the app's door. It does four things:
 
-1. Signs the user in to Persona with a code sent by email. There is no password.
+1. Makes the user's account by itself the first time it opens. There is no sign-up: no email, no code, no password.
 2. Shows the sites that can be connected and the state of each, and connects one.
-3. Starts a dream and shows that it is running.
-4. Signs out, and deletes everything after the user types DELETE.
+3. Starts a dream. While it runs the home screen is the dream and nothing else: a moving light, "Dreaming", how long it still has, and how many sites were read.
+4. Deletes everything after the user types DELETE.
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
 
@@ -120,7 +120,20 @@ What the app holds: the backend's address, the publishable key, and the user's o
 
 The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked. The key is set not to move to another phone, not even through a backup. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
 
-When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your sign-in", asks the sign-in service for a new token, and goes back to the sign-in screen only when the phone holds no session at all. One case is slow: an account deleted from somewhere else keeps showing that sentence on this phone until its token runs out (an hour, unless the project's setting was changed), and only then the sign-in screen. Signing out on the Account tab ends it at once. A signed-in call that the backend refuses for a missing privilege is shown as "That did not work", not as a sign-in matter.
+The time left on the dreaming screen is the app's own estimate: a day from the dream's start, the same "about a day" the app says before one is started. The backend sets no end for a dream, so the screen says "Ends in about 23 h 12 min" and never promises a time. Past the day it says "Taking longer than a day. Still dreaming." The sites are not listed while a dream runs, so a site cannot be connected then. The light (`src/Orb.tsx`) is drawn with `react-native-svg` 15.16.0, the version Expo 58 ships with and Expo Go carries. It stands still on a phone set to reduce motion.
+
+The account lives on the phone and nowhere else: the session the phone keeps is the only way in. Signing out is not offered, because nothing could sign back in. If the app is deleted or the phone is changed, the account cannot be reached again, and its rows stay in the database until a founder removes them. The Account tab says so. Keeping an account across phones is not built.
+
+A new account is made by itself only on a phone that holds no account and no mark of one: a phone that never had an account, or one whose account was deleted with "delete everything" before the app was opened again. And an account is only ever made right after the phone was asked for its session once more and answered cleanly that it holds none: a session that is back in reach by then is used, and nothing is made. Everywhere else the app waits for a tap, so a new account never takes an old one's place without the user knowing. After "delete everything" it says "Everything is deleted", and for as long as the app stays open the deleted account's session counts as none, even if the phone could not take it out of storage. If it could not, and the app is closed and opened again, the app shows "We could not confirm your account" until that session's token runs out, and then says the account can no longer be reached. When an account that was here is gone it says "The account on this phone can no longer be reached". The mark is one line in the app's plain storage. It is written when the account is made, and again when the app opens on a stored session that has none. It is removed when everything is deleted. A mark that cannot be read is taken as set. It is not a secret.
+
+A session that cannot be read, or whose renewal could not reach the sign-in service, is not taken for a missing one. When the stored session cannot be read (storage that fails, a phone still locked), or its token has run out and the renewal fails for lack of a connection or with a server error, the app says it could not open the account, offers to try again, and makes nothing: a new account made then would write over the only key to the old one. With a token that has not run out, the app opens as usual with no connection. The sign-in library's own first report is not used for this, because it says "no session" for a session it failed to load as well.
+
+Two cases still lose the account, and neither is fixed in this step:
+
+- The token has run out and the sign-in service answers the renewal with a refusal that is not a server error. A rate limit (429) is one. The library (auth-js 2.120.0) then deletes the stored session itself. The app says the account can no longer be reached, and it is right.
+- The session store writes the new key to the keychain before the newly encrypted session to storage. An app killed between the two writes while a token is renewed can no longer read its session, and the sign-in service has already replaced the old token.
+
+When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your account", asks the sign-in service for a new token, and says the account is out of reach only when the phone holds no session at all. One case is slow: an account deleted from somewhere else keeps showing that sentence on this phone until its token runs out (an hour, unless the project's setting was changed). A signed-in call that the backend refuses for a missing privilege is shown as "That did not work", not as an account matter.
 
 To run it on an iPhone, with no Mac and no paid Apple account:
 
@@ -134,13 +147,14 @@ npx expo start
 
 Install Expo Go from the App Store on the phone, sign in to the same Expo account there, and scan the code the last command shows. The phone and the computer have to be on the same network.
 
+On a Mac with Xcode and an iOS simulator runtime, `npx expo start --ios` opens the app in a simulated iPhone and installs Expo Go into it. Xcode 27 has no Simulator app: the phone shows in Device Hub.
+
 The two values in `app/.env` are the project's address and its publishable key. Both are public by design, and the file is still kept out of git like every other `.env`.
 
-Before the first sign-in, three things have to be in place, and none of them is done by this repository's code:
+Before the app is first opened, two things have to be in place, and neither is done by this repository's code:
 
-1. Step N's database change (`app_door`) is applied. Without it the four functions do not exist: the sign-in still makes an account, and the home screen then shows "That did not work" for good.
-2. Both emails that Supabase Auth can send for a sign-in show the code (`{{ .Token }}`): the "Magic link or OTP" template and the "Confirm sign up" template. A first sign-in is a new account, and with email confirmation on it gets the second one. The default text of each holds only a link, which the app cannot use.
-3. Who may sign up. Until an outsider is let in, sign-up should be closed to everyone but the founders' own addresses.
+1. Step N's database change (`app_door`) is applied. Without it the four functions do not exist: the app still makes an account, and the home screen then shows "That did not work" for good.
+2. "Allow anonymous sign-ins" is on in Supabase Auth (Authentication, Sign In / Providers). Without it the app shows "Persona could not start".
 
 ```
 cd app
@@ -150,7 +164,9 @@ npm test
 
 The app's tests run on GitHub with the three suites. They use no phone, no network and no backend.
 
-Not checked: the app has not been opened on an iPhone, and has made no call to Supabase. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do is not covered.
+Run once for real, on 14 December 2026, in the iOS simulator on a Mac (iPhone 18 Pro, iOS 27.2, Expo Go 58.0.9): the first open went straight to the home screen, Supabase Auth logged one anonymous sign-up, and the home screen listed the practice store, which is `app_state` answering for the new account. Closing and opening Expo Go, and stopping and starting Expo, each came back to the home screen with no second account made. The Account tab was opened once, and the practice store was connected once from the simulator: its row is in the database as `new`. The dreaming screen was looked at the same evening, with a dream row opened by hand for that account: no site was read for it.
+
+Not checked: the app has not been opened on an iPhone. Starting a dream from the app and "delete everything" have not run against Supabase, and neither has a lost session or a start with no connection. A dream has never been watched from the app while a runner read a site. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do in those cases is not covered.
 
 The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 

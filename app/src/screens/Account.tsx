@@ -10,21 +10,14 @@ import { errorLine } from '../words';
 const WORD = 'DELETE';
 
 export function Account(props: {
-  email: string | null;
   door: Pick<Door, 'deleteEverything'>;
   auth: Pick<Auth, 'signOut'>;
-  onGone: () => void;
+  onDeleted: () => void;
   onSessionEnded: () => void;
 }) {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-
-  async function signOut() {
-    if (busy) return;
-    await props.auth.signOut();
-    props.onGone();
-  }
 
   async function deleteEverything() {
     if (busy || typed.trim() !== WORD) return;
@@ -40,18 +33,21 @@ export function Account(props: {
       if (code === 'sign_in_first') props.onSessionEnded();
       return;
     }
-    // The account is gone: this phone's session goes with it.
+    // The account is gone: the app is told first, so it can say so, and then this phone's
+    // session goes with it.
+    props.onDeleted();
     await props.auth.signOut();
-    props.onGone();
   }
 
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={styles.title}>Account</Text>
       <Card>
-        <Text style={styles.dim}>Signed in as</Text>
-        <Text style={styles.cardTitle}>{props.email ?? 'your email'}</Text>
-        <Button label="Sign out" onPress={() => void signOut()} kind="quiet" disabled={busy} />
+        <Text style={styles.cardTitle}>Your account lives on this phone</Text>
+        <Text style={styles.dim}>
+          Persona has no sign-up and no password. If you delete the app or change phones, this account cannot be reached
+          again.
+        </Text>
       </Card>
 
       <Card>

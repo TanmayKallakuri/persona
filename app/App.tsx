@@ -1,6 +1,7 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Session } from '@supabase/supabase-js';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
@@ -9,9 +10,10 @@ import { configFromBuild, type ConfigProblem } from './src/config';
 import { makeDoor } from './src/door';
 import { Account } from './src/screens/Account';
 import { Home } from './src/screens/Home';
-import { SignIn } from './src/screens/SignIn';
+import { Start } from './src/screens/Start';
 import { makeClient } from './src/supabase';
 import { colors, space } from './src/theme';
+import { Button } from './src/ui';
 
 const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
   missing: 'This build has no backend address. Fill in app/.env and start it again.',
@@ -19,31 +21,103 @@ const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
   secret_key: 'The key in app/.env is not a publishable key. Only a publishable key may be in the app.',
 };
 
+const DELETED = 'Everything is deleted.';
+const OUT_OF_REACH = 'The account on this phone can no longer be reached. You can start a new one.';
+const NOT_READ = 'Persona could not open your account just now. Check the internet and try again.';
+
 export default function App() {
   const built = useMemo(() => {
     const config = configFromBuild();
     if (typeof config === 'string') return { problem: CONFIG_PROBLEMS[config] } as const;
     const client = makeClient(config);
-    return { client, auth: makeAuth(client.auth), door: makeDoor((name, args) => client.rpc(name, args)) } as const;
+    return { client, auth: makeAuth(client.auth, AsyncStorage), door: makeDoor((name, args) => client.rpc(name, args)) } as const;
   }, []);
   const [session, setSession] = useState<Session | null | undefined>(undefined); // undefined: not read yet
+  // Whether this phone has had an account that was not deleted from it. Undefined: not read yet.
+  const [had, setHad] = useState<boolean | undefined>(undefined);
+  const [deleted, setDeleted] = useState(false);
+  const [unread, setUnread] = useState(false);
   const [tab, setTab] = useState<'home' | 'account'>('home');
+
+  // The id of the account that was deleted from this phone. Its session can still be
+  // stored for a moment, or for good when the phone could not remove it: it counts as none.
+  const gone = useRef<string | null>(null);
+
+  const seen = useCallback((found: Session | null) => {
+    const next = found && found.user.id === gone.current ? null : found;
+    setSession(next);
+    if (next) setHad(true);
+    else setTab('home');
+  }, []);
+
+  // A session that could not be read or renewed is not a session that is gone. Only a
+  // clean "nothing stored" counts as none: a new account made over one that was merely out
+  // of reach for a moment would lose the old one for good.
+  const read = useCallback(() => {
+    if ('problem' in built) return;
+    setUnread(false);
+    built.client.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (error) return setUnread(true);
+        seen(data.session);
+        // A session found with no mark gets one: the account was made, the mark was not.
+        if (data.session) void built.auth.remember();
+      })
+      .catch(() => setUnread(true));
+  }, [built, seen]);
 
   useEffect(() => {
     if ('problem' in built) return;
-    built.client.auth
-      .getSession()
-      .then(({ data }) => setSession(data.session))
-      .catch(() => setSession(null));
-    const { data } = built.client.auth.onAuthStateChange((_event, next) => setSession(next));
+    read();
+    void built.auth.hadAccount().then((marked) => setHad((now) => now || marked));
+    // The library's first report is left out: it says "no session" for one it could not
+    // load as well, and the read above tells the two apart.
+    const { data } = built.client.auth.onAuthStateChange((event, next) => {
+      if (event !== 'INITIAL_SESSION') seen(next);
+    });
     return () => data.subscription.unsubscribe();
-  }, [built]);
+  }, [built, read, seen]);
+
+  // An account is made only right after the phone was asked for its session and answered
+  // cleanly that it holds none. A session that is back in reach is used, and nothing is made.
+  const start = useCallback(async (): Promise<string | null> => {
+    if ('problem' in built) return null;
+    try {
+      const { data, error } = await built.client.auth.getSession();
+      if (error) return NOT_READ;
+      if (data.session && data.session.user.id !== gone.current) {
+        seen(data.session);
+        setDeleted(false);
+        return null;
+      }
+    } catch {
+      return NOT_READ;
+    }
+    const failed = await built.auth.start();
+    if (!failed) setDeleted(false);
+    return failed;
+  }, [built, seen]);
+  const starter = useMemo(() => ({ start }), [start]);
+
+  // For after a sign-out. The library announces it as soon as the session is off the
+  // phone, and not at all when it could not take it off. Only that second case is acted
+  // on here: a deleted account's session that is still stored counts as none.
+  const look = useCallback(() => {
+    if ('problem' in built) return;
+    return built.client.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (!error && data.session && data.session.user.id === gone.current) seen(data.session);
+      })
+      .catch(() => undefined);
+  }, [built, seen]);
 
   // The backend answered as if nobody were signed in. That can be a session that is gone,
   // or a token the backend no longer takes. The sign-in service is asked for a new token
   // first: a session that is still good gets one, and the next call works. Nothing stored
-  // is deleted here: the sign-in screen is shown only when the phone holds no session at
-  // all, which is also how the library leaves it once a session is truly over.
+  // is deleted here: the app says the account is out of reach only when the phone holds no
+  // session at all, which is also how the library leaves it once a session is truly over.
   const sessionDoubted = useCallback(() => {
     if ('problem' in built) return;
     const auth = built.client.auth;
@@ -52,18 +126,28 @@ export default function App() {
       .catch(() => undefined)
       .then(() => auth.getSession())
       .then(({ data, error }) => {
-        if (!error && !data.session) setSession(null);
+        if (!error && !data.session) seen(null);
       })
       .catch(() => undefined);
-  }, [built]);
+  }, [built, seen]);
 
   let body;
   if ('problem' in built) {
     body = <Text style={styles.notice}>{built.problem}</Text>;
   } else if (session === undefined) {
+    body = unread ? (
+      <View style={styles.unread}>
+        <Text style={styles.unreadText}>{NOT_READ}</Text>
+        <Button label="Try again" onPress={read} />
+      </View>
+    ) : null;
+  } else if (session === null && had === undefined) {
     body = null;
   } else if (session === null) {
-    body = <SignIn auth={built.auth} />;
+    // No account on this phone yet: the app makes one by itself. An account that was here
+    // and is gone is said so first, and a new one waits for a tap.
+    const notice = deleted ? DELETED : had ? OUT_OF_REACH : null;
+    body = <Start auth={starter} notice={notice} />;
   } else {
     body = (
       <>
@@ -72,10 +156,12 @@ export default function App() {
             <Home door={built.door} onSessionEnded={sessionDoubted} />
           ) : (
             <Account
-              email={session.user.email ?? null}
               door={built.door}
-              auth={built.auth}
-              onGone={() => setTab('home')}
+              auth={{ signOut: () => built.auth.signOut().then(look) }}
+              onDeleted={() => {
+                gone.current = session.user.id;
+                setDeleted(true);
+              }}
               onSessionEnded={sessionDoubted}
             />
           )}
@@ -111,6 +197,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   grow: { flex: 1 },
   notice: { color: colors.text, fontSize: 17, lineHeight: 24, padding: space.l },
+  unread: { flex: 1, padding: space.l, justifyContent: 'center', gap: space.m },
+  unreadText: { color: colors.text, fontSize: 17, lineHeight: 24 },
   tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line },
   tab: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
   tabLabel: { color: colors.dim, fontSize: 15, fontWeight: '600' },
