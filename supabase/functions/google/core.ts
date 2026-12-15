@@ -6,15 +6,18 @@
 //                                    was made by app_google_begin for the signed-in user.
 //                                    The browser is sent on to Google.
 //   GET  /google/callback?...        Google sends the browser back here. The code is
-//                                    traded for tokens, server to server. The refresh
-//                                    token goes into the Vault through
-//                                    google_signin_answer, and the browser is sent back
-//                                    to the app with a link code. Never a token.
+//                                    traded for tokens, server to server, with the
+//                                    proof key of this sign-in. The refresh token goes
+//                                    into the Vault through google_signin_answer, and
+//                                    the browser is sent back to the app with a link
+//                                    code. Never a token.
 //   POST /google  {op, ...}          the pipeline, with the ingest token. access_token
 //                                    gives a short-lived access token for a user.
 //
-// Nothing here writes a token, a code or a state to a log, and no reply to the browser
-// holds a token. A reply never repeats what Google said: it uses its own words.
+// This code writes no token, code or state to a log, and no reply to the browser holds a
+// token. A reply never repeats what Google said: it uses its own words. The platform
+// keeps its own log of requests, with their addresses: for the callback that is the
+// state and Google's code, which is used once and is traded by then.
 
 export const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 export const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -37,14 +40,30 @@ export type Deps = {
 }
 
 const STATE = /^[0-9a-f]{64}$/
-// The app's own address, as the database also checks it: never a web page.
-const RETURN_TO = /^(exp|persona):\/\/[^\s?#]{1,200}$/
+const CHALLENGE = /^[A-Za-z0-9_-]{43}$/
+// The app's own address, as the database also checks it (google_is_app_address): the
+// built app's, or Expo Go's on this machine or this network. Never a web page, and
+// never a host somebody else chose.
+const RETURN_TO =
+  /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost|10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):[0-9]{2,5}\/--\/google)$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  })
+}
+
+// What the browser shows when there is no app to send it back to. Plain words: the
+// platform serves a function's page as plain text.
+const ENDED = 'This sign-in has ended. Go back to Persona and try again.'
+const BROKEN = 'Google could not be connected just now. Go back to Persona and try again.'
+
+function page(status: number, words: string): Response {
+  return new Response(words, {
+    status,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
   })
 }
 
@@ -58,9 +77,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 // Back to the app. The address has no query of its own: that is checked here again.
 function backToApp(returnTo: unknown, outcome: 'ok' | 'cancelled' | 'failed', code?: string): Response {
-  if (typeof returnTo !== 'string' || !RETURN_TO.test(returnTo)) {
-    return json(400, { error: 'this sign-in has no address to go back to' })
-  }
+  if (typeof returnTo !== 'string' || !RETURN_TO.test(returnTo)) return page(400, ENDED)
   const query = new URLSearchParams({ google: outcome })
   if (code) query.set('code', code)
   return redirect(`${returnTo}?${query.toString()}`)
@@ -106,7 +123,7 @@ function accountOf(idToken: unknown): { sub: string | null; email: string | null
     return {
       sub: typeof claims.sub === 'string' ? claims.sub : null,
       // An address Google has not confirmed is not shown as the account's.
-      email: typeof claims.email === 'string' && claims.email_verified !== false ? claims.email : null,
+      email: typeof claims.email === 'string' && claims.email_verified === true ? claims.email : null,
       name: typeof claims.name === 'string' ? claims.name : null,
     }
   } catch {
@@ -146,11 +163,25 @@ async function revoke(deps: Deps, token: string): Promise<void> {
   }
 }
 
+type Waiting = { challenge: string; verifier: string; returnTo: string }
+
+// The sign-in a state names, while it waits for Google's answer: where the browser goes
+// back to, and the two halves of its proof key. The verifier never leaves the backend.
+async function waitingFor(deps: Deps, state: string): Promise<Waiting | null> {
+  if (!STATE.test(state)) return null
+  const found = await deps.rpc('google_signin_peek', { p_state: state })
+  if (found.error || !isObject(found.data)) return null
+  const { challenge, verifier, return_to: returnTo } = found.data
+  if (typeof challenge !== 'string' || !CHALLENGE.test(challenge)) return null
+  if (typeof verifier !== 'string' || !STATE.test(verifier)) return null
+  if (typeof returnTo !== 'string' || !RETURN_TO.test(returnTo)) return null
+  return { challenge, verifier, returnTo }
+}
+
 async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
   const state = url.searchParams.get('state') ?? ''
-  if (!STATE.test(state)) return json(400, { error: 'this sign-in is not waiting' })
-  const waiting = await deps.rpc('google_signin_peek', { p_state: state })
-  if (waiting.error) return json(400, { error: 'this sign-in is not waiting' })
+  const waiting = await waitingFor(deps, state)
+  if (!waiting) return page(400, ENDED)
   const query = new URLSearchParams({
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
@@ -160,20 +191,24 @@ async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
     access_type: 'offline',
     prompt: 'consent select_account',
     state,
+    // The proof key (PKCE). Google trades the code only for the verifier that belongs to
+    // this challenge, so a code from one sign-in is of no use in another.
+    code_challenge: waiting.challenge,
+    code_challenge_method: 'S256',
   })
   return redirect(`${AUTH_URL}?${query.toString()}`)
 }
 
 async function callback(url: URL, deps: Deps, config: Setup): Promise<Response> {
   const state = url.searchParams.get('state') ?? ''
-  if (!STATE.test(state)) return json(400, { error: 'this sign-in is not waiting' })
+  const waiting = await waitingFor(deps, state)
+  if (!waiting) return page(400, ENDED)
   const code = url.searchParams.get('code') ?? ''
 
   // The sign-in is ended and the app is told how. Used when nothing is to be kept.
   const end = async (outcome: 'cancelled' | 'failed'): Promise<Response> => {
-    const over = await deps.rpc('google_signin_refused', { p_state: state })
-    if (over.error || !isObject(over.data)) return json(400, { error: 'this sign-in is not waiting' })
-    return backToApp(over.data.return_to, outcome)
+    await deps.rpc('google_signin_refused', { p_state: state })
+    return backToApp(waiting.returnTo, outcome)
   }
 
   // The user said no at Google, or Google sent an error and no code.
@@ -185,6 +220,7 @@ async function callback(url: URL, deps: Deps, config: Setup): Promise<Response> 
     client_secret: config.clientSecret,
     redirect_uri: config.redirectUri,
     grant_type: 'authorization_code',
+    code_verifier: waiting.verifier,
   })
   if (!traded.ok) return end('failed')
   const refresh = traded.body.refresh_token
@@ -208,9 +244,9 @@ async function callback(url: URL, deps: Deps, config: Setup): Promise<Response> 
   })
   if (kept.error || !isObject(kept.data) || typeof kept.data.link_code !== 'string') {
     await revoke(deps, refresh)
-    return json(400, { error: 'this sign-in is not waiting' })
+    return end('failed')
   }
-  return backToApp(kept.data.return_to, 'ok', kept.data.link_code)
+  return backToApp(waiting.returnTo, 'ok', kept.data.link_code)
 }
 
 async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Response> {
@@ -269,14 +305,17 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     : null
   if (!door) return json(404, { error: 'not found' })
 
+  // A person is looking at what start and callback answer with. The pipeline reads JSON.
   const config = setup(deps)
-  if (!config) return json(503, { error: 'Google is not set up for this function' })
+  if (!config) {
+    return door === 'pipeline' ? json(503, { error: 'Google is not set up for this function' }) : page(503, BROKEN)
+  }
   try {
     if (door === 'start') return await start(url, deps, config)
     if (door === 'callback') return await callback(url, deps, config)
     return await pipeline(req, deps, config)
   } catch {
     // The error itself may hold a token or a code: it is not passed on and not logged.
-    return json(500, { error: 'the google function failed' })
+    return door === 'pipeline' ? json(500, { error: 'the google function failed' }) : page(500, BROKEN)
   }
 }

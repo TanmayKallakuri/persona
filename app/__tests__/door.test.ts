@@ -244,12 +244,25 @@ describe('Google', () => {
     expect(rpc).toHaveBeenCalledWith('app_google_begin', { p_return_to: BACK });
   });
 
-  test('a return address that is a web page is never sent', async () => {
+  test('a return address that is not the app\u2019s own is never sent', async () => {
     const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
-    for (const back of ['https://evil.test/', 'exp://host/--/google?x=1', 'exp://host/a b', '']) {
+    for (const back of [
+      'https://evil.test/', `${BACK}?x=1`, 'exp://127.0.0.1:8081/a b', '', 'exp://127.0.0.1:8081/--/other',
+      // A host somebody else could run an app on.
+      'exp://evil.test:8081/--/google', 'exp://8.8.8.8:8081/--/google', 'exp://172.32.0.1:8081/--/google',
+      'exp://127.0.0.1.evil.test:8081/--/google', 'persona://other', 'persona://google/more',
+    ]) {
       await expect(makeDoor(rpc).googleBegin(back)).rejects.toMatchObject({ code: 'google_failed' });
     }
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  test('the built app\u2019s address, and Expo Go\u2019s on this machine or network, are sent', async () => {
+    for (const back of ['persona://google', 'exp://localhost:19000/--/google', 'exp://192.168.1.20:8081/--/google', 'exp://10.0.0.7:8081/--/google', 'exp://172.20.1.1:8081/--/google']) {
+      const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+      await expect(makeDoor(rpc).googleBegin(back)).resolves.toBe(STATE);
+      expect(rpc).toHaveBeenCalledWith('app_google_begin', { p_return_to: back });
+    }
   });
 
   test('a reply that holds no state is a failure', async () => {

@@ -9,6 +9,10 @@ import { AUTH_URL, type Deps, handle, REVOKE_URL, SCOPES, TOKEN_URL } from './co
 const BASE = 'https://project.supabase.co'
 const STATE = 'ab'.repeat(32)
 const LINK = 'cd'.repeat(32)
+// The proof key of the sign-in, as the database hands it over. The function passes the
+// two halves on and computes neither, so any well-formed pair will do here.
+const VERIFIER = 'ef'.repeat(32)
+const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
 const BACK = 'exp://127.0.0.1:8081/--/google'
 const USER = '0b0e6f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b'
 const REFRESH = '1//refresh-token-that-must-not-leak'
@@ -50,7 +54,7 @@ function world(options: {
     ...options.env,
   }
   const answers: Record<string, unknown | Error> = {
-    google_signin_peek: { waiting: true },
+    google_signin_peek: { waiting: true, challenge: CHALLENGE, verifier: VERIFIER, return_to: BACK },
     google_signin_answer: { return_to: BACK, link_code: LINK },
     google_signin_refused: { return_to: BACK },
     google_refresh_token: { refresh_token: REFRESH, scopes: ['openid'] },
@@ -100,12 +104,12 @@ async function told(response: Response): Promise<string> {
 }
 
 function noSecretIn(text: string): void {
-  for (const secret of [REFRESH, ACCESS, SECRET]) {
+  for (const secret of [REFRESH, ACCESS, SECRET, VERIFIER]) {
     if (text.includes(secret)) throw new Error(`a secret is in what the caller is shown: ${text.slice(0, 80)}`)
   }
 }
 
-Deno.test('start sends the browser to Google with the state and no secret', async () => {
+Deno.test('start sends the browser to Google with the state, the challenge and no secret', async () => {
   const { deps, calls, sent } = world()
   const response = await handle(get(`/google/start?state=${STATE}`), deps)
   equal(response.status, 302)
@@ -118,6 +122,8 @@ Deno.test('start sends the browser to Google with the state and no secret', asyn
   truthy(to.searchParams.get('prompt')!.split(' ').includes('consent'), 'consent is asked for every time')
   equal(to.searchParams.get('scope'), SCOPES.join(' '))
   equal(to.searchParams.get('client_id'), 'client-id.apps.googleusercontent.com')
+  // The proof key: the challenge goes to Google, the verifier stays behind.
+  equal([to.searchParams.get('code_challenge'), to.searchParams.get('code_challenge_method')], [CHALLENGE, 'S256'])
   equal(calls, [{ fn: 'google_signin_peek', args: { p_state: STATE } }])
   equal(sent, [])
   noSecretIn(await told(response))
@@ -137,6 +143,43 @@ Deno.test('start refuses a state that is not waiting, and one that is no state',
     equal((await handle(get(`/google/start?state=${encodeURIComponent(state)}`), deps)).status, 400, state)
     equal(calls, [], 'the database is not asked about it')
   }
+  // A sign-in the database describes badly is not started either.
+  const whole = { waiting: true, challenge: CHALLENGE, verifier: VERIFIER, return_to: BACK }
+  for (const peek of [
+    { ...whole, challenge: undefined }, { ...whole, challenge: `${CHALLENGE}=` }, { ...whole, challenge: VERIFIER },
+    { ...whole, verifier: undefined }, { ...whole, verifier: 'short' }, { ...whole, return_to: undefined }, null, 'yes',
+  ]) {
+    const odd = world({ rpc: { google_signin_peek: peek } })
+    const response = await handle(get(`/google/start?state=${STATE}`), odd.deps)
+    equal([response.status, response.headers.get('Location')], [400, null], JSON.stringify(peek))
+  }
+})
+
+Deno.test('a callback for a sign-in that is not waiting trades nothing and ends nothing', async () => {
+  // Google's answer came late, or the same address was opened a second time.
+  const { deps, calls, sent } = world({ rpc: { google_signin_peek: new Error('this sign-in is not waiting') } })
+  for (const query of [`state=${STATE}&code=4/the-code`, `state=${STATE}&error=access_denied`]) {
+    const response = await handle(get(`/google/callback?${query}`), deps)
+    equal([response.status, response.headers.get('Location')], [400, null], query)
+  }
+  equal(calls.map((call) => call.fn), ['google_signin_peek', 'google_signin_peek'], 'an answered sign-in is not ended')
+  equal(sent, [], 'no code is traded')
+})
+
+Deno.test('a person is shown plain words and the pipeline is sent JSON', async () => {
+  const gone = world({ rpc: { google_signin_peek: new Error('this sign-in is not waiting') } })
+  for (const request of [get(`/google/start?state=${STATE}`), get(`/google/callback?state=${STATE}&code=c`), get('/google/start?state=x')]) {
+    const response = await handle(request, gone.deps)
+    equal(response.headers.get('Content-Type'), 'text/plain; charset=utf-8')
+    equal(await response.text(), 'This sign-in has ended. Go back to Persona and try again.')
+  }
+  const unset = world({ env: { GOOGLE_CLIENT_ID: undefined } })
+  const broken = await handle(get(`/google/start?state=${STATE}`), unset.deps)
+  equal([broken.status, await broken.text()], [503, 'Google could not be connected just now. Go back to Persona and try again.'])
+  const refused = await handle(post({ op: 'access_token', user_id: USER }, 'wrong'), world().deps)
+  equal([refused.headers.get('Content-Type'), await refused.json()], ['application/json', { error: 'invalid token' }])
+  const down = await handle(post({ op: 'access_token', user_id: USER }), unset.deps)
+  equal([down.status, down.headers.get('Content-Type')], [503, 'application/json'])
 })
 
 Deno.test('the callback trades the code, keeps the token through the database and sends the app a link code', async () => {
@@ -152,8 +195,9 @@ Deno.test('the callback trades the code, keeps the token through the database an
     client_secret: SECRET,
     redirect_uri: `${BASE}/functions/v1/google/callback`,
     grant_type: 'authorization_code',
+    code_verifier: VERIFIER,
   })
-  equal(calls, [{
+  equal(calls, [{ fn: 'google_signin_peek', args: { p_state: STATE } }, {
     fn: 'google_signin_answer',
     args: {
       p_state: STATE,
@@ -172,7 +216,7 @@ Deno.test('a user who says no at Google is sent back with nothing kept', async (
     const { deps, calls, sent } = world()
     const response = await handle(get(`/google/callback?${query}`), deps)
     equal(response.headers.get('Location'), `${BACK}?google=cancelled`, query)
-    equal(calls, [{ fn: 'google_signin_refused', args: { p_state: STATE } }])
+    equal(calls.slice(1), [{ fn: 'google_signin_refused', args: { p_state: STATE } }])
     equal(sent, [], 'no code is traded')
   }
 })
@@ -181,7 +225,7 @@ Deno.test('a trade Google refuses ends the sign-in as failed', async () => {
   const { deps, calls } = world({ google: () => new Response('{"error":"invalid_grant"}', { status: 400 }) })
   const response = await handle(get(`/google/callback?state=${STATE}&code=4/code`), deps)
   equal(response.headers.get('Location'), `${BACK}?google=failed`)
-  equal(calls.map((call) => call.fn), ['google_signin_refused'])
+  equal(calls.map((call) => call.fn), ['google_signin_peek', 'google_signin_refused'])
 })
 
 Deno.test('tokens that cannot be kept are taken back at Google and nothing is stored', async () => {
@@ -196,31 +240,54 @@ Deno.test('tokens that cannot be kept are taken back at Google and nothing is st
     const { deps, calls, sent } = world({ google: () => new Response(JSON.stringify(body), { status: 200 }) })
     const response = await handle(get(`/google/callback?state=${STATE}&code=4/code`), deps)
     equal(response.headers.get('Location'), `${BACK}?google=failed`, what)
-    equal(calls.map((call) => call.fn), ['google_signin_refused'], what)
+    equal(calls.map((call) => call.fn), ['google_signin_peek', 'google_signin_refused'], what)
     equal(sent.map((request) => request.url), [TOKEN_URL, REVOKE_URL], what)
     equal(sent[1].fields, { token: revoked }, what)
     noSecretIn(await told(response))
   }
 })
 
-Deno.test('a token the database does not take is taken back, and the browser is sent nowhere', async () => {
-  const { deps, sent } = world({ rpc: { google_signin_answer: new Error('this sign-in is not waiting') } })
-  const response = await handle(get(`/google/callback?state=${STATE}&code=4/code`), deps)
-  equal(response.status, 400)
-  equal(response.headers.get('Location'), null)
-  equal(sent.map((request) => request.url), [TOKEN_URL, REVOKE_URL])
-  equal(sent[1].fields, { token: REFRESH })
-  noSecretIn(await told(response))
+Deno.test('a token the database does not take is taken back, and the app is told it failed', async () => {
+  for (const answer of [new Error('this sign-in is not waiting'), { return_to: BACK }, { return_to: BACK, link_code: 7 }, null]) {
+    const { deps, calls, sent } = world({ rpc: { google_signin_answer: answer } })
+    const response = await handle(get(`/google/callback?state=${STATE}&code=4/code`), deps)
+    equal([response.status, response.headers.get('Location')], [302, `${BACK}?google=failed`])
+    equal(calls.map((call) => call.fn), ['google_signin_peek', 'google_signin_answer', 'google_signin_refused'])
+    equal(sent.map((request) => request.url), [TOKEN_URL, REVOKE_URL])
+    equal(sent[1].fields, { token: REFRESH })
+    noSecretIn(await told(response))
+  }
 })
 
-Deno.test('the browser is only ever sent back to the app, never to a web page', async () => {
-  for (const back of ['https://evil.example/collect', 'exp://host/--/google?x=1', 'javascript:alert(1)', '', null]) {
-    const kept = world({ rpc: { google_signin_answer: { return_to: back, link_code: LINK } } })
-    const response = await handle(get(`/google/callback?state=${STATE}&code=4/code`), kept.deps)
-    equal([response.status, response.headers.get('Location')], [400, null], String(back))
-    const over = world({ rpc: { google_signin_refused: { return_to: back } } })
-    const cancelled = await handle(get(`/google/callback?state=${STATE}&error=access_denied`), over.deps)
-    equal([cancelled.status, cancelled.headers.get('Location')], [400, null], String(back))
+Deno.test('the browser is only ever sent back to the app itself', async () => {
+  const peek = (back: unknown) => ({ waiting: true, challenge: CHALLENGE, verifier: VERIFIER, return_to: back })
+  // A web page, an address with a query, another path, and above all a host somebody
+  // else chose: Expo Go would load that host's app and hand it the link code.
+  for (const back of [
+    'https://evil.example/collect', 'javascript:alert(1)', '', null,
+    'exp://127.0.0.1:8081/--/google?x=1', 'exp://127.0.0.1:8081/--/other', 'exp://127.0.0.1:8081/google',
+    'exp://127.0.0.1/--/google', 'exp://evil.example:8081/--/google', 'exp://127.0.0.1.evil.example:8081/--/google',
+    'exp://8.8.8.8:8081/--/google', 'exp://172.32.0.1:8081/--/google', 'exp://192.169.1.1:8081/--/google',
+    'exp://user@127.0.0.1:8081/--/google', 'exps://127.0.0.1:8081/--/google', 'persona://google/more',
+    'persona://evil', 'PERSONA://google', 'persona://google\n',
+  ]) {
+    const { deps, calls, sent } = world({ rpc: { google_signin_peek: peek(back) } })
+    for (const path of [`/google/callback?state=${STATE}&code=4/code`, `/google/callback?state=${STATE}&error=access_denied`, `/google/start?state=${STATE}`]) {
+      const response = await handle(get(path), deps)
+      equal([response.status, response.headers.get('Location')], [400, null], `${String(back)} ${path}`)
+    }
+    equal([calls.filter((call) => call.fn !== 'google_signin_peek'), sent], [[], []], `${String(back)}: nothing is traded or ended`)
+  }
+  // The built app, and Expo Go on this machine or on this network.
+  for (const back of [
+    'persona://google', 'exp://localhost:19000/--/google', 'exp://10.0.0.7:8081/--/google',
+    'exp://192.168.1.20:8081/--/google', 'exp://172.16.5.4:8081/--/google', 'exp://172.31.255.255:8081/--/google',
+  ]) {
+    const { deps } = world({ rpc: { google_signin_peek: peek(back) } })
+    const cancelled = await handle(get(`/google/callback?state=${STATE}&error=access_denied`), deps)
+    equal(cancelled.headers.get('Location'), `${back}?google=cancelled`)
+    const done = await handle(get(`/google/callback?state=${STATE}&code=4/code`), deps)
+    equal(done.headers.get('Location'), `${back}?google=ok&code=${LINK}`)
   }
 })
 
@@ -231,7 +298,14 @@ Deno.test('an unverified address is not kept as the account address', async () =
   }
   const { deps, calls } = world({ google: () => new Response(JSON.stringify(body), { status: 200 }) })
   await handle(get(`/google/callback?state=${STATE}&code=4/code`), deps)
-  equal([calls[0].args.p_email, calls[0].args.p_name], [null, 'Zoë Ünïcode'])
+  equal([calls[1].args.p_email, calls[1].args.p_name], [null, 'Zoë Ünïcode'])
+  // Nor is one Google says nothing about, or says something odd about.
+  for (const verified of [undefined, 'true', 1, null]) {
+    const silent = { ...body, id_token: idToken({ sub: '123', email: 'who@example.com', email_verified: verified }) }
+    const other = world({ google: () => new Response(JSON.stringify(silent), { status: 200 }) })
+    await handle(get(`/google/callback?state=${STATE}&code=4/code`), other.deps)
+    equal([other.calls[1].fn, other.calls[1].args.p_email], ['google_signin_answer', null], String(verified))
+  }
 })
 
 Deno.test('the pipeline gets an access token with the ingest token and never the refresh token', async () => {

@@ -9,16 +9,21 @@ The Vault here is the stand-in from bootstrap.sql: the same names and rights, wi
 encryption. What is tested is who may reach a token and when one is thrown away.
 """
 
+import base64
 import hashlib
 import json
 import re
 import sys
 import unittest
+from pathlib import Path
 import uuid
 
 import psycopg
 
 from test_app_door import DSN, build_database, profile, test_dsn
+
+# The file is PENDING_step_z_google.sql until it is applied, and then carries its version.
+(MIGRATION,) = (Path(__file__).resolve().parent.parent / "migrations").glob("*step_z_google.sql")
 
 BACK = "exp://127.0.0.1:8081/--/google"
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -83,6 +88,11 @@ class Google(unittest.TestCase):
             state, sub, "ada@example.com", name, SCOPES, token,
         )  # fmt: skip
 
+    def peek(self, state: str | None) -> dict:
+        """What the google function asks before it sends the browser on, and again when
+        Google sends it back."""
+        return self.pipeline("select public.google_signin_peek(%s)", state)
+
     def finish(self, user: str, code: str | None) -> bool:
         return self.call(user, "select public.app_google_finish(%s)", code)["connected"]
 
@@ -115,22 +125,61 @@ class Google(unittest.TestCase):
         state = self.begin(user)
         self.assertRegex(state, HEX64)
         self.assertEqual(self.signin(user), (False, False))
-        self.assertEqual(self.pipeline("select public.google_signin_peek(%s)", state), {"waiting": True})
+        waiting = self.peek(state)
+        self.assertEqual((waiting["waiting"], waiting["return_to"]), (True, BACK))
+        self.assertEqual(sorted(waiting), ["challenge", "return_to", "verifier", "waiting"])
         self.assertEqual(self.google_in_state(user), {"status": "not_connected"})
         # Another user's begin gives another state.
         self.assertNotEqual(self.begin(self.new_user()), state)
 
-    def test_the_return_address_is_the_apps_own_and_never_a_web_page(self):
+    def test_each_sign_in_has_its_own_proof_key_and_the_app_is_never_told_it(self):
+        user, other = self.new_user(), self.new_user()
+        begun = self.call(user, "select public.app_google_begin(%s)", BACK)
+        self.assertEqual(sorted(begun), ["state"])  # the app gets the state and nothing of the key
+        first, second = self.peek(begun["state"]), self.peek(self.begin(other))
+        self.assertRegex(first["verifier"], HEX64)
+        self.assertNotEqual(first["verifier"], second["verifier"])
+        self.assertNotEqual(first["verifier"], begun["state"])
+        # The challenge is the S256 one of RFC 7636: SHA-256 of the verifier, base64url, no padding.
+        for waiting in (first, second):
+            digest = hashlib.sha256(waiting["verifier"].encode()).digest()
+            self.assertEqual(waiting["challenge"], base64.urlsafe_b64encode(digest).rstrip(b"=").decode())
+        self.assertEqual(self.one("select public.google_challenge('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')"),
+                         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")  # the example in the RFC
+        # A new begin makes a new key, and nothing in the state the app reads holds one.
+        again = self.peek(self.begin(user))
+        self.assertNotEqual(again["verifier"], first["verifier"])
+        self.assertNotIn(again["verifier"], json.dumps(self.call(user, "select public.app_state()")))
+
+    def test_the_return_address_is_the_apps_own_and_never_one_somebody_else_chose(self):
         user = self.new_user()
         for back in (
             "https://evil.example/collect", "http://127.0.0.1/", "javascript:alert(1)", "", None,
-            "exp://host/--/google?next=https://evil.example", "exp://host/--/google#x", "exp://host/a b",
-            "persona:google", "EXP://host/--/google", "exp://" + "a" * 301,
+            "exp://127.0.0.1:8081/--/google?next=https://evil.example", "exp://127.0.0.1:8081/--/google#x",
+            "exp://127.0.0.1:8081/--/other", "exp://127.0.0.1:8081/google", "exp://127.0.0.1/--/google",
+            "persona:google", "persona://google/more", "persona://evil", "PERSONA://google", "persona://google\n",
+            "EXP://127.0.0.1:8081/--/google", "exps://127.0.0.1:8081/--/google", "exp://user@127.0.0.1:8081/--/google",
+            # A host the one who began could choose: Expo Go would load that host's app
+            # on the other person's phone and hand it the link code.
+            "exp://evil.example:8081/--/google", "exp://127.0.0.1.evil.example:8081/--/google",
+            "exp://8.8.8.8:8081/--/google", "exp://172.15.0.1:8081/--/google", "exp://172.32.0.1:8081/--/google",
+            "exp://192.169.1.1:8081/--/google", "exp://11.0.0.1:8081/--/google", "exp://10.0.0:8081/--/google",
         ):  # fmt: skip
             self.refused("the return address is not the app's", self.begin, user, back)
         self.assertIsNone(self.signin(user))
-        for back in ("exp://192.168.1.20:8081/--/google", "persona://google"):
-            self.assertRegex(self.begin(user, back), HEX64)
+        # The built app, and Expo Go on this machine or on this network.
+        for back in (
+            "persona://google", "exp://127.0.0.1:8081/--/google", "exp://localhost:19000/--/google",
+            "exp://10.0.0.7:8081/--/google", "exp://192.168.1.20:8081/--/google",
+            "exp://172.16.5.4:8081/--/google", "exp://172.31.255.255:8081/--/google",
+        ):  # fmt: skip
+            self.assertEqual(self.peek(self.begin(user, back))["return_to"], back)
+        # The column holds the same line, whoever writes the row.
+        self.begin(user)
+        self.refused(
+            "google_signins_return_to", self.db.execute,
+            "update public.google_signins set return_to = 'exp://evil.example:8081/--/google' where user_id = %s", (user,),
+        )  # fmt: skip
 
     def test_a_caller_who_is_not_signed_in_or_whose_account_is_gone_begins_nothing(self):
         self.refused("sign in first", self.begin, None)
@@ -145,8 +194,8 @@ class Google(unittest.TestCase):
         second = self.begin(user)
         self.assertNotEqual(second, first)
         self.assertEqual(self.secrets(), [])
-        self.refused("not waiting", self.pipeline, "select public.google_signin_peek(%s)", first)
-        self.assertEqual(self.pipeline("select public.google_signin_peek(%s)", second), {"waiting": True})
+        self.refused("not waiting", self.peek, first)
+        self.assertTrue(self.peek(second)["waiting"])
 
     def test_sign_ins_nobody_finished_are_cleared_after_an_hour_with_their_tokens(self):
         old, older, fresh = self.new_user(), self.new_user(), self.new_user()
@@ -391,6 +440,8 @@ class Google(unittest.TestCase):
                 "select public.google_signin_answer(%s, '1', 'a@b.co', 'A', array['openid'], 'x')",
                 "select public.google_random_hex()",
                 "select public.google_code_hash(%s)",
+                "select public.google_challenge(%s)",
+                "select public.google_is_app_address(%s)",
             ):
                 with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
                     self.db.execute(f"set local role {role}")
@@ -410,16 +461,43 @@ class Google(unittest.TestCase):
         for query in (
             "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
             " values (%s, '1', array['openid'], gen_random_uuid())",
-            "insert into public.google_signins (user_id, state, return_to) values (%s, repeat('a', 64), 'exp://x')",
+            "insert into public.google_signins (user_id, state, return_to, verifier)"
+            " values (%s, repeat('a', 64), 'persona://google', repeat('b', 64))",
             "delete from public.google_connections where user_id = %s",
+            # Of a connection it changes only what a use of the token showed: not whose
+            # it is, not which account, not which token.
+            "update public.google_connections set token_secret = gen_random_uuid() where user_id = %s",
+            "update public.google_connections set google_sub = '2' where user_id = %s",
+            "update public.google_connections set email = 'other@example.com' where user_id = %s",
+            "update public.google_connections set scopes = array['x'] where user_id = %s",
+            "update public.google_connections set user_id = gen_random_uuid() where user_id = %s",
         ):
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
                 self.db.execute("set local role service_role")
                 self.db.execute(query, (user,))
-            self.assertIn("permission denied", str(caught.exception), query)
+            self.assertIn("permission denied for table", str(caught.exception), query)
         # The app's two functions go by the caller's own sign-in: with no user there is none.
         self.refused("sign in first", self.pipeline, "select public.app_google_begin(%s)", BACK)
         self.refused("sign in first", self.pipeline, "select public.app_google_finish(%s)", "0" * 64)
+        known = self.connected()
+        self.db.execute("set local role service_role")
+        self.db.execute("update public.google_connections set status = 'needs_sign_in', checked_at = now() where user_id = %s", (known,))
+        self.back_to_owner()
+        self.assertEqual(self.connection(known)[0], "needs_sign_in")
+
+    def test_the_migration_refuses_to_run_before_step_y(self):
+        """It re-declares app_state from step Y's version. Applied first, it would go in
+        cleanly, and step Y applied after it would take Google out of the state again."""
+        text = MIGRATION.read_text(encoding="utf-8")
+        check = text[text.index("do $$"):text.index("$$;", text.index("do $$")) + 3]
+        self.assertIn("site_login_is_for(text, uuid)", check)
+        self.db.execute(check)  # step Y is there: nothing happens
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("alter function public.site_login_is_for(text, uuid) rename to site_login_is_for_gone")
+            self.refused("apply the step Y migration (own_login) first", self.db.execute, check)
+        # It is the first statement of the file: nothing is made before it.
+        statements = [line for line in text.splitlines() if line and not line.startswith("--")]
+        self.assertEqual(statements[0], "do $$")
 
 
 if __name__ == "__main__":

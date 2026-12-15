@@ -192,9 +192,9 @@ class Door(unittest.TestCase):
         )
         db.execute(
             "insert into public.google_signins"
-            " (user_id, state, return_to, answered_at, link_code_hash, google_sub, scopes, token_secret)"
-            " values (%s, %s, 'exp://test/--/google', now(), repeat('0', 64), '1234567890', array['openid'], %s)",
-            (user, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
+            " (user_id, state, return_to, verifier, answered_at, link_code_hash, google_sub, scopes, token_secret)"
+            " values (%s, %s, 'persona://google', %s, now(), repeat('0', 64), '1234567890', array['openid'], %s)",
+            (user, uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
         )
         return user, [first, second]
 

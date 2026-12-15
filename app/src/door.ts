@@ -62,7 +62,8 @@ const GOOGLE_STATUSES: readonly string[] = ['not_connected', 'connected', 'needs
 /** A state of a Google sign-in, and the link code that ends one: 64 hex characters. */
 const HEX64 = /^[0-9a-f]{64}$/;
 /** Where Google's sign-in comes back to: the app's own address, never a web page. */
-export const RETURN_TO = /^(exp|persona):\/\/[^\s?#]{1,200}$/;
+export const RETURN_TO =
+  /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost|10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):[0-9]{2,5}\/--\/google)$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 // The backend answers 401 to a call that came with no usable sign-in: no token, or one

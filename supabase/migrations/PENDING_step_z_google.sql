@@ -12,10 +12,10 @@
 --     address.
 --  2. The app opens the google function's start address with that state in the system
 --     browser. The function checks the state (google_signin_peek) and sends the browser on
---     to Google.
+--     to Google, with the challenge of this sign-in's proof key (PKCE).
 --  3. Google sends the browser back to the function's callback with a code. The function
---     trades the code for tokens, server to server, and hands the refresh token to
---     google_signin_answer. That puts it in the Vault, keeps what Google said about the
+--     trades the code for tokens, server to server, with the verifier of the proof key,
+--     and hands the refresh token to google_signin_answer. That puts it in the Vault, keeps what Google said about the
 --     account with the sign-in, and makes a link code: a second random value, used once.
 --  4. The function sends the browser back to the app's return address with the link code.
 --     Never a token.
@@ -27,17 +27,64 @@
 -- address to another person, and have that person's Google account connected to their own
 -- Persona user. With it, the link code lands in the other person's app, which is not
 -- signed in as the one who began, so the connection is never made and the token is thrown
--- away.
+-- away. That holds only while the return address can be nobody's but the app's on the
+-- phone that holds the browser. So it is the built app's own address, or Expo Go's on
+-- the same machine or the same network, and never a host the one who began could choose
+-- (google_is_app_address). Expo Go's addresses come out before the app ships.
+--
+-- Why the proof key. The verifier is made here and never leaves the backend. Google
+-- trades a code only for the verifier whose challenge the code was asked with, so a code
+-- that was taken from one sign-in cannot be handed to the callback of another.
 --
 -- What is kept. The refresh token is in the Vault (supabase_vault), encrypted at rest,
 -- and google_connections holds only the id of that secret. A user and a visitor hold no
 -- right on either table or on the Vault. The pipeline's role reads the token through
--- google_refresh_token and nothing else here returns it. A secret goes when its sign-in or
--- its connection goes, and with the account.
+-- google_refresh_token, and no other function here returns it. (That role can also read
+-- the Vault itself. Holding the service key means that.) A secret goes when its sign-in
+-- or its connection goes, and with the account.
 --
--- Not done here: telling Google to revoke the token when a connection is deleted. Until
--- then the token is unusable by Persona (it is gone) and stays valid at Google until the
--- user removes Persona there or it expires.
+-- Not done here:
+--  - Telling Google to revoke a token the database throws away: when a connection or an
+--    account is deleted, a link code is wrong or late, or a sign-in is replaced or cleared
+--    away. The token is unusable by Persona (it is gone) and stays valid at Google until
+--    the user removes Persona there or it expires.
+--  - Clearing unfinished sign-ins on a schedule. They are cleared when anybody begins a
+--    sign-in, so one that was answered and never finished keeps its token in the Vault
+--    until then.
+--  - Checking a connection when nobody uses it. The status is what the last use of the
+--    token showed.
+--
+-- Apply after the step Y migration (own_login). This one re-declares app_state from step
+-- Y's version, and it refuses to run when step Y's question is not there.
+
+do $$
+begin
+  if to_regprocedure('public.site_login_is_for(text, uuid)') is null then
+    raise exception 'apply the step Y migration (own_login) first';
+  end if;
+end;
+$$;
+
+-- The app's own return address: the built app's, or Expo Go's on this machine or on this
+-- network (the private address ranges). The same pattern is in the google function and
+-- in the app.
+create function public.google_is_app_address(p_address text)
+returns boolean
+language sql immutable set search_path = ''
+as $$
+  select coalesce(p_address ~ ('^(persona://google'
+    || '|exp://(127\.0\.0\.1|localhost|10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}'
+    || '|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):[0-9]{2,5}/--/google)$'), false)
+$$;
+
+-- The S256 challenge of a proof key (RFC 7636): SHA-256 of the verifier, as base64url
+-- without padding.
+create function public.google_challenge(p_verifier text)
+returns text
+language sql immutable set search_path = ''
+as $$
+  select translate(rtrim(encode(sha256(convert_to(p_verifier, 'UTF8')), 'base64'), '='), '+/', '-_')
+$$;
 
 create table public.google_signins (
   user_id uuid primary key references auth.users (id) on delete cascade,
@@ -45,8 +92,11 @@ create table public.google_signins (
     constraint google_signins_state check (state ~ '^[0-9a-f]{64}$'),
   -- Where the browser is sent at the end: the app's own address, never a web page.
   return_to text not null
-    constraint google_signins_return_to
-      check (return_to ~ '^(exp|persona)://[^[:space:]?#]{1,200}$'),
+    constraint google_signins_return_to check (public.google_is_app_address(return_to)),
+  -- The proof key's secret half. It goes to the google function and to Google's token
+  -- address, and nowhere else.
+  verifier text not null
+    constraint google_signins_verifier check (verifier ~ '^[0-9a-f]{64}$'),
   created_at timestamptz not null default now(),
   -- Set by the callback, all at once.
   answered_at timestamptz,
@@ -88,9 +138,11 @@ alter table public.google_signins enable row level security;
 alter table public.google_connections enable row level security;
 revoke all on table public.google_signins, public.google_connections
   from public, anon, authenticated, service_role;
--- The pipeline's role works through the functions below, which run with its rights.
+-- The pipeline's role works through the functions below, which run with its rights. Of
+-- a connection it changes only what a use of the token showed.
 grant select, update, delete on table public.google_signins to service_role;
-grant select, update on table public.google_connections to service_role;
+grant select on table public.google_connections to service_role;
+grant update (status, checked_at) on table public.google_connections to service_role;
 
 -- ---------------------------------------------------------------------------------------
 -- A secret goes with the row that names it.
@@ -150,14 +202,15 @@ begin
   if not exists (select 1 from auth.users u where u.id = v_user) then
     raise exception 'sign in first';
   end if;
-  if p_return_to is null or p_return_to !~ '^(exp|persona)://[^[:space:]?#]{1,200}$' then
+  if not public.google_is_app_address(p_return_to) then
     raise exception 'the return address is not the app''s';
   end if;
   -- Sign-ins nobody finished are cleared away as new ones begin.
   delete from public.google_signins where created_at < now() - interval '1 hour';
   -- One sign-in at a time for a user: a new one replaces the one before, with its token.
   delete from public.google_signins where user_id = v_user;
-  insert into public.google_signins (user_id, state, return_to) values (v_user, v_state, p_return_to);
+  insert into public.google_signins (user_id, state, return_to, verifier)
+  values (v_user, v_state, p_return_to, public.google_random_hex());
   return jsonb_build_object('state', v_state);
 end;
 $$;
@@ -206,15 +259,21 @@ create function public.google_signin_peek(p_state text)
 returns jsonb
 language plpgsql stable security invoker set search_path = ''
 as $$
+declare
+  v_signin public.google_signins%rowtype;
 begin
-  if not exists (
-    select 1 from public.google_signins s
-    where s.state = p_state and s.answered_at is null
-      and s.created_at > now() - interval '10 minutes'
-  ) then
+  select * into v_signin from public.google_signins s
+  where s.state = p_state and s.answered_at is null
+    and s.created_at > now() - interval '10 minutes';
+  if not found then
     raise exception 'this sign-in is not waiting';
   end if;
-  return jsonb_build_object('waiting', true);
+  -- For the google function only: where the browser goes back to, the challenge it
+  -- sends Google at the start, and the verifier it sends with the code.
+  return jsonb_build_object(
+    'waiting', true, 'return_to', v_signin.return_to,
+    'challenge', public.google_challenge(v_signin.verifier), 'verifier', v_signin.verifier
+  );
 end;
 $$;
 
@@ -408,5 +467,11 @@ grant execute on function public.google_token_checked(uuid, boolean) to service_
 revoke all on function public.google_secret_forget() from public, anon, authenticated, service_role;
 revoke all on function public.google_random_hex() from public, anon, authenticated;
 revoke all on function public.google_code_hash(text) from public, anon, authenticated;
+revoke all on function public.google_challenge(text) from public, anon, authenticated;
+-- The return-address check is part of a column's constraint, so whoever writes a sign-in
+-- row runs it.
+revoke all on function public.google_is_app_address(text) from public, anon, authenticated;
 grant execute on function public.google_random_hex() to service_role;
 grant execute on function public.google_code_hash(text) to service_role;
+grant execute on function public.google_challenge(text) to service_role;
+grant execute on function public.google_is_app_address(text) to service_role;

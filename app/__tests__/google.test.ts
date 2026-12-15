@@ -58,8 +58,8 @@ test('a code the backend does not take is a failure', async () => {
   await expect(connectGoogle(door, browser, BACKEND, BACK)).resolves.toBe('failed');
 });
 
-test('a return address that is a web page opens nothing', async () => {
-  for (const back of ['https://evil.test/collect', 'exp://host/--/google?x=1', '']) {
+test('a return address that is not the app\u2019s own opens nothing', async () => {
+  for (const back of ['https://evil.test/collect', `${BACK}?x=1`, '', 'exp://evil.test:8081/--/google', 'persona://other']) {
     const { door, browser } = setUp();
     await expect(connectGoogle(door, browser, BACKEND, back)).resolves.toBe('failed');
     expect(door.googleBegin).not.toHaveBeenCalled();
