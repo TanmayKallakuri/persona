@@ -217,19 +217,26 @@ def on_site(address: str, site_host: str) -> bool:
     return _on_host(address, site_host)
 
 
-def web_page_open(page) -> bool:
-    """Whether any tab of the page's browser shows a web page: an http or https address.
-    A new browser's blank tab does not count."""
+def web_pages(page) -> int:
+    """How many tabs of the page's browser show a web page: an http or https address. A new
+    browser's blank tab does not count. An address that cannot be read does."""
     context = getattr(page, "context", None)
     tabs = getattr(context, "pages", None) or [page]
+    count = 0
     for tab in tabs:
         try:
             scheme = urlsplit(str(getattr(tab, "url", ""))).scheme
         except ValueError:
-            return True  # an address that cannot be read is not a blank tab
+            count += 1  # an address that cannot be read is not a blank tab
+            continue
         if scheme.lower() in ("http", "https"):
-            return True
-    return False
+            count += 1
+    return count
+
+
+def web_page_open(page) -> bool:
+    """Whether any tab of the page's browser shows a web page."""
+    return web_pages(page) > 0
 
 
 def check_session(page, address: str, site_host: str) -> SignInResult:

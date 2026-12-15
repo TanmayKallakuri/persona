@@ -17,7 +17,7 @@ from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
 from persona.signin import SIGNED_IN, SignInResult
-from persona.welcome import run_welcome
+from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, run_welcome
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 spec = importlib.util.spec_from_file_location("welcome_script", SCRIPTS / "welcome.py")
@@ -80,6 +80,36 @@ class FakeTab:
             self.url = address
 
 
+RESTARTED_URL = "wss://cdp.invalid/devtools/browser/made-up-restarted?token=FAKE-CDP-TOKEN-2"
+
+
+class GoneTab:
+    """A tab of a browser that dropped the connection: closed, with the address it had."""
+
+    url = "about:blank"
+
+    def __init__(self, after: int = 0) -> None:
+        self.after, self.asked = after, 0
+        self.context = None
+
+    def is_closed(self) -> bool:
+        self.asked += 1
+        return self.asked > self.after
+
+
+class LateTab:
+    """A tab the restarted browser brings back: blank for the first looks, then on a page."""
+
+    def __init__(self, address: str, after: int) -> None:
+        self.address, self.after, self.looks = address, after, 0
+        self.context = None
+
+    @property
+    def url(self) -> str:
+        self.looks += 1
+        return "about:blank" if self.looks <= self.after else self.address
+
+
 class WelcomeCase(unittest.TestCase):
     def setUp(self):
         self.calls: list[dict] = []  # every body the backend got
@@ -99,6 +129,10 @@ class WelcomeCase(unittest.TestCase):
         self.not_confirmed: str | None = None
         self.connects = True
         self.keeps = True
+        self.reconnects = True  # whether the browser can be reached again after the save
+        # The tabs the browser shows after the save restarted it: what the kept profile holds.
+        self.restored: list = [SimpleNamespace(url="about:blank")]
+        self.on_wait = lambda: None  # what happens while the welcome waits
         self.fails_on: str | None = None  # a clean-up step that raises
         self.kept: list[str] = []
         self.browser_calls: list[tuple] = []
@@ -109,7 +143,7 @@ class WelcomeCase(unittest.TestCase):
         """Nothing printed and nothing sent holds the password, the username, a key, the
         token or the connection URL."""
         text = "\n".join(self.printed) + json.dumps(self.calls)
-        for hidden in (MARKER, USERNAME, KEY, TOKEN, CDP_URL, "FAKE-CDP-TOKEN"):
+        for hidden in (MARKER, USERNAME, KEY, TOKEN, CDP_URL, RESTARTED_URL, "FAKE-CDP-TOKEN"):
             self.assertNotIn(hidden, text)
 
     def post(self, url: str, token: str, body: dict) -> tuple[int, str]:
@@ -152,6 +186,7 @@ class WelcomeCase(unittest.TestCase):
                 if not case.keeps:
                     raise SessionNotKept(409)
                 case.kept.append(profile_name)
+                self.cdp_url = RESTARTED_URL  # the restarted browser answers somewhere new
 
         try:
             yield Restricted()
@@ -162,12 +197,21 @@ class WelcomeCase(unittest.TestCase):
 
     @contextlib.contextmanager
     def page(self, cdp_url):
-        self.assertEqual(cdp_url, CDP_URL)
-        if not self.connects:
+        after_the_save = "session kept" in self.events
+        # The look after the save connects to the restarted browser's URL.
+        self.assertEqual(cdp_url, RESTARTED_URL if after_the_save else CDP_URL)
+        if not (self.reconnects if after_the_save else self.connects):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
         self.events.append("playwright connected")
+        if after_the_save:
+            context = SimpleNamespace(pages=self.restored)
+            for tab in self.restored:
+                try:
+                    tab.context = context
+                except AttributeError:
+                    pass  # a made-up tab that takes no context is not the first one
         try:
-            yield self.tab
+            yield self.restored[0] if after_the_save else self.tab
         finally:
             self.events.append("playwright disconnected")
         if self.fails_on == "the disconnect":
@@ -180,11 +224,15 @@ class WelcomeCase(unittest.TestCase):
         self.events.append("sign-in")
         return self.signed
 
+    def wait(self, seconds: float) -> None:
+        self.events.append(f"waited {seconds:g}")
+        self.on_wait()
+
     def welcome(self, logins=None) -> int:
         return run_welcome(
             CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
-            out=self.printed.append,
+            out=self.printed.append, wait=self.wait,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -197,8 +245,11 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(
             self.events,
             ["connection opened", "browser started", "playwright connected", "sign-in",
-             "tab sent to about:blank", "playwright disconnected", "connection checked",
-             "session kept", "browser deleted", "result recorded"],
+             "tab sent to about:blank", f"waited {SETTLE_SECONDS:g}", "playwright disconnected",
+             "connection checked", "session kept",
+             # The save restarted the browser: the welcome looks at the tabs it brought back.
+             "playwright connected", *["waited 1"] * RESTORE_LOOKS, "playwright disconnected",
+             "browser deleted", "result recorded"],
         )  # fmt: skip
         self.assertEqual(self.browser_calls, [(KEY, HOSTS)])  # restricted to the approved hosts
         self.assertEqual(self.kept, [PROFILE])
@@ -250,6 +301,77 @@ class WelcomeTest(WelcomeCase):
         self.tab.context.pages.append(SimpleNamespace(url=f"https://{SITE_HOST}/"))
         self.assertEqual(self.welcome(), 1)
         self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
+
+    def test_the_tab_has_to_stay_blank_through_the_wait_before_the_save(self):
+        """Step R. The browser writes a tab's new place into its profile a few seconds
+        after the move. A tab that is back on the site after the wait is not saved."""
+        self.on_wait = lambda: setattr(self.tab, "url", LOGIN.check_url)
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.events.count(f"waited {SETTLE_SECONDS:g}"), 1)
+        self.assertNotIn("session kept", self.events)
+        self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
+
+    def test_the_waits_are_not_shortened_by_accident(self):
+        """Step R. The first live run saved the session within about a second of moving
+        the tab, and the dream after it was stopped. The waits are part of the fix."""
+        self.assertGreaterEqual(SETTLE_SECONDS, 5)
+        self.assertGreaterEqual(RESTORE_LOOKS, 3)
+        self.assertGreaterEqual(RESTORE_LOOKS * RESTORE_LOOK_SECONDS, 5)
+
+    def test_a_kept_session_that_would_reopen_the_site_is_not_called_kept(self):
+        """Step R. The save restarts the browser with the tabs the profile now holds. If
+        one of them shows a web page, a dream's browser would open the site before the
+        page block is set: the outcome is session_not_kept."""
+        site_page = f"https://{SITE_HOST}/account"
+        for name, tabs, looks in (
+            ("the tab came back on the site", [SimpleNamespace(url=site_page)], 0),
+            ("a second tab is on the site",
+             [SimpleNamespace(url="about:blank"), SimpleNamespace(url=site_page)], 0),
+            ("the page turns up at the third look", [LateTab(site_page, after=2)], 2),
+            ("the page turns up at the last look", [LateTab(site_page, after=RESTORE_LOOKS)],
+             RESTORE_LOOKS),
+        ):  # fmt: skip
+            self.setUp()
+            self.restored = tabs
+            self.assertEqual(self.welcome(), 1, name)
+            self.assertIn("session kept", self.events, name)  # Kernel did save it
+            self.assertEqual(self.events.count("waited 1"), looks, name)  # no look after that
+            self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept", name)
+            self.assertEqual(
+                self.printed,
+                [f"Welcome sign-in: {SITE}, session_not_kept, steps 5", "Connection status: new"],
+                name,
+            )
+            self.assertEqual(self.events.count("sign-in"), 1, name)  # the login is typed once
+            self.assert_nothing_leaked()
+
+    def test_a_tab_that_is_gone_after_the_save_proves_nothing(self):
+        """Step R, from Claude Code's review. A browser that drops the connection leaves a
+        closed tab that still gives a blank address. It is not read as a blank start."""
+        for name, tab, looks in (
+            ("gone at the first look", GoneTab(), 0),
+            ("gone at the third look", GoneTab(after=2), 2),
+            ("gone at the last look", GoneTab(after=RESTORE_LOOKS), RESTORE_LOOKS),
+        ):
+            self.setUp()
+            self.restored = [tab]
+            self.assertEqual(self.welcome(), 1, name)
+            self.assertEqual(self.events.count("waited 1"), looks, name)
+            self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept", name)
+            self.assert_nothing_leaked()
+
+    def test_a_browser_that_cannot_be_reached_after_the_save_is_not_called_kept(self):
+        self.reconnects = False
+        self.assertEqual(self.welcome(), 1)
+        self.assertIn("session kept", self.events)
+        self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept")
+        self.assertEqual(self.events[-2:], ["browser deleted", "result recorded"])
+
+    def test_the_tabs_are_looked_at_only_after_a_save_kernel_confirmed(self):
+        self.keeps = False
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.events.count("playwright connected"), 1)
+        self.assertNotIn("waited 1", self.events)
 
     def test_a_session_is_never_saved_for_a_connection_that_is_gone(self):
         """The user may delete everything while the sign-in runs. A session saved after
@@ -508,7 +630,7 @@ class WelcomeScriptTest(WelcomeCase):
                 "run_welcome",
                 lambda config, store, logins, user, site: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
-                    signin=self.signin, new_run_id=lambda: RUN,
+                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait,
                 ),
             ),
             contextlib.redirect_stdout(printed),

@@ -351,7 +351,9 @@ def run_dream(
             finished = [job for job in readback["jobs"] if job.get("job_id") == job_id]
             out(job_line(finished[0]) if finished else f"Job finished: {result.state}")
             detail = getattr(result, "detail", None)
-            if detail:
+            if detail and result.reason_code == "page_block_not_set":
+                out(f"Page block not set: {detail}")  # block or tab, fixed words
+            elif detail:
                 out(f"Kernel did not confirm: {detail}")  # a fixed word, nothing from the reply
             if candidate["role"] == READER_ROLE:
                 out(events_line(readback))

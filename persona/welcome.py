@@ -6,6 +6,11 @@ browser, with no worker, no gateway and no model. When the site shows the user s
 the browser's session is kept in the connection's Kernel profile, and dreams read with
 that kept session from then on. A dream never signs in.
 
+A session is kept with no page of the site open. The tab is moved to a blank page, the
+browser is given a few seconds to write that into its profile, the profile is saved, and
+the welcome then looks at the tabs the saved profile brings back. If one of them shows a
+web page, the outcome is session_not_kept.
+
 One pass, never repeated by code. When the site blocks the sign-in or rejects the login,
 the backend opens a stop, and it refuses a welcome for that site until a founder clears it.
 
@@ -15,10 +20,12 @@ The password is in nothing this module returns, prints or sends.
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from typing import Any, Callable
 
 from persona.browser import (
+    BLANK_PAGE,
     PROFILE_NAME,
     BrowserConnectError,
     BrowserNotRestricted,
@@ -35,19 +42,57 @@ from persona.signin import SIGNED_IN, sign_in, web_page_open
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 
+# After the tab is moved off the site, the browser needs a few seconds to write the tab's
+# new place into its profile. A save made sooner can keep the tab on the site's page.
+SETTLE_SECONDS = 6.0
+# The save restarts the browser with the tabs the profile now holds. The welcome looks at
+# them once, and then this many more times, this far apart.
+RESTORE_LOOKS = 5
+RESTORE_LOOK_SECONDS = 1.0
+
 
 def _code(value: object) -> str:
     """A status or outcome from a reply, when it has the shape of one. Otherwise unknown."""
     return value if isinstance(value, str) and _CODE.fullmatch(value) else "unknown"
 
 
-def _left_the_site(page) -> bool:
-    """Move the tab to a blank page and say whether no tab shows a web page any more. The
-    kept session is saved with no page open, so a browser that loads it starts on a blank
-    tab and opens the site only after the page block is set."""
+def left_the_site(
+    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS
+) -> bool:
+    """Move the tab to a blank page, give the browser time to write that down, and say
+    whether no tab shows a web page any more. The kept session is saved with no page open,
+    so a browser that loads it starts on a blank tab and opens the site only after the page
+    block is set. scripts/kept_tab_check.py passes another wait to compare."""
     try:
-        page.goto("about:blank")
+        page.goto(BLANK_PAGE)
+        if web_page_open(page):
+            return False
+        wait(settle_seconds)
         return not web_page_open(page)
+    except Exception:
+        return False
+
+
+def tab_gone(page) -> bool:
+    """Whether the tab is closed, as it is when the browser it belongs to has dropped the
+    connection. A closed tab still gives the last address it had, so it proves nothing."""
+    closed = getattr(page, "is_closed", None)
+    return bool(closed()) if callable(closed) else False
+
+
+def _starts_blank(page: Callable, cdp_url: str, wait: Callable[[float], Any]) -> bool:
+    """Whether the session that was just kept starts with no web page open. The save
+    restarted this browser with the tabs the profile now holds, so the tabs it shows are
+    the tabs a browser that loads the profile would restore. A tab that shows a web page
+    at any look, a tab that is gone, or a browser that cannot be reached, counts as not
+    blank."""
+    try:
+        with page(cdp_url) as restored:
+            for _ in range(RESTORE_LOOKS):
+                if tab_gone(restored) or web_page_open(restored):
+                    return False
+                wait(RESTORE_LOOK_SECONDS)
+            return not (tab_gone(restored) or web_page_open(restored))
     except Exception:
         return False
 
@@ -74,6 +119,7 @@ def run_welcome(
     signin: Callable = sign_in,
     new_run_id: Callable[[], str] = lambda: str(uuid.uuid4()),
     out: Callable[[str], Any] = print,
+    wait: Callable[[float], Any] = time.sleep,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store."""
@@ -107,7 +153,7 @@ def run_welcome(
     # Once the sign-in has ended, what it ended with is recorded whatever happens next:
     # a result that is lost loses its stop, and the login would be typed again.
     outcome: str | None = None
-    kept = False  # Kernel confirmed the save
+    kept = False  # Kernel confirmed the save and the kept session starts on a blank tab
     steps: list[dict] = []
     try:
         with browser(config.kernel_api_key, hosts) as restricted:
@@ -116,7 +162,7 @@ def run_welcome(
                 with page(restricted.cdp_url) as signin_page:
                     signed = signin(signin_page, login, host_of(SITES[site]))
                     outcome, steps = signed.outcome, signed.steps
-                    left = outcome == SIGNED_IN and _left_the_site(signin_page)
+                    left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
             except BrowserConnectError:
                 if outcome is None:
                     outcome = "signin_error"
@@ -129,6 +175,10 @@ def run_welcome(
                     if not _still_connected(store, user_id, site, profile_name):
                         raise SessionNotKept()  # a session is never saved for a connection that is gone
                     restricted.keep(profile_name)
+                    if not _starts_blank(page, restricted.cdp_url, wait):
+                        # The kept session would open a page of the site before the page
+                        # block is set, so it is not called kept.
+                        raise SessionNotKept()
                     kept = True
                 except SessionNotKept:
                     outcome = "session_not_kept"
