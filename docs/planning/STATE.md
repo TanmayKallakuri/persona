@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 6:02 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 6:13 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1312,48 +1312,58 @@ read-only: `anon` and `authenticated` hold no table privilege in `public`;
 12 public tables. Left as found: "Allow new users to sign up" on, "Allow manual linking"
 off, "Confirm email" on. The dashboard warns that no CAPTCHA is set. The tab is closed.
 
-**Code: branch `step-s`, pull request 38 (draft), head `f5ffe6d`** (three commits:
-`2ed71d7`, `6dd5845`, `f5ffe6d`). Worktree `/tmp/s`, with `app/node_modules` linked to
-`/tmp/p/app/node_modules` (not committed). Faults: `/tmp/faults_s.py`, 31 of 31 caught.
-- `app/src/auth.ts`: `start()` (`signInAnonymously`, one call at a time), `hadAccount()`,
-  `remember()`, `signOut()`. A mark `persona.account_made` in AsyncStorage.
+**Code: branch `step-s`, pull request 38, head `8df0de8`** (six commits: `2ed71d7`,
+`6dd5845`, `f5ffe6d`, `2854c5b`, `891e006`, `8df0de8`). Worktree `/tmp/s`, with
+`app/node_modules` linked to `/tmp/p/app/node_modules` (not committed). Faults:
+`/tmp/faults_s.py`, 35 of 35 caught (it checks every fault against the code first).
+- `app/src/auth.ts`: `start()` (`signInAnonymously`, one call at a time), `hadAccount()`
+  (an unreadable mark counts as set), `remember()`, `signOut()` (mark removed first). The
+  mark is `persona.account_made` in AsyncStorage.
 - `app/src/screens/Start.tsx` replaces `SignIn.tsx`: with no notice it starts by itself,
   with a notice it waits for a tap.
 - `app/App.tsx`: a new account is made by itself only when `getSession()` says cleanly
   that nothing is stored AND no mark is set. `getSession` error or throw: "could not open
   your account", Try again, nothing made. `INITIAL_SESSION` is ignored (auth-js 2.120.0
   sends it as null for a failed load too: read in the installed source). Before ANY new
-  account the phone is asked for its session once more. After delete-everything:
-  "Everything is deleted." and a tap. Lost account: "can no longer be reached" and a tap.
+  account the phone is asked for its session once more (`start()` in App.tsx). After
+  delete-everything: "Everything is deleted." and a tap; the deleted account's id is kept
+  in a ref (`gone`) and a session with that id counts as none while the app stays open.
+  Lost account: "can no longer be reached" and a tap.
 - `Account.tsx`: no sign-out. Says the account lives on this phone.
-- README updated. No new library. No change in `supabase/`.
-- Checks: `tsc` clean, `npm test` 107 pass (11 suites), Python `tests` 601 pass. GitHub
-  green on `2ed71d7` and `6dd5845`; on `f5ffe6d` two of three jobs green, one running.
+- README updated, with what was run for real. No new library. No change in `supabase/`.
+- Checks: `tsc` clean, `npm test` 110 pass (11 suites), Python `tests` 601 pass. GitHub
+  green on all three jobs for every commit up to `2854c5b`; on `8df0de8` the app job is
+  green and the two Python jobs were still running at 6:12 pm.
 
-**Claude Code review (on the Mac, read-only, `claude -p`):** first pass on `2ed71d7`:
-verdict MERGE, no must-fix, seven should-fix. Fixed in `f5ffe6d`: mark removed before the
+**Claude Code review (on the Mac, read-only, `claude -p`), three passes, each MERGE with
+no must-fix.** Pass 1 on `2ed71d7`: seven should-fix. Fixed: mark removed before the
 session ends; an unreadable mark taken as set; a stored session with no mark gets one;
 only starting a new account unsays "deleted"; an unannounced sign-out still leaves the
 screen. NOT fixed, written into the README as cases that still lose the account: (a) the
 token has run out and the renewal is refused with something that is not a server error,
 a 429 for one: the library deletes the session itself; (b) the session store writes the
 key before the encrypted session, so a kill between the two during a renewal loses it.
-Second pass on the fixes: started 5:59 pm, not back yet. Files in the Mac clone's `out/`:
-`review-step-s.txt`, `review-step-s2.txt`, the prompts and the diffs.
-Claude Code on the Mac printed: its sign-in "can end at any time from now until
-2026-12-17", run `claude auth login`.
+Pass 2 on `f5ffe6d`: two should-fix (a slow sign-out's late `seen(null)` hiding a new
+account; starting again finding the deleted account's session), both fixed in `2854c5b`.
+Pass 3 on `2854c5b`: two should-fix: the look after sign-out now acts only on the deleted
+account's session (`891e006`); the deleted id is not kept across a relaunch, answered by
+correcting the README sentence, not by code. `891e006` and `8df0de8` were NOT reviewed
+again. Files in the Mac clone's `out/`: `review-step-s.txt`, `-s2.txt`, `-s3.txt`, the
+prompts and the diffs. Claude Code on the Mac printed: its sign-in "can end at any time
+from now until 2026-12-17", run `claude auth login`.
 
-**Live, in the simulator on the Mac (clone on `step-s`):**
+**Live, in the simulator on the Mac (clone on `step-s`, now `8df0de8`, clean):**
 - 5:45:33 pm: the app, on the first commit, went straight to Home with no screen in
   between. Auth log: one `POST /signup` 200, login method `anonymous`, user
   `fcac293c-cf1f-433d-8485-eca3a04acadf`. Home shows "No dream yet" and "Practice
   store, Not connected", so `app_state` answered for the anonymous user.
-- Expo Go closed and opened again (5:46 pm): Home again, no new user.
-- Expo stopped and started again on `f5ffe6d` (6:00 pm, new pid 49657, log
-  `/tmp/persona-setup/expo2.log`): Home again. `auth.users`: 3 rows, 1 anonymous, 1
-  anonymous session, newest user still the 5:45 pm one. So the phone kept its account.
-- NOT tried live: the Account tab, delete everything, a lost session, no connection.
-  `simctl` cannot tap.
+- Expo Go closed and opened again (5:46 pm, 6:07 pm, 6:11 pm on the last commit), and
+  Expo stopped and started again (6:00 pm, new pid 49657, log
+  `/tmp/persona-setup/expo2.log`): Home each time. `auth.users` at 6:12 pm: 3 rows, 1
+  anonymous, 1 anonymous session, newest user still the 5:45 pm one.
+- NOT tried live: the Account tab, delete everything, connecting a site, starting a
+  dream, a lost session, no connection. `simctl` cannot tap.
+- Left running on the Mac: Expo (pid 49657). Stop: `pkill -f 'expo start'`.
 
 **`auth.users` now, 3 rows:** the founder (`582f389f-...`, no email, all the data); the
 empty Gmail user from 5:18 pm (`35cee84c-...`); the app's anonymous user (`fcac293c-...`,
