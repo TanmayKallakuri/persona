@@ -48,6 +48,8 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
         const next = await call();
         if (alive.current && mine === turn.current) {
           setState(next);
+          // With the state, so that the first look at a dream already counts from now.
+          setNow(Date.now());
           // A quiet look takes away only a message that a quiet look put there: what the
           // user was told about their own tap stays until they do something.
           if (what || quiet.current) setProblem(null);
@@ -75,8 +77,8 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
-    setNow(Date.now());
     const timer = setInterval(() => {
+      // Also when the look below is skipped or fails: the time left moves on regardless.
       setNow(Date.now());
       void run(null, () => door.state());
     }, WATCH_MS);
