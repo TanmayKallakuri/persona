@@ -512,6 +512,62 @@ class Pickup(unittest.TestCase):
         self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
         self.assertEqual(self.status_in_database(second), "needs_sign_in")
 
+    def test_a_row_moved_to_another_site_cuts_at_both_sites(self):
+        named, left, found = self.new_user(), self.new_user(), self.new_user()
+        self.owns(named)
+        self.signed_in(named, "shop-d")
+        self.signed_in(left, "shop-d")  # put there by hand
+        self.signed_in(found, "shop-c")  # put there by hand
+        self.signed_in(named, "shop-c")
+        self.db.execute("update public.site_login_owners set site = 'shop-c' where site = 'shop-d'")
+        # shop-d has no row now, and shop-c names one user.
+        self.assertEqual(
+            [self.status_in_database(named, "shop-d"), self.status_in_database(left, "shop-d"),
+             self.status_in_database(found, "shop-c"), self.status_in_database(named, "shop-c")],
+            ["needs_sign_in", "needs_sign_in", "needs_sign_in", "signed_in"],
+        )  # fmt: skip
+
+    def record(self, user: str, outcome: str, site: str = "shop-d") -> dict:
+        """What a welcome sends after its one pass."""
+        self.db.execute("set local role service_role")
+        try:
+            return self.one(
+                "select public.connection_signin(%s, gen_random_uuid(), %s)", self.connection_id(user, site), outcome
+            )
+        finally:
+            self.back_to_owner()
+
+    def test_a_sign_in_the_site_confirmed_is_not_kept_when_the_row_was_taken_away_while_it_ran(self):
+        user, other = self.new_user(), self.new_user()
+        self.owns(user)
+        self.call(user, "select public.app_connect('shop-d')")
+        self.claim(sites=["shop-d"])
+        self.start(user, "shop-d", self.claim_name)
+        self.db.execute("update public.site_login_owners set user_id = %s where site = 'shop-d'", (other,))
+        self.assertEqual(self.record(user, "signed_in")["status"], "new")
+        self.assertEqual(self.connection(user, "shop-d")[:2], ("new", "login_not_this_users"))
+        self.assertFalse(self.one("select signed_in_at is not null from public.account_connections where user_id = %s", user))
+        # Any other outcome is recorded as it came, and the named user's sign-in counts.
+        self.call(other, "select public.app_connect('shop-d')")
+        self.claim(sites=["shop-d"])
+        self.start(other, "shop-d", self.claim_name)
+        self.assertEqual(self.record(other, "signed_in")["status"], "signed_in")
+        self.assertEqual(self.connection(other, "shop-d")[:2], ("signed_in", "signed_in"))
+        third = self.asked("shop-a")
+        self.assertEqual(self.record(third, "signed_in", "shop-a")["status"], "signed_in")
+        fourth = self.asked("shop-a")
+        self.assertEqual(self.record(fourth, "session_not_kept", "shop-a")["status"], "new")
+        self.assertEqual(self.connection(fourth)[:2], ("new", "session_not_kept"))
+        # A rejection is recorded as it came whoever the row names now, and still stops the site.
+        fifth = self.new_user()
+        self.db.execute("update public.site_login_owners set user_id = %s where site = 'shop-d'", (fifth,))
+        self.call(fifth, "select public.app_connect('shop-d')")
+        self.claim(sites=["shop-d"])
+        self.start(fifth, "shop-d", self.claim_name)
+        self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
+        self.assertTrue(self.record(fifth, "signin_rejected")["stopped"])
+        self.assertEqual(self.connection(fifth, "shop-d")[:2], ("new", "signin_rejected"))
+
     def test_a_user_whose_only_site_was_cut_starts_no_dream(self):
         user = self.new_user()
         self.owns(user)
@@ -537,6 +593,26 @@ class Pickup(unittest.TestCase):
         self.db.execute("update public.site_registry set summary = 'x', practice = false where site = 'shop-new'")
         self.back_to_owner()
         self.assertEqual(self.one("select summary from public.site_registry where site = 'shop-new'"), "x")
+        # It does not rename a site: a practice site's row under a real site's key would
+        # hand that site's login to everybody.
+        self.db.execute("insert into public.site_registry (site, practice) values ('shop-spare', true)")
+        for query in (
+            "update public.site_registry set site = 'shop-real' where site = 'shop-spare'",
+            "update public.site_registry set site = 'shop-other' where site = 'shop-new'",
+        ):
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(query)
+            self.assertIn("only the database owner marks a practice site or renames a site", str(caught.exception), query)
+        # A role that is added later is refused like the pipeline's. The owner is not.
+        self.db.execute("create role persona_test_later nologin bypassrls")
+        self.db.execute("grant select, insert, update on public.site_registry to persona_test_later")
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.db.execute("set local role persona_test_later")
+            self.db.execute("update public.site_registry set practice = true where site = 'shop-new'")
+        self.assertIn("only the database owner", str(caught.exception))
+        self.db.execute("update public.site_registry set site = 'shop-renamed' where site = 'shop-new'")
+        self.assertEqual(self.one("select count(*) from public.site_registry where site = 'shop-renamed'"), 1)
 
     def test_a_site_that_stops_being_a_practice_site_cuts_its_signed_in_connections(self):
         user = self.new_user()

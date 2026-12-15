@@ -20,7 +20,8 @@
 -- 4. connection_open asks it as well. A welcome opens its connection first, before it
 --    reads the login, and again just before it saves the session, so a welcome for the
 --    wrong user stops with nothing read, and one whose row was taken away while it ran
---    keeps no session.
+--    keeps no session. connection_signin asks it last: a sign-in the site confirmed is
+--    recorded as login_not_this_users, and the connection does not become signed in.
 -- 5. app_connect, pickup_claim and app_state ask it too, so that nothing is asked for,
 --    handed out or shown that the start would refuse. A real site is shown in the app
 --    only to the user the row names.
@@ -30,8 +31,8 @@
 --    kept session goes when a founder deletes the connection.
 -- 7. A practice site's login is for every user, so calling a real site a practice site
 --    would undo all of this. Only the database owner says which sites are practice
---    sites: the pipeline's role is refused. When a site stops being one, its signed-in
---    connections are cut in the same way.
+--    sites, and only the owner renames a site: every other role is refused. When a site
+--    stops being a practice site, its signed-in connections are cut in the same way.
 --
 -- What the database knows is the row, not which login a machine holds: the row has to
 -- name the person whose login was saved. A practice site is as before, and a row for one
@@ -99,16 +100,27 @@ create trigger site_login_owners_cut
   after insert or update or delete on public.site_login_owners
   for each row execute function public.site_login_owners_cut();
 
--- Which sites are practice sites is said by the database owner only, by hand.
+-- Which sites are practice sites is said by the database owner only, by hand. So is a
+-- site's key: the saved login and the row above go by it, and a practice site's row
+-- renamed to a real site's key would hand that site's login to everybody.
 create function public.site_registry_practice_guard()
 returns trigger
 language plpgsql security invoker set search_path = ''
 as $$
+declare
+  -- The caller owns the table, or is a superuser. Every other role is refused, the
+  -- pipeline's and any that is added later.
+  v_owner boolean := coalesce((
+    select r.rolsuper or exists (
+      select 1 from pg_catalog.pg_class c
+      where c.oid = 'public.site_registry'::pg_catalog.regclass and c.relowner = r.oid)
+    from pg_catalog.pg_roles r where r.rolname = current_user), false);
 begin
   if (tg_op = 'INSERT' and new.practice)
-     or (tg_op = 'UPDATE' and new.practice is distinct from old.practice) then
-    if current_user in ('service_role', 'authenticated', 'anon') then
-      raise exception 'only the database owner marks a practice site';
+     or (tg_op = 'UPDATE' and (new.practice is distinct from old.practice
+                               or new.site is distinct from old.site)) then
+    if not v_owner then
+      raise exception 'only the database owner marks a practice site or renames a site';
     end if;
   end if;
   return new;
@@ -345,6 +357,70 @@ begin
 end;
 $$;
 
+-- What a welcome sends after its one pass. As in step L, with the one question added: a
+-- sign-in the site confirmed counts only while the login is still this user's.
+
+create or replace function public.connection_signin(
+  p_connection_id uuid, p_run_id uuid, p_outcome text, p_trace_steps jsonb default null
+)
+returns jsonb
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+  v_connection public.account_connections%rowtype;
+  v_danger jsonb;
+  v_stored jsonb := '{}'::jsonb;
+  v_stopped boolean := false;
+begin
+  select * into v_connection from public.account_connections c
+  where c.id = p_connection_id for update;
+  if not found then
+    raise exception 'connection not found';
+  end if;
+  if p_run_id is null then
+    raise exception 'run_id is required';
+  end if;
+  if p_outcome is null or p_outcome !~ '^[a-z0-9_]{1,40}$' then
+    raise exception 'outcome must be a reason code';
+  end if;
+  -- The row was changed while the welcome ran: the connection does not become signed in,
+  -- and the outcome says why.
+  if p_outcome = 'signed_in'
+     and not public.site_login_is_for(v_connection.site, v_connection.user_id) then
+    p_outcome := 'login_not_this_users';
+  end if;
+
+  if p_outcome in ('http_403', 'http_429', 'captcha', 'unexpected_mfa') then
+    v_danger := jsonb_build_array(jsonb_build_object('kind', p_outcome, 'detail', '{}'::jsonb));
+  end if;
+  if p_trace_steps is not null or v_danger is not null then
+    v_stored := public.ingest_batch(
+      v_connection.user_id, v_connection.site, p_run_id, null, p_trace_steps, v_danger, null
+    );
+  end if;
+
+  -- The site blocked the sign-in or rejected the login: no second try by code.
+  if v_danger is not null or p_outcome = 'signin_rejected' then
+    insert into public.site_stops (user_id, site, reason_code)
+    values (v_connection.user_id, v_connection.site, p_outcome)
+    on conflict (user_id, site) where cleared_at is null do nothing;
+    v_stopped := true;
+  end if;
+
+  update public.account_connections
+  set signin_outcome = p_outcome,
+      status = case when p_outcome = 'signed_in' then 'signed_in' else status end,
+      signed_in_at = case when p_outcome = 'signed_in' then now() else signed_in_at end
+  where id = p_connection_id
+  returning * into v_connection;
+
+  return jsonb_build_object(
+    'connection_id', v_connection.id, 'status', v_connection.status,
+    'stopped', v_stopped, 'stored', v_stored
+  );
+end;
+$$;
+
 -- ---------------------------------------------------------------------------------------
 -- The pickup's side. As in step V, with the one question in place of "a practice site".
 
@@ -430,7 +506,7 @@ begin
 end;
 $$;
 
--- The five functions that were there before keep the grants they had: create or replace
+-- The six functions that were there before keep the grants they had: create or replace
 -- does not change them.
 revoke all on function public.site_login_is_for(text, uuid) from public, anon, authenticated;
 grant execute on function public.site_login_is_for(text, uuid) to service_role;
