@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 2:39 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 2:58 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2323,6 +2323,56 @@ SQL only, migration `PENDING_own_login.sql`, nothing applied.
 - Rules 16 and 17 name four `app_` functions: they become six, plus the one address the
   app opens in the browser. A rule change.
 - Mac battery 36% at 2:5x pm, not on power.
+
+### Step Y is at its third commit and step Z (Connect Google) is built (2:58 pm, 15 December)
+
+**The Mac left the bridge** some time after 2:5x pm (battery was 36% and falling, not on
+power). Until it is back: no Claude Code review, no simulator, no pull on the Mac.
+
+**Step Y, pull request 44 (draft), head `57a447f`.** Three commits.
+- Review 2 (Claude Code, on `53b9ba1`): "do not merge", one must-fix: the service role
+  could rename a spare practice row to a real site's key. Fixed in `57a447f`: the guard on
+  `site_registry` refuses a change of `practice` or of `site` by any role that neither owns
+  the table nor is a superuser. Its should-fix is done too: `connection_signin` records a
+  confirmed sign-in for a user the row no longer names as `login_not_this_users`.
+- Checks at `57a447f`: `supabase/tests` 59 + 32 + 23, `tests` 736, 54 of 54 planted
+  faults (`/tmp/faults_y.py`), six re-declared functions differ from the live ones only
+  in the lines that ask the question. **`57a447f` has not been seen by the second
+  reviewer.**
+
+**Step Z, pull request 45 (draft, base `step-y`), head `d6c962c`.** Worktree `/tmp/z`.
+- SQL `PENDING_step_z_google.sql`: `google_signins`, `google_connections`,
+  `app_google_begin(return_to)`, `app_google_finish(code)`, `google_signin_peek`,
+  `google_signin_answer`, `google_signin_refused`, `google_refresh_token`,
+  `google_token_checked`, a trigger that deletes a Vault secret with its row, and
+  `app_state` with `google` and Google's name as the greeting's fallback.
+- Edge Function `google` (`core.ts`, `index.ts`, `core_test.ts`): `GET /google/start`,
+  `GET /google/callback`, `POST /google` op `access_token` behind the ingest token.
+- App: `src/google.ts`, door functions `googleBegin` / `googleFinish`, a Google card on
+  Home ("Connected as <address>. Reading it is not built yet."), `expo-web-browser`
+  ~58.1.0 and `expo-linking` ~58.0.17, scheme `persona` in `app.json`. The app's
+  `node_modules` in `/tmp/z/app` is its own folder now (not a link).
+- Rules: 16 and 17 say six `app_` functions; 17 names the one address the app opens;
+  rule 18 is new (Google). A rule change: needs his eye.
+- Checks at `d6c962c`: `test_google.py` 23, door 32, pickup 59, purchases 23, `tests`
+  736, `deno test` 18 (Deno 2.9.9 at `/tmp/deno-bin/deno`), app type check clean and 204
+  tests. A workflow job `functions` runs the Deno tests on GitHub. The planted-fault run
+  (`/tmp/faults_z.py`, output `/tmp/faults_z.out`) was started at 2:58 pm.
+- Known limits: `exp://` return addresses are for Expo Go and must come out before the
+  app ships; deleting a connection does not revoke at Google; the client is in Testing
+  (7-day consents, test users only); not known until the first live run: whether the
+  two Google secrets were pasted the right way round, and whether Expo Go returns to
+  `openAuthSessionAsync` on the simulator.
+
+**Live steps waiting for his word, in order:** merge 44; apply `PENDING_own_login.sql`
+(rename the file to its version after); retarget 45 to main and merge it; apply
+`PENDING_step_z_google.sql`; deploy the `google` function with JWT checking off; on the
+Mac: pull main, `npm install` in `app/`, restart Expo, tap Connect Google.
+
+**After that:** the Calendar reader, then the Gmail reader (a table per source, as he
+said at 1:26 am), each a step of its own. For the six password sites: sign-in and check
+addresses, hosts and read addresses per site, the second Modal secret named in
+`deploy/modal_app.py`, the owner rows, and the code step.
 
 ## Roles
 
