@@ -42,6 +42,8 @@ test('a return that is not the app\u2019s own, or carries no good code, fails an
     `${BACK}?code=${CODE}`,
     `${BACK}/elsewhere?google=ok&code=${CODE}`,
     `exp://other-host/--/google?google=ok&code=${CODE}`,
+    // As long as the app's own address, with another host in it.
+    `${BACK.replace('127.0.0.1', '127.0.0.9')}?google=ok&code=${CODE}`,
     `${BACK}`,
   ]) {
     const { door, browser } = setUp({ type: 'success', url });

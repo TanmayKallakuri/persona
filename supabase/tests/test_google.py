@@ -395,7 +395,15 @@ class Google(unittest.TestCase):
                 with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
                     self.db.execute(f"set local role {role}")
                     self.db.execute(query, (user,) if "%s" in query else None)
-                self.assertIn("permission denied", str(caught.exception), (role, query))
+                # Refused at the door itself: a function that could be entered and then
+                # failed on a table inside would be one mistake away from open.
+                if "vault." in query:
+                    door = "schema vault"
+                elif "select public." in query:
+                    door = "function"
+                else:
+                    door = "table"
+                self.assertIn(f"permission denied for {door}", str(caught.exception), (role, query))
 
     def test_the_pipeline_begins_and_finishes_nothing_and_writes_no_connection_by_hand(self):
         user = self.new_user()
