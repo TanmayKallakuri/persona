@@ -33,7 +33,7 @@ export function Start({ auth, notice }: { auth: Pick<Auth, 'start'>; notice: str
 
   // It scrolls, so that large text cannot push the button off the screen.
   return (
-    <ScrollView contentContainerStyle={styles.screen}>
+    <ScrollView alwaysBounceVertical={false} contentContainerStyle={styles.screen}>
       <View style={styles.top}>
         <Text accessibilityRole="header" style={styles.name}>
           Persona

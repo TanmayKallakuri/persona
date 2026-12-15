@@ -137,7 +137,7 @@ test('a delete the backend did not take as signed in deletes nothing here either
   await render(<Account door={door} auth={auth} onDeleted={deleted} onSessionEnded={ended} />);
   await fireEvent.changeText(screen.getByLabelText('Type DELETE to confirm'), 'DELETE');
   await fireEvent.press(screen.getByRole('button', { name: 'Delete everything' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('We could not confirm your account. Try again.');
+  expect(screen.getByRole('alert')).toHaveTextContent('Persona could not confirm your account. Try again.');
   // The app is asked to look at the session. The stored session is not thrown away here.
   expect(ended).toHaveBeenCalledTimes(1);
   expect(auth.signOut).not.toHaveBeenCalled();

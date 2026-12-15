@@ -158,7 +158,7 @@ export default function App() {
     // It scrolls, so that large text cannot push the button off the screen.
     body =
       unread || again ? (
-        <ScrollView contentContainerStyle={styles.unread}>
+        <ScrollView alwaysBounceVertical={false} contentContainerStyle={styles.unread}>
           <Text style={styles.unreadText}>{NOT_READ}</Text>
           <Button
             label="Try again"
@@ -197,7 +197,7 @@ export default function App() {
             />
           )}
         </View>
-        <View accessibilityRole="tablist" style={styles.tabs}>
+        <View accessibilityRole="tabbar" style={styles.tabs}>
           {(['home', 'account'] as const).map((name) => (
             <Pressable
               key={name}

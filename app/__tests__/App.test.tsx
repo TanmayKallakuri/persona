@@ -29,7 +29,7 @@ const SESSION = { user: { id: 'made-up' } };
 const STATE = { sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null };
 const NOT_SIGNED_IN = { data: null, error: { message: 'permission denied for function app_state', code: '42501' }, status: 401 };
 const NONE_STORED = { data: { session: null }, error: null };
-const ACCOUNT_DOUBTED = 'We could not confirm your account. Try again.';
+const ACCOUNT_DOUBTED = 'Persona could not confirm your account. Try again.';
 const OUT_OF_REACH = 'This phone lost its account and cannot get it back. You can start a new one.';
 const DELETED = 'Your account is deleted.';
 const NOT_READ = 'Persona could not open your account just now. Check the internet and try again.';
@@ -541,7 +541,7 @@ test('the open tab is marked by a line and a colour, and the other tab keeps the
   shown('Home', false);
   shown('Account', true);
   // The two tabs are said to be one set of tabs.
-  expect(screen.getByRole('tab', { name: 'Home' }).parent).toHaveProp('accessibilityRole', 'tablist');
+  expect(screen.getByRole('tab', { name: 'Home' }).parent).toHaveProp('accessibilityRole', 'tabbar');
   expect(screen.getByRole('tab', { name: 'Account' }).parent).toBe(screen.getByRole('tab', { name: 'Home' }).parent);
 });
 

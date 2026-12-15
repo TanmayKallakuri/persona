@@ -166,7 +166,7 @@ test('a call the backend did not take as signed in asks the app to look at the s
   const { door, ended } = setUp(new DoorError('sign_in_first'));
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(ended).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('alert')).toHaveTextContent('We could not confirm your account. Try again.');
+  expect(screen.getByRole('alert')).toHaveTextContent('Persona could not confirm your account. Try again.');
 });
 
 test('a parent that hands over a new function does not start a new read', async () => {
