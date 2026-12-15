@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 11:31 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 12:04 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1791,6 +1791,59 @@ none of step V's functions exist; 2 connections (the founder's, `signed_in`; the
 anonymous user `fcac293c`, `new` with no outcome); 1 open dream (the staged one); 1 open
 stop, id 4, on the FOUNDER's user for the practice store (`page_block_not_set`, from the
 night of 13 December, known). It does not touch the anonymous user's sign-in.
+
+### The secret is in Modal; step V passed its fourth and fifth reviews (12:04 am, 15 December)
+
+**The secret.** `persona` exists in Modal, created 11:59 pm on 14 December under
+personatesting01. Seen from the Mac with `modal secret list` at 12:00 am (name only) and
+reported by the Windows Claude (eight names checked, rule 9's variables cleared for the
+upload, nothing overwritten, temp file deleted). I told Phoenix to have that Claude
+delete `.env.handoff`; whether it is deleted is not known. He is moving to the Mac
+(12:00 am). The Mac was on battery at 69%.
+
+**Step V, pull request 41, a draft, head `ff38dca`.** Three commits after `2fb0ffd`:
+
+- `cb6f8ff`, after the fourth review (`out/review-step-v4.txt`, verdict merge, two
+  should-fixes "before the migration is applied"). (1) The claim check failed open: an
+  endpoint that did not pass `claim` on would have marked a pickup's welcome as a
+  founder's. Now `connection_signin_started` returns `'claim', p_claim`, and
+  `DreamStore.connection_signin_started` raises when it sent a claim and does not get
+  the same one back, so nothing is typed. `EndpointTest` reads `index.ts` for the two
+  mappings. (2) Signal windows: `run_script` holds for all of its run. The handler only
+  notes; `_wait` looks every `LOOK_SECONDS` (0.5) and returns None at the deadline or
+  when a signal is noted; the script is stopped once; the `finally` clears `holding`
+  and raises what was noted. The `stop_tree` wrapper is gone.
+- `ff38dca`, after the fifth review (`out/review-step-v5.txt`, verdict merge, no
+  must-fix): a stop that fails (`OSError`, on Windows `taskkill` not found) is now
+  `StopFailed(RuntimeError)`, which `run_pickup` does not catch, so the pickup ends
+  instead of taking the next piece. No reviewer has seen this last commit.
+- Known and left, written in the pull request: a welcome held up more than 15 minutes
+  between its mark and its first keystroke (a host that sleeps in those seconds) can
+  still type; a stop signal inside `store.claim` raises there and a landed claim's piece
+  is closed by the lost rule; Windows console Ctrl+C reaches the script and `taskkill`
+  directly.
+- Here: `tests` 703, `tests_browser` 51, `supabase/tests` 42 + 28 + 23. GitHub green on
+  `cb6f8ff` (three jobs). The full fault run on `ff38dca` was started at 12:05 am:
+  read `/tmp/faults_v.out` (154 faults expected).
+- **The fault script.** A run cut off by `timeout` (SIGTERM) left a planted fault in
+  `persona/pickup.py` (found by reading the file, taken out before any commit). The
+  script now turns SIGTERM into an interrupt so the file is put back, runs unittest
+  with `-f`, and takes `ONLY="word|word"`. After any cut-off run, check
+  `git diff --stat` on the files that should match the commit. Start it with `nohup`
+  and wait on its process id. A made-up script whose wait never ends once filled the
+  memory (the kernel killed it): the fake now fails after 500 waits.
+
+**Step W, pull request 42, a draft, head `62300dd`:** step V merged in again, `tests`
+721, 37 of 37 planted faults (on `2047aae`). GitHub green on `2047aae`.
+
+**Next, each live step on his word by name:** merge pull request 40; then (mine) merge
+main into `step-v`, cherry-pick the app commit `da3e30b` from `step-v-app`, app checks,
+push; apply the migration; deploy the `dream` function; rename `PENDING_pickup.sql` to
+its dated name and commit; merge 41; merge 42; on the Mac close the app, check out main,
+pull, `modal deploy deploy/modal_app.py`; delete the staged dream
+`86afd045-5b0f-469a-b7cb-423bfc65cc82` and tell him; he taps Connect in the simulator.
+The cost of a Modal start every two minutes is not measured: read Modal's usage page
+after the first hour.
 
 ## Roles
 
