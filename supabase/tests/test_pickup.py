@@ -45,6 +45,13 @@ class Pickup(unittest.TestCase):
     def one(self, query: str, *args, db=None):
         return (db or self.db).execute(query, args).fetchone()[0]
 
+    def back_to_owner(self, db=None) -> None:
+        """Drop the role a helper took. After a refusal the transaction block is rolled
+        back by whoever expected it, and the role goes with it."""
+        db = db or self.db
+        if db.info.transaction_status != psycopg.pq.TransactionStatus.INERROR:
+            db.execute("reset role")
+
     def call(self, user: str, query: str, *args):
         """Run one query as the signed-in user, then go back to the owner."""
         self.db.execute("set local role authenticated")
@@ -53,7 +60,7 @@ class Pickup(unittest.TestCase):
         try:
             return self.one(query, *args)
         finally:
-            self.db.execute("reset role")
+            self.back_to_owner()
 
     def claim(self, db=None, sites=SITES) -> dict:
         """One claim as the pipeline's own role, by a pickup that can sign in to `sites`."""
@@ -62,7 +69,7 @@ class Pickup(unittest.TestCase):
         try:
             return self.one("select public.pickup_claim(%s::text[])", sites, db=db)
         finally:
-            db.execute("reset role")
+            self.back_to_owner(db)
 
     def new_user(self, db=None) -> str:
         user = str(uuid.uuid4())
@@ -108,6 +115,30 @@ class Pickup(unittest.TestCase):
             dream, state, started_minutes_ago, finished_minutes_ago,
         )  # fmt: skip
 
+    def connection_id(self, user: str, site: str = "shop-a") -> str:
+        return self.one("select id::text from public.account_connections where user_id = %s and site = %s", user, site)
+
+    def start(self, user: str, site: str = "shop-a") -> dict:
+        """What a welcome sends before it types: the start mark, as the pipeline's own role."""
+        self.db.execute("set local role service_role")
+        try:
+            return self.one("select public.connection_signin_started(%s)", self.connection_id(user, site))
+        finally:
+            self.back_to_owner()
+
+    def started(self, user: str, site: str = "shop-a") -> bool:
+        return self.one(
+            "select signin_started_at is not null from public.account_connections where user_id = %s and site = %s", user, site
+        )
+
+    def age(self, user: str, minutes: int, site: str = "shop-a") -> None:
+        """Move the connection's claim and start that many minutes into the past."""
+        self.db.execute(
+            "update public.account_connections set signin_claimed_at = signin_claimed_at - make_interval(mins => %s),"
+            " signin_started_at = signin_started_at - make_interval(mins => %s) where user_id = %s and site = %s",
+            (minutes, minutes, user, site),
+        )
+
     def status_of(self, user: str, site: str = "shop-a") -> str:
         state = self.call(user, "select public.app_state()")
         return next(entry["status"] for entry in state["sites"] if entry["site"] == site)
@@ -129,7 +160,13 @@ class Pickup(unittest.TestCase):
         self.assertEqual(may, {"service_role": True, "authenticated": False, "anon": False})
         for role in ("authenticated", "anon"):
             self.assertFalse(
-                self.one("select has_function_privilege(%s, 'public.app_site_status(text, timestamptz, text)', 'execute')", role)
+                self.one(
+                    "select has_function_privilege(%s, 'public.app_site_status(text, timestamptz, timestamptz, text)', 'execute')",
+                    role,
+                )
+            )
+            self.assertFalse(
+                self.one("select has_function_privilege(%s, 'public.connection_signin_started(uuid)', 'execute')", role)
             )
         user = self.new_user()
         for role in ("authenticated", "anon"):
@@ -298,27 +335,127 @@ class Pickup(unittest.TestCase):
 
     def test_a_sign_in_with_the_shared_login_is_for_a_practice_site_only(self):
         user = self.new_user()
-        self.call(user, "select public.app_connect('shop-d')")
-        self.assertEqual(self.status_of(user, "shop-d"), "new")
+        # The app cannot ask for one on a real site, and nothing is made by trying.
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.call(user, "select public.app_connect('shop-d')")
+        self.assertIn("not approved for a sign-in from the app", str(caught.exception))
+        self.assertEqual(self.one("select count(*) from public.account_connections where user_id = %s", user), 0)
+        self.assertEqual(self.status_of(user, "shop-d"), "not_connected")
+        # And if one were asked for anyway, no pickup would be handed it.
+        self.db.execute(
+            "insert into public.account_connections (user_id, site, profile_name, signin_asked_at) values (%s, 'shop-d', %s, now())",
+            (user, profile()),
+        )
         self.assertEqual(self.claim(sites=["shop-d", *SITES]), NOTHING)
         self.assertEqual(self.connection(user, "shop-d"), ("new", None, True, False))
         with self.db.transaction(force_rollback=True):
             self.db.execute("update public.site_registry set practice = true where site = 'shop-d'")
             self.assertEqual(self.claim(sites=["shop-d"])["work"]["user_id"], user)
 
-    # -- asking again ------------------------------------------------------------------
+    # -- a welcome's start --------------------------------------------------------------
 
-    def lost(self) -> str:
-        """A user whose sign-in was taken and closed with no end reported."""
+    def test_a_start_is_marked_once_and_a_second_welcome_is_refused_while_the_first_is_at_work(self):
         user = self.new_user()
         self.call(user, "select public.app_connect('shop-a')")
         self.claim()
-        self.db.execute("update public.account_connections set signin_claimed_at = now() - interval '16 minutes' where user_id = %s", (user,))
+        self.assertFalse(self.started(user))
+        self.assertEqual(self.start(user), {"connection_id": self.connection_id(user), "started": True})
+        self.assertTrue(self.started(user))
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.start(user)
+        self.assertIn("a sign-in is already running for this connection", str(caught.exception))
+        self.age(user, 14)
+        with self.assertRaises(psycopg.Error), self.db.transaction():
+            self.start(user)
+        # Once the first has ended, by its record or by its time, a welcome may start again.
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_error')", (self.connection_id(user),))
+            self.start(user)  # a founder runs it again by hand
+            self.assertEqual(self.connection(user)[:2], ("new", None))  # the outcome is the new pass's
+        self.age(user, 2)  # 16 minutes after the start: no welcome takes that long
+        self.start(user)
+
+    def test_a_start_for_a_connection_that_is_gone_is_refused(self):
+        self.db.execute("set local role service_role")
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.db.execute("select public.connection_signin_started(gen_random_uuid())")
+        self.assertIn("connection not found", str(caught.exception))
+        self.db.execute("reset role")
+
+    def test_a_welcome_run_by_hand_keeps_a_pickup_away_and_is_shown_as_signing_in(self):
+        user = self.new_user()
+        self.db.execute("set local role service_role")
+        self.one("select public.connection_open(%s, 'shop-a')", user)
+        self.db.execute("reset role")
+        self.start(user)  # a founder's welcome is about to type
+        self.assertEqual(self.status_of(user), "new")
+        # The user taps Connect meanwhile: nothing is asked for, and no pickup is handed it.
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "new"})
+        self.assertEqual(self.connection(user), ("new", None, False, False))
+        self.assertEqual(self.claim(), NOTHING)
+
+    def test_a_sign_in_that_waits_for_a_pickup_is_not_handed_out_once_a_founder_started_on_it(self):
+        user = self.new_user()
+        self.call(user, "select public.app_connect('shop-a')")  # asked for, and no pickup has come yet
+        self.start(user)  # a founder runs the welcome by hand meanwhile
+        self.assertEqual(self.claim(), NOTHING)
+        self.assertEqual(self.connection(user), ("new", None, True, False))
+        self.assertEqual(self.status_of(user), "new")
+        # Nor after it ended: the pass was made.
+        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_error')", (self.connection_id(user),))
+        self.assertEqual(self.claim(), NOTHING)
+        self.assertEqual(self.status_of(user), "signin_failed")
+
+    def test_a_pickup_that_was_handed_a_sign_in_a_founder_then_started_by_hand_is_refused_its_start(self):
+        user = self.new_user()
+        self.call(user, "select public.app_connect('shop-a')")
+        self.claim()  # the pickup has it, and its welcome is not at the page yet
+        self.start(user)  # a founder's welcome got there first
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.start(user)  # the pickup's welcome: refused, so it types nothing
+        self.assertIn("already running", str(caught.exception))
+
+    def test_a_welcome_that_started_and_never_reported_is_closed_for_good(self):
+        by_hand = self.new_user()
+        self.db.execute("set local role service_role")
+        self.one("select public.connection_open(%s, 'shop-a')", by_hand)
+        self.db.execute("reset role")
+        self.start(by_hand)
+        claimed = self.new_user()
+        self.call(claimed, "select public.app_connect('shop-b')")
+        self.claim()
+        self.start(claimed, "shop-b")
+        for user, site in ((by_hand, "shop-a"), (claimed, "shop-b")):
+            self.age(user, 14, site)
+        self.claim()
+        self.assertEqual(self.connection(by_hand)[:2], ("new", None))  # not before its time
+        for user, site in ((by_hand, "shop-a"), (claimed, "shop-b")):
+            self.age(user, 2, site)
+        self.claim()
+        for user, site in ((by_hand, "shop-a"), (claimed, "shop-b")):
+            with self.subTest(site=site):
+                self.assertEqual(self.connection(user, site)[:2], ("new", "process_ended"))
+                # It may have typed the login, so the app cannot ask again: a founder decides.
+                self.assertEqual(self.status_of(user, site), "signin_failed")
+                before = self.connection(user, site)
+                self.assertEqual(self.call(user, "select public.app_connect(%s)", site), {"site": site, "status": "signin_failed"})
+                self.assertEqual(self.connection(user, site), before)
+        self.assertEqual(self.claim(), NOTHING)
+
+    # -- asking again ------------------------------------------------------------------
+
+    def lost(self) -> str:
+        """A user whose sign-in was taken by a pickup and closed with no welcome ever started."""
+        user = self.new_user()
+        self.call(user, "select public.app_connect('shop-a')")
+        self.claim()
+        self.age(user, 16)
         self.claim()
         self.assertEqual(self.connection(user), ("new", "process_ended", True, True))
+        self.assertFalse(self.started(user))
         return user
 
-    def test_a_sign_in_that_never_reported_an_end_can_be_asked_for_again_by_the_user(self):
+    def test_a_sign_in_that_never_started_can_be_asked_for_again_by_the_user(self):
         user = self.lost()
         self.assertEqual(self.status_of(user), "signin_retry")
         self.assertEqual(self.claim(), NOTHING)  # not by code: only a tap asks again
@@ -328,14 +465,14 @@ class Pickup(unittest.TestCase):
         self.assertEqual(self.claim()["work"], {"kind": "welcome", "user_id": user, "site": "shop-a"})
         self.assertEqual(self.claim(), NOTHING)
 
-    def test_a_sign_in_the_site_answered_cannot_be_asked_for_again_from_the_app(self):
+    def test_a_sign_in_that_ended_with_a_record_cannot_be_asked_for_again_from_the_app(self):
         for outcome in ("signin_error", "session_not_kept", "signin_rejected", "captcha"):
             with self.subTest(outcome=outcome), self.db.transaction(force_rollback=True):
                 user = self.new_user()
                 self.call(user, "select public.app_connect('shop-a')")
                 self.claim()
-                connection = self.one("select id from public.account_connections where user_id = %s", user)
-                self.db.execute("select public.connection_signin(%s, gen_random_uuid(), %s)", (connection, outcome))
+                self.start(user)
+                self.db.execute("select public.connection_signin(%s, gen_random_uuid(), %s)", (self.connection_id(user), outcome))
                 before = self.connection(user)
                 if outcome in ("signin_rejected", "captcha"):  # these open a stop, and Connect is refused
                     with self.assertRaises(psycopg.Error), self.db.transaction():
@@ -346,18 +483,25 @@ class Pickup(unittest.TestCase):
                 self.assertEqual(self.claim(), NOTHING)
 
     def test_an_end_that_is_recorded_late_replaces_process_ended(self):
-        user = self.lost()
-        connection = self.one("select id from public.account_connections where user_id = %s", user)
+        user = self.new_user()
+        self.call(user, "select public.app_connect('shop-a')")
+        self.claim()
+        self.start(user)
+        self.age(user, 16)
+        self.claim()
+        self.assertEqual(self.connection(user)[:2], ("new", "process_ended"))
         # The welcome was alive after all, and its result arrives.
-        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signed_in')", (connection,))
+        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signed_in')", (self.connection_id(user),))
         self.assertEqual(self.connection(user)[:2], ("signed_in", "signed_in"))
         self.assertEqual(self.status_of(user), "signed_in")
         self.assertEqual(self.claim(), NOTHING)
-        late = self.lost()
-        connection = self.one("select id from public.account_connections where user_id = %s", late)
-        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_rejected')", (connection,))
-        self.assertEqual(self.connection(late)[:2], ("new", "signin_rejected"))
-        self.assertEqual(self.one("select count(*) from public.site_stops where user_id = %s and cleared_at is null", late), 1)
+
+    def test_a_block_that_is_recorded_after_the_user_asked_again_still_stops_the_site(self):
+        user = self.lost()
+        self.call(user, "select public.app_connect('shop-a')")  # asked again, waiting for a pickup
+        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_rejected')", (self.connection_id(user),))
+        self.assertEqual(self.connection(user)[:2], ("new", "signin_rejected"))
+        self.assertEqual(self.one("select count(*) from public.site_stops where user_id = %s and cleared_at is null", user), 1)
         self.assertEqual(self.claim(), NOTHING)
 
     def test_connect_answers_with_what_the_state_says(self):
@@ -370,32 +514,6 @@ class Pickup(unittest.TestCase):
         signed_in = self.new_user()
         self.signed_in(signed_in, "shop-a")
         self.assertEqual(self.call(signed_in, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "signed_in"})
-
-    # -- a welcome run by hand beside a pickup -------------------------------------------
-
-    def test_connection_open_tells_when_a_pickup_has_the_sign_in(self):
-        def signin(user: str):
-            self.db.execute("set local role service_role")
-            try:
-                return self.one("select public.connection_open(%s, 'shop-a')", user)["signin"]
-            finally:
-                self.db.execute("reset role")
-
-        by_hand = self.new_user()
-        self.assertIsNone(signin(by_hand))  # made here, by hand: nobody asked
-        user = self.new_user()
-        self.call(user, "select public.app_connect('shop-a')")
-        self.assertEqual(signin(user), "waiting")
-        self.claim()
-        self.assertEqual(signin(user), "taken")
-        connection = self.one("select id from public.account_connections where user_id = %s", user)
-        self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_error')", (connection,))
-        self.assertIsNone(signin(user))  # ended: a founder may run it by hand
-        done = self.new_user()
-        self.signed_in(done, "shop-a")
-        self.db.execute("update public.account_connections set signin_asked_at = now(), signin_claimed_at = now() where user_id = %s", (done,))
-        self.assertIsNone(signin(done))
-        self.assertIsNone(signin(self.lost()))
 
     # -- a dream -----------------------------------------------------------------------
 

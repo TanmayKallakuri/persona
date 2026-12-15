@@ -27,7 +27,7 @@ import time
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, dream_url
 from persona.logins import machine_logins, ready_sites
-from persona.pickup import MAX_PIECES, run_pickup
+from persona.pickup import MAX_PIECES, interrupt_on_stop_signals, run_pickup
 
 SHORTEST_WAIT_SECONDS = 10
 
@@ -78,15 +78,18 @@ def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep, sit
         print(f"Config error: {error}", file=sys.stderr)
         return 1
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
-    if args.every is None:
-        return pickup(store, sites(), max_pieces=args.max)
+    # A pickup that is told to end stops the script it is running first.
+    interrupt_on_stop_signals()
     try:
+        if args.every is None:
+            return pickup(store, sites(), max_pieces=args.max)
         while True:
             pickup(store, sites(), max_pieces=args.max)  # looked up each time: a login may have been saved since
             sleep(args.every)
     except KeyboardInterrupt:
-        print("Stopped by hand.")
-        return 0
+        # A script that was running has been stopped with everything it started.
+        print("Stopped from outside.")
+        return 0 if args.every is not None else 1
 
 
 if __name__ == "__main__":

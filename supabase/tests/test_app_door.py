@@ -65,6 +65,9 @@ class Door(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build_database()
+        with psycopg.connect(test_dsn(), autocommit=True) as db:
+            # The app may ask for a sign-in on a practice site only (step V).
+            db.execute("update public.site_registry set practice = true where site in ('shop-a', 'shop-b')")
 
     def setUp(self):
         self.db = psycopg.connect(test_dsn())

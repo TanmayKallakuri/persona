@@ -14,6 +14,10 @@ web page, the outcome is session_not_kept.
 One pass, never repeated by code. When the site blocks the sign-in or rejects the login,
 the backend opens a stop, and it refuses a welcome for that site until a founder clears it.
 
+Before anything is typed the welcome marks its start at the backend. The backend refuses
+the mark while another welcome is at work on the connection, so two never type at once,
+and a sign-in with no mark is known never to have reached the site.
+
 The password is in nothing this module returns, prints or sends.
 """
 
@@ -155,16 +159,28 @@ def run_welcome(
     outcome: str | None = None
     kept = False  # Kernel confirmed the save and the kept session starts on a blank tab
     steps: list[dict] = []
+    started = False  # the backend took the start mark: from here on the login may be typed
+    refused: DreamStoreError | None = None  # the backend did not take the start mark
+    stopped: BaseException | None = None  # the welcome is being stopped from outside
     try:
         with browser(config.kernel_api_key, hosts) as restricted:
             left = False
             try:
                 with page(restricted.cdp_url) as signin_page:
-                    signed = signin(signin_page, login, host_of(SITES[site]))
-                    outcome, steps = signed.outcome, signed.steps
-                    left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
+                    # Marked with the page ready and nothing typed yet. Without the mark
+                    # nothing is typed.
+                    try:
+                        store.connection_signin_started(connection_id)
+                        started = True
+                    except DreamStoreError as error:
+                        refused = error
+                    if started:
+                        signed = signin(signin_page, login, host_of(SITES[site]))
+                        outcome, steps = signed.outcome, signed.steps
+                        left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
             except BrowserConnectError:
-                if outcome is None:
+                # Before the start nothing was typed, and there is nothing to record.
+                if started and outcome is None:
                     outcome = "signin_error"
                 left = False
             # Playwright has disconnected: the save restarts the browser.
@@ -189,21 +205,33 @@ def run_welcome(
             out(f"Kernel did not confirm: {what}")  # a fixed word, nothing from the reply
         out("Stopped. Nothing was opened.")
         return 1
-    except Exception:
-        # The disconnect or the browser's exit failed.
+    except BaseException as error:
+        # The disconnect or the browser's exit failed, or the welcome is being stopped.
         if outcome is None:
             raise  # the sign-in never ended, so there is nothing to record
         if outcome == SIGNED_IN and not kept:
             outcome = "session_not_kept"  # not known to be kept, so not called kept
+        if not isinstance(error, Exception):
+            stopped = error  # an interrupt: what is known is recorded first, then it goes on
+
+    if outcome is None:
+        if refused is not None:
+            out(f"The dream endpoint replied {refused.status}: {refused.text}")
+        out("Stopped. Nothing was typed.")
+        return 1
 
     try:
         recorded = store.connection_signin(connection_id, new_run_id(), outcome, steps)
     except DreamStoreError as error:
         out(f"The dream endpoint replied {error.status}: {error.text}")
         out(f"The sign-in ended {_code(outcome)} and was not recorded.")
+        if stopped is not None:
+            raise stopped
         return 1
     out(f"Welcome sign-in: {site}, {_code(outcome)}, steps {len(steps)}")
     out(f"Connection status: {_code(recorded.get('status'))}")
     if recorded.get("stopped") is True:
         out("The site is now stopped for this user. Only a founder clears a stop.")
+    if stopped is not None:
+        raise stopped
     return 0 if outcome == SIGNED_IN else 1

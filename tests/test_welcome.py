@@ -124,6 +124,7 @@ class WelcomeCase(unittest.TestCase):
             "status": "new", "allowed_hosts": list(HOSTS),
         })  # fmt: skip
         self.check_reply: tuple[int, dict] | None = None  # the answer to the check before the save
+        self.start_reply: tuple[int, dict] = (200, {"connection_id": CONNECTION, "started": True})
         self.signin_status = 200
         self.restricted = True
         self.not_confirmed: str | None = None
@@ -157,6 +158,10 @@ class WelcomeCase(unittest.TestCase):
             self.events.append("connection checked")
             status, reply = self.check_reply or self.open_reply
             return status, json.dumps(reply)
+        if body["op"] == "connection_signin_started":
+            self.assertEqual(body, {"op": "connection_signin_started", "connection_id": CONNECTION})
+            self.events.append("start marked" if self.start_reply[0] == 200 else "start refused")
+            return self.start_reply[0], json.dumps(self.start_reply[1])
         self.assertEqual(body["op"], "connection_signin")
         self.events.append("result recorded")
         if self.signin_status != 200:
@@ -244,7 +249,8 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(self.welcome(), 0)
         self.assertEqual(
             self.events,
-            ["connection opened", "browser started", "playwright connected", "sign-in",
+            # The start is marked with the page ready and before the sign-in types anything.
+            ["connection opened", "browser started", "playwright connected", "start marked", "sign-in",
              "tab sent to about:blank", f"waited {SETTLE_SECONDS:g}", "playwright disconnected",
              "connection checked", "session kept",
              # The save restarted the browser: the welcome looks at the tabs it brought back.
@@ -456,13 +462,102 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(self.printed[0], f"Welcome sign-in: {SITE}, session_not_kept, steps 5")
         self.assertEqual(self.events[-2:], ["browser deleted", "result recorded"])
 
-    def test_a_browser_playwright_cannot_reach_is_a_sign_in_error_with_no_steps(self):
+    def test_a_browser_playwright_cannot_reach_types_nothing_marks_no_start_and_records_nothing(self):
         self.connects = False
         self.assertEqual(self.welcome(), 1)
-        self.assertEqual(self.events, ["connection opened", "browser started", "browser deleted", "result recorded"])
-        self.assertEqual(self.kept, [])
+        self.assertEqual(self.events, ["connection opened", "browser started", "browser deleted"])
+        self.assertEqual((self.kept, self.recorded()), ([], []))
+        self.assertEqual(self.printed, ["Stopped. Nothing was typed."])
+
+    def test_a_start_the_backend_refuses_types_nothing_and_records_nothing(self):
+        """Another welcome is at work on the connection, or the mark could not be made."""
+        for status, reply in (
+            (400, {"error": "a sign-in is already running for this connection"}),
+            (400, {"error": "connection not found"}),
+            (503, {"error": f"made-up refusal with {TOKEN}"}),
+            (0, {}),
+            (200, {"connection_id": CONNECTION}),  # a reply that does not say it started
+            (200, {"connection_id": CONNECTION, "started": False}),
+            (200, {"connection_id": CONNECTION, "started": "yes"}),
+        ):
+            with self.subTest(status=status, reply=reply):
+                self.setUp()
+                self.start_reply = (status, reply)
+                self.assertEqual(self.welcome(), 1)
+                self.assertEqual(
+                    self.events,
+                    ["connection opened", "browser started", "playwright connected", "start refused" if status != 200 else "start marked",
+                     "playwright disconnected", "browser deleted"],
+                )  # fmt: skip
+                self.assertNotIn("sign-in", self.events)
+                self.assertEqual((self.kept, self.recorded()), ([], []))
+                self.assertEqual(self.printed[-1], "Stopped. Nothing was typed.")
+                self.assertIn("The dream endpoint replied", self.printed[0])
+                # Sent once: a mark that may have landed is not sent again.
+                self.assertEqual(len([body for body in self.calls if body["op"] == "connection_signin_started"]), 1)
+                self.assert_nothing_leaked()
+
+    def test_a_connection_that_drops_after_the_start_is_a_sign_in_error(self):
+        def dropping(page, login, site_host):
+            self.events.append("sign-in")
+            raise BrowserConnectError("The Kernel browser dropped the connection.")
+
+        code = run_welcome(
+            CONFIG, self.store, self.logins, USER, SITE, browser=self.browser, page=self.page,
+            signin=dropping, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
+        )  # fmt: skip
+        self.assertEqual(code, 1)
+        self.assertIn("start marked", self.events)
         self.assertEqual(self.recorded()[0]["outcome"], "signin_error")
         self.assertNotIn("trace_steps", self.recorded()[0])
+        self.assertEqual(self.kept, [])
+
+    def test_a_welcome_stopped_after_the_sign_in_ended_records_what_it_ended_with_and_then_stops(self):
+        """The pickup's interrupt at the deadline: a block that is lost loses its stop."""
+        for outcome in ("signin_rejected", "captcha", "signed_in"):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                self.signed = SignInResult(outcome, rows(5, outcome) if outcome != "signed_in" else rows())
+
+                def interrupted():
+                    raise KeyboardInterrupt
+
+                # Interrupted where the browser is closed, after the sign-in has ended.
+                self.fails_on = "the browser's exit"
+                real_browser = self.browser
+
+                @contextlib.contextmanager
+                def browser(*arguments):
+                    try:
+                        with real_browser(*arguments) as restricted:
+                            yield restricted
+                    except RuntimeError:
+                        interrupted()
+
+                with self.assertRaises(KeyboardInterrupt):
+                    run_welcome(
+                        CONFIG, self.store, self.logins, USER, SITE, browser=browser, page=self.page,
+                        signin=self.signin, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
+                    )  # fmt: skip
+                self.assertEqual(len(self.recorded()), 1)
+                self.assertEqual(self.recorded()[0]["outcome"], outcome)
+                self.assertEqual(self.events[-1], "result recorded")
+                self.assert_nothing_leaked()
+
+    def test_a_welcome_stopped_while_it_signs_in_records_nothing_and_the_start_mark_stays(self):
+        def interrupted(page, login, site_host):
+            self.events.append("sign-in")
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            run_welcome(
+                CONFIG, self.store, self.logins, USER, SITE, browser=self.browser, page=self.page,
+                signin=interrupted, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
+            )  # fmt: skip
+        self.assertEqual(self.recorded(), [])
+        # The backend knows a welcome started: it closes the sign-in for good, and nobody is asked again.
+        self.assertEqual([event for event in self.events if event.startswith("start")], ["start marked"])
+        self.assertEqual(self.events[-2:], ["playwright disconnected", "browser deleted"])
 
     def test_a_refused_connection_opens_nothing(self):
         for status, reply in (
@@ -537,6 +632,8 @@ class WelcomeTest(WelcomeCase):
                 if len(self.calls) > 1:
                     self.events.append("connection checked")
                 return self.open_reply[0], json.dumps(self.open_reply[1])
+            if body["op"] == "connection_signin_started":
+                return 200, json.dumps({"connection_id": CONNECTION, "started": True})
             return 200, json.dumps({"status": f"Signed In {MARKER}", "stopped": "yes"})
 
         self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=post)

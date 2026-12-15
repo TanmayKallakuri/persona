@@ -4,6 +4,7 @@ credential store. No network, no process and no database: all of them are made u
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
     GRACE_SECONDS,
+    STOP_SIGNALS,
     WELCOME_SECONDS,
     child_environment,
     command_for,
@@ -134,7 +136,7 @@ class CommandTest(unittest.TestCase):
     def test_a_welcome_runs_the_welcome_script_for_the_user_and_the_site(self):
         self.assertEqual(
             command_for(WELCOME, "py"),
-            ["py", str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE, "--claimed"],
+            ["py", str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE],
         )
 
     def test_a_dream_runs_the_dream_script_and_picks_the_dream_up(self):
@@ -279,7 +281,7 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(
             [run["command"][1:] for run in self.runs],
             [
-                [str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE, "--claimed"],
+                [str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE],
                 [str(SCRIPTS / "dream.py"), "--user", USER, "--dream", DREAM],
             ],
         )
@@ -360,11 +362,13 @@ BEATING = """
 import subprocess, sys, time
 from pathlib import Path
 folder, mode = Path(sys.argv[1]), sys.argv[2]
-if mode in ("parent", "deaf"):
-    subprocess.Popen([sys.executable, __file__, str(folder), "helper"])
 if mode == "deaf":
+    # Ignored before the helper is started, so the helper ignores it too: an interrupt
+    # stops neither, and only killing the whole group does.
     import signal
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+if mode in ("parent", "deaf"):
+    subprocess.Popen([sys.executable, __file__, str(folder), "helper"])
 if mode == "tidy":
     try:
         (folder / "started").write_text("x")
@@ -428,12 +432,52 @@ class RunScriptTest(unittest.TestCase):
         self.assertTrue((self.folder / "tidied").exists())  # it got the interrupt and unwound
 
     @unittest.skipUnless(os.name == "posix", "an interrupt for a background script is POSIX only")
-    def test_a_script_that_does_not_stop_when_asked_is_killed_after_the_grace_period(self):
+    def test_a_script_and_a_helper_that_do_not_stop_when_asked_are_killed_after_the_grace_period(self):
         started = time.monotonic()
-        code = run_script(self.command("deaf"), dict(os.environ), 1.5, grace=1.5)
+        code = run_script(self.command("deaf"), dict(os.environ), 2.0, grace=1.5)
         self.assertIsNone(code)
         self.assertLess(time.monotonic() - started, 15)
-        self.assertIn("beat-deaf", self.beats())
+        self.assertEqual(set(self.beats()), {"beat-deaf", "beat-helper"})  # both outlived the ask
+        self.assert_all_stopped()
+
+    # A pickup in a process of its own, as scripts/pickup.py sets it up, running one script.
+    DRIVER = (
+        "import os, sys; from persona.pickup import interrupt_on_stop_signals, run_script;"
+        "interrupt_on_stop_signals();"
+        "run_script([sys.executable, '-I', sys.argv[1], sys.argv[2], sys.argv[3]], dict(os.environ), 600, grace=float(sys.argv[4]))"
+    )
+
+    def pickup_process(self, mode: str, grace: float) -> subprocess.Popen:
+        process = subprocess.Popen(
+            [sys.executable, "-c", self.DRIVER, str(self.script), str(self.folder), mode, str(grace)],
+            cwd=str(ROOT), stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        self.addCleanup(process.kill)
+        self.wait_for("beat-" + mode, "beat-helper")
+        return process
+
+    @unittest.skipUnless(os.name == "posix", "signals for a background script are POSIX only")
+    def test_a_pickup_that_is_told_to_end_stops_its_script_first(self):
+        for sign in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sign=sign.name):
+                for file in self.folder.glob("beat-*"):
+                    file.unlink()
+                pickup = self.pickup_process("parent", grace=5)
+                pickup.send_signal(sign)
+                pickup.wait(timeout=20)
+                self.assertNotEqual(pickup.returncode, -sign)  # it was not killed by the signal: it handled it
+                self.assert_all_stopped()
+        self.assertIn(signal.SIGTERM, STOP_SIGNALS)
+        self.assertIn(signal.SIGHUP, STOP_SIGNALS)
+
+    @unittest.skipUnless(os.name == "posix", "signals for a background script are POSIX only")
+    def test_a_second_signal_while_the_script_is_being_stopped_does_not_leave_it_behind(self):
+        pickup = self.pickup_process("deaf", grace=3)  # deaf: the stop has to wait out the grace and kill
+        pickup.send_signal(signal.SIGINT)
+        time.sleep(1.0)
+        pickup.send_signal(signal.SIGINT)  # an impatient second Ctrl+C, during the grace
+        pickup.send_signal(signal.SIGTERM)
+        pickup.wait(timeout=20)
         self.assert_all_stopped()
 
     def test_a_pickup_that_is_interrupted_takes_its_script_with_it(self):
@@ -573,6 +617,12 @@ class LoginsTest(unittest.TestCase):
         self.assertEqual(store.get(SITE).password, PASSWORD)  # the store still holds it
         self.assertNotIn(PASSWORD, repr(store.get(SITE)))
 
+    def test_the_welcome_takes_login_variables_out_on_a_machine_that_reads_the_keyring_too(self):
+        environ = {"PATH": "/usr/bin", **login_environment()}  # set by mistake beside a keyring
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
+            self.assertEqual(machine_logins(environ, take=True), "the keyring")
+        self.assertEqual(environ, {"PATH": "/usr/bin"})
+
     def test_every_site_has_a_host_for_its_check_address(self):
         from persona.guards import host_of
         from persona.mapping import SITES
@@ -625,18 +675,9 @@ class WelcomeScriptTest(unittest.TestCase):
 
     def setUp(self):
         self.welcome = load_script("welcome")
-        self.opened: object = {"connection_id": "c", "signin": None}
-        self.sent: list[dict] = []
         self.ran: list[tuple] = []
-        self.printed: list[str] = []
 
-    def post(self, url, token, body):
-        self.sent.append(body)
-        if isinstance(self.opened, tuple):
-            return self.opened
-        return 200, json.dumps(self.opened)
-
-    def main(self, *arguments: str, environ=None) -> int:
+    def main(self, environ=None) -> int:
         def run_welcome(config, store, logins, user, site):
             # The store reads what it was given: the login is looked at while the script runs.
             self.ran.append((logins, user, site, dict(self.welcome.os.environ)))
@@ -644,45 +685,39 @@ class WelcomeScriptTest(unittest.TestCase):
 
         with (
             mock.patch.object(self.welcome, "load_config", lambda: CONFIG),
-            mock.patch.object(self.welcome, "DreamStore", lambda url, token: DreamStore(url, token, post=self.post)),
+            mock.patch.object(self.welcome, "DreamStore", lambda url, token: self.fail("the script itself asked the backend")),
             mock.patch.object(self.welcome, "run_welcome", run_welcome),
             mock.patch.dict(self.welcome.os.environ, environ or {}),
-            mock.patch("builtins.print", lambda *parts, **keywords: self.printed.append(" ".join(map(str, parts)))),
         ):
-            return self.welcome.main(["--user", USER, "--site", SITE, *arguments])
+            return self.welcome.main(["--user", USER, "--site", SITE])
 
-    def test_by_hand_it_runs_a_sign_in_nobody_asked_for(self):
-        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
-            self.assertEqual(self.main(), 0)
-        self.assertEqual(self.sent, [{"op": "connection_open", "user_id": USER, "site": SITE}])
-        self.assertEqual([run[:3] for run in self.ran], [("the keyring", USER, SITE)])
+    def test_it_takes_no_flag_that_lets_a_caller_skip_a_check(self):
+        source = (SCRIPTS / "welcome.py").read_text(encoding="utf-8")
+        self.assertEqual(sorted(set(part for part in source.split('"') if part.startswith("--"))), ["--site", "--user"])
 
-    def test_by_hand_it_refuses_a_sign_in_that_belongs_to_a_pickup(self):
-        for held in ("waiting", "taken"):
-            with self.subTest(held=held):
-                self.opened = {"connection_id": "c", "signin": held}
-                self.assertEqual(self.main(), 1)
-                self.assertEqual(self.ran, [])
-                self.assertIn("belongs to a pickup", self.printed[-2])
-                self.assertIn("scripts/pickup.py", self.printed[-1])
-
-    def test_a_pickup_starts_it_with_claimed_and_it_does_not_ask(self):
-        self.opened = {"connection_id": "c", "signin": "taken"}
-        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
-            self.assertEqual(self.main("--claimed"), 0)
-        self.assertEqual(self.sent, [])  # run_welcome opens the connection itself
-        self.assertEqual(len(self.ran), 1)
-
-    def test_an_endpoint_that_refuses_the_question_is_left_to_the_welcome_to_report(self):
-        self.opened = (400, json.dumps({"error": "this site is stopped"}))
-        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
-            self.assertEqual(self.main(), 0)
-        self.assertEqual(len(self.ran), 1)
+    def test_on_a_laptop_it_reads_the_keyring(self):
+        with (
+            mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"),
+            mock.patch.object(self.welcome, "DreamStore", lambda url, token: "the store"),
+            mock.patch.object(self.welcome, "load_config", lambda: CONFIG),
+            mock.patch.object(self.welcome, "run_welcome", lambda config, store, logins, user, site: self.ran.append((store, logins, user, site)) or 0),
+        ):
+            self.assertEqual(self.welcome.main(["--user", USER, "--site", SITE]), 0)
+        self.assertEqual(self.ran, [("the store", "the keyring", USER, SITE)])
 
     def test_on_a_host_with_its_logins_in_the_environment_the_login_is_taken_out_before_anything_runs(self):
         environ = {LOGINS_FROM: "environment", **login_environment()}
-        with mock.patch("persona.logins.KeyringLoginStore", lambda: self.fail("the keyring was asked")):
-            self.assertEqual(self.main("--claimed", environ=environ), 0)
+        with (
+            mock.patch("persona.logins.KeyringLoginStore", lambda: self.fail("the keyring was asked")),
+            mock.patch.object(self.welcome, "DreamStore", lambda url, token: "the store"),
+            mock.patch.object(self.welcome, "load_config", lambda: CONFIG),
+            mock.patch.object(
+                self.welcome, "run_welcome",
+                lambda config, store, logins, user, site: self.ran.append((logins, user, site, dict(self.welcome.os.environ))) or 0,
+            ),
+            mock.patch.dict(self.welcome.os.environ, environ),
+        ):
+            self.assertEqual(self.welcome.main(["--user", USER, "--site", SITE]), 0)
         logins, user, site, seen = self.ran[0]
         self.assertIsInstance(logins, EnvLoginStore)
         self.assertEqual((logins.get(SITE).password, user, site), (PASSWORD, USER, SITE))
@@ -695,8 +730,30 @@ class PickupScriptTest(unittest.TestCase):
         self.script = load_script("pickup")
 
     def main(self, arguments, pickup, sleep=None, sites=lambda: [SITE]):
-        with mock.patch.object(self.script, "load_config", lambda: CONFIG), mock.patch("builtins.print"):
+        with (
+            mock.patch.object(self.script, "load_config", lambda: CONFIG),
+            mock.patch("builtins.print"),
+            # The real one would change what a signal does to the test run itself.
+            mock.patch.object(self.script, "interrupt_on_stop_signals") as self.signals,
+        ):
             return self.script.main(arguments, pickup=pickup, sleep=sleep or self.fail, sites=sites)
+
+    def test_it_makes_stop_signals_interrupt_it_before_it_takes_any_work(self):
+        order: list[str] = []
+
+        def pickup(store, signin_sites, max_pieces):
+            order.append("pickup" if self.signals.called else "pickup before the signals were set")
+            return 0
+
+        self.assertEqual(self.main([], pickup), 0)
+        self.assertEqual(order, ["pickup"])
+        self.signals.assert_called_once_with()
+
+    def test_a_single_look_that_is_interrupted_ends_with_an_error_and_no_traceback(self):
+        def pickup(store, signin_sites, max_pieces):
+            raise KeyboardInterrupt
+
+        self.assertEqual(self.main([], pickup), 1)
 
     def test_it_runs_once_by_default_with_the_sites_this_machine_can_sign_in_to(self):
         calls: list = []
