@@ -68,7 +68,8 @@ export function Account(props: {
           </Text>
         </View>
         {/* Said in a line of its own: a placeholder is gone at the first letter. */}
-        <Text style={styles.dim}>{ASK}</Text>
+        {/* For the eye. A screen reader hears the same words as the field's label, once. */}
+        <Text accessible={false} style={styles.dim}>{ASK}</Text>
         <TextInput
           accessibilityLabel={ASK}
           autoCapitalize="characters"

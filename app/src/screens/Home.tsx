@@ -77,8 +77,10 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
-    // The light takes the screen without a sound, so a screen reader is told.
-    AccessibilityInfo.announceForAccessibility('Dreaming');
+    // The light takes the screen without a sound, so a screen reader is told. Queued: the
+    // button that had the focus is going away, and an iPhone drops what is said while it
+    // moves the focus.
+    AccessibilityInfo.announceForAccessibilityWithOptions('Dreaming', { queue: true });
     const timer = setInterval(() => {
       // Also when the look below is skipped or fails: the time left moves on regardless.
       setNow(Date.now());

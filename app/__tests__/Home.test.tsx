@@ -55,9 +55,15 @@ const inside = (element: ReturnType<typeof screen.getByText>) =>
 const pulling = () => screen.getByTestId('home').props.refreshControl.props.refreshing;
 
 let said: jest.SpyInstance;
+let queued: jest.SpyInstance;
 beforeEach(() => {
   said = jest.spyOn(AccessibilityInfo, 'announceForAccessibility');
   said.mockClear();
+  // What is said with options is listed with the rest, in the order it was said.
+  queued = jest
+    .spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions')
+    .mockImplementation((text) => AccessibilityInfo.announceForAccessibility(text));
+  queued.mockClear();
 });
 afterEach(() => {
   jest.restoreAllMocks();
@@ -431,6 +437,8 @@ test('a screen reader is told once when a dream starts, and not again at every l
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(screen.getByTestId('orb')).toBeOnTheScreen();
   expect(said.mock.calls).toEqual([['Dreaming']]);
+  // Queued, so that it is not lost while the focus leaves the button that is gone.
+  expect(queued.mock.calls).toEqual([['Dreaming', { queue: true }]]);
   door.state.mockImplementation(async () => ({ ...DREAMING, dream: { ...DREAMING.dream!, sites: 2, sitesRead: 1 } }));
   await act(async () => {
     jest.advanceTimersByTime(91_000);

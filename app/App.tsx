@@ -27,7 +27,7 @@ const NOT_READ = 'Persona could not open your account just now. Check the intern
 
 /** Drawn while the phone is asked what it holds. It comes in late, so a quick start shows
  * nothing at all. */
-function Waiting() {
+function Opening() {
   const shown = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const coming = Animated.timing(shown, { toValue: 1, duration: 200, delay: 400, useNativeDriver: true });
@@ -170,10 +170,10 @@ export default function App() {
           />
         </ScrollView>
       ) : (
-        <Waiting />
+        <Opening />
       );
   } else if (session === null && had === undefined) {
-    body = <Waiting />;
+    body = <Opening />;
   } else if (session === null) {
     // No account on this phone yet: the app makes one by itself. An account that was here
     // and is gone is said so first, and a new one waits for a tap.

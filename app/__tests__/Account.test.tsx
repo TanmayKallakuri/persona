@@ -48,6 +48,8 @@ test('what to type is said in a line that stays, before and after typing', async
   await render(<Account door={door} auth={auth} onDeleted={deleted} onSessionEnded={ended} />);
   expect(screen.getByText(ASK)).toBeOnTheScreen();
   expect(screen.getByText(ASK)).toHaveStyle({ ...type.body, color: colors.dim });
+  // Read once: the line is for the eye and the field carries the words for a screen reader.
+  expect(screen.getByText(ASK)).toHaveProp('accessible', false);
   const field = screen.getByLabelText(ASK);
   expect(field).toHaveProp('placeholder', 'DELETE');
   // The line is above the field, and the field above the button.
