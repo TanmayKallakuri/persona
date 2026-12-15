@@ -104,7 +104,7 @@ export function welcomeLines(name: string | null, dream: Dream | null): Welcome 
   const kept =
     dream.itemsKept === 0
       ? ''
-      : ` and noted ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought`;
+      : ` and found ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought`;
   return {
     title: first ? `Welcome, ${first}` : 'Welcome',
     read: `Persona finished a dream. It read ${sites}${kept}.`,

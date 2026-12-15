@@ -11,13 +11,13 @@ test('a finished dream earns a greeting that says only what is true today', () =
   const finished = dream({ status: 'finished', sites: 3, sitesRead: 2, itemsKept: 12 });
   expect(welcomeLines('Jane Doe', finished)).toEqual({
     title: 'Welcome, Jane',
-    read: 'Persona finished a dream. It read 2 sites and noted 12 things you bought.',
+    read: 'Persona finished a dream. It read 2 sites and found 12 things you bought.',
     next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
     note: 'Persona does not act for you yet.',
   });
   // One of each is said as one.
   expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 1 }))?.read).toBe(
-    'Persona finished a dream. It read 1 site and noted 1 thing you bought.',
+    'Persona finished a dream. It read 1 site and found 1 thing you bought.',
   );
   // Nothing kept: nothing is said about it.
   expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 0 }))?.read).toBe('Persona finished a dream. It read 1 site.');

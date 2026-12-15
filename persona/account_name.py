@@ -38,7 +38,7 @@ def read_account_name(page, site: str, site_host: str) -> str | None:
     """The account's name as the page shows it, or None. It never raises: a name that
     cannot be read changes nothing about the sign-in. Read only from a page on the site's
     own host, and only when exactly one element is where the name is expected. It waits
-    two seconds at most for that element to show."""
+    for that element to show and then for its text, READ_MS at most for each."""
     selector = NAME_SELECTORS.get(site)
     if selector is None:
         return None

@@ -155,7 +155,7 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 2. Shows the sites that can be connected and the state of each, and connects one.
 3. Starts a dream. While it runs the home screen is the dream and nothing else: a moving light, "Dreaming", how long it still has, and how many sites were read.
 4. Deletes everything after the user types DELETE.
-5. Greets the user after a finished dream that read something: "Welcome, <first name>" as the screen's heading, with the name a signed-in site showed for the account, or "Welcome" when none is known. Under it, what is true today and nothing else: how many sites the dream read and how many things it noted, what the user can do now (dream again tomorrow, connect more sites as they are added), and that Persona does not act for them yet. Nothing of what was read is shown.
+5. Greets the user after a finished dream that read something: "Welcome, <first name>" as the screen's heading, with the name a signed-in site showed for the account, or "Welcome" when none is known. Under it, what is true today and nothing else: how many sites the dream read and how many things the user bought it found there, what the user can do now (dream again tomorrow, connect more sites as they are added), and that Persona does not act for them yet. Nothing of what was read is shown.
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
 
