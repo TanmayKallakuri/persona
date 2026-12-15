@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 10:43 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 11:31 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1710,6 +1710,87 @@ started with `start_new_session` does not get the parent's signals, so the paren
 handle SIGTERM and SIGHUP itself. `signal.pthread_sigmask` blocks a second Ctrl+C while a
 stop is in progress. A test that sets a role and expects a refusal must not `reset role`
 on the aborted transaction: the savepoint's rollback takes the role back.
+
+### Step V's fourth round pushed and at its fourth review; the secret still on its way (11:31 pm, 14 December)
+
+**Asked of Phoenix, still open:** "Want me to merge pull request 40 (the interface fixes)
+into main?" (asked 10:05 pm, 10:28 pm and 11:12 pm; no answer yet).
+
+**The secret, on the Windows laptop.** Not in Modal yet as far as this chat has seen
+(`modal secret list` from the Mac was empty at 10:53 pm). What happened: Claude Code
+there installed `modal==1.7.0` in `C:\Users\ktanm\modal-cli` and wrote an upload script
+in its scratchpad (`push_modal_secret.py`: refuses missing, empty or extra names, prints
+no value, deletes its temp file, never overwrites). It asked him to run two commands with
+`!`. He pasted them into a plain PowerShell window instead, where `!` is an error and a
+long line split in two. I gave him short PowerShell lines. At 11:18 pm he showed
+`modal setup` succeeding on Windows (token for workspace personatesting01). He did not
+show the output of `add_login.py`, so whether the username and password are in
+`.env.handoff` is not known: the upload script checks the eight names and stops if any
+is missing. Next on his side: type "done" to that Claude, with the line that the upload
+must clear every variable in rule 9 for its process. Then he tells me "secret is up" and
+I check `modal secret list` from the Mac (names only).
+At 11:00 pm he asked whether I could type the secret into Modal's site with Claude in
+Chrome. I said no: I do not type keys or a password into a form, and the values do not
+pass through this chat.
+
+**Step V, pull request 41, a draft, head `2fb0ffd`.** Claude Code's third review
+(`out/review-step-v3.txt`, 10:46 pm) said do not merge, and was right:
+
+- Must fix: the start mark was not tied to the claim, the status or a stop. A pickup's
+  welcome held up before its start could get the mark after a hand run had ended
+  `signin_rejected`, or after its sign-in was closed, asked for again and run, and type
+  the login a second time, even on a stopped site.
+- Should fix: a second signal could still land before `stop_tree` (CPython runs a
+  pending handler right after `pthread_sigmask`), and an interrupt inside `Popen` lost
+  the process. Tests for a start after another pass, on a stopped site, on a connection
+  past new.
+
+Round 4 (`e199507`, then `2fb0ffd` for one word in a test):
+
+- `account_connections.signin_claim` (uuid). `pickup_claim` sets a new one with
+  `signin_claimed_at` and returns it as `claim` with a welcome. A timestamp could not
+  name a claim: `now()` is the same for a whole transaction. `app_connect`'s re-ask
+  clears it.
+- `connection_signin_started(p_connection_id, p_claim default null)`, under the row
+  lock, in this order: connection missing; an uncleared stop for the user and site
+  ("this site is stopped"); a start under 15 minutes old with no outcome; and with a
+  claim, refused unless status is `new`, `signin_claim` equals it, `signin_started_at`
+  is null and `signin_outcome` is null ("this sign-in is no longer the one that was
+  handed out"). A founder's welcome sends no claim and is not held to the status.
+- The edge function passes `claim` (missing becomes null). `DreamStore.claim` requires
+  `claim` in a welcome; `connection_signin_started(connection_id, claim=None)`.
+  `command_for` refuses a welcome whose claim is not a uuid. `scripts/welcome.py` takes
+  `--claim`; `run_welcome(..., claim=None)` sends it with the start mark.
+- `persona/pickup.py`: `_Stop.asked / holding / noted`. One handler for SIGINT and the
+  stop signals: the first signal raises KeyboardInterrupt, every later one does nothing,
+  and while `holding` (from before `Popen` until inside the `try` in `run_script`, and
+  all through `stop_tree`) the interrupt is noted and raised after. `pthread_sigmask`
+  is gone.
+- Tests: `StopSignalTest` calls the handler directly. The real-process test of a signal
+  during a deadline stop was sending its signal BEFORE the deadline, so it proved
+  nothing: it now uses a 1 second deadline, a 6 second grace and a signal at 3 seconds,
+  and the driver leaves a `went-on` file when the pickup carries on, which must not
+  exist.
+- Here: `tests` 696, `tests_browser` 51, `supabase/tests` 42 + 28 + 23. 144 of 144
+  planted faults caught (`/tmp/faults_v.py`; `ONLY="word|word"` runs a part of them; a
+  full run takes about 14 minutes now).
+- GitHub's main job failed on `e199507`: the new test named `SIGHUP`, which Windows does
+  not have. `2fb0ffd` names `SIGTERM`.
+- The fourth review started on the Mac at 11:28 pm against `e199507`
+  (`~/Developer/persona-review-v`, detached at that commit; prompt
+  `out/review-step-v4-prompt.txt`, answer `out/review-step-v4.txt`). Read it before
+  asking him for anything on this pull request.
+- `pgrep -f name` inside a wait loop matches the loop's own shell. Wait on the process
+  id with `kill -0`.
+
+**Step W, pull request 42, a draft, head `64817ae`:** step V's round 4 merged in with no
+conflict. `tests` 714, 37 of 37 planted faults.
+
+**Live Supabase at 10:53 pm (counts and shape only):** last migration `20261213081536`;
+none of step V's functions exist; 2 connections (the founder's, `signed_in`; the app's
+anonymous user `fcac293c`, `new` with no outcome); 1 open dream (the staged one); 1 open
+stop, id 4, on the FOUNDER's user for the practice store (`page_block_not_set`, from the
+night of 13 December, known). It does not touch the anonymous user's sign-in.
 
 ## Roles
 
