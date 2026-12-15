@@ -3,11 +3,13 @@ credential store. No network, no process and no database: all of them are made u
 
 import importlib.util
 import json
+import os
 import subprocess
+import sys
+import tempfile
+import time
 import unittest
-import uuid
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from persona import pickup as pickup_module
@@ -16,17 +18,22 @@ from persona.dream_store import DreamStore, DreamStoreError
 from persona.login_store import (
     LOGINS_FROM,
     EnvLoginStore,
+    KeyringLoginStore,
     Login,
     LoginStoreError,
+    MemoryLoginStore,
     login_variables,
 )
+from persona.logins import machine_logins, ready_sites
 from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
+    GRACE_SECONDS,
     WELCOME_SECONDS,
     child_environment,
     command_for,
     run_pickup,
+    run_script,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -75,10 +82,14 @@ def login_environment(site: str = SITE, **changes) -> dict[str, str]:
 
 
 class ClaimTest(unittest.TestCase):
-    def test_a_claim_is_one_op_with_nothing_else_in_it(self):
-        store, sent = store_answering((200, json.dumps({"work": None})))
-        self.assertIsNone(store.claim())
-        self.assertEqual(sent, [{"op": "claim"}])
+    def test_a_claim_names_the_sites_the_caller_can_sign_in_to_and_nothing_else(self):
+        store, sent = store_answering((200, json.dumps({"work": None})), (200, json.dumps({"work": None})))
+        self.assertIsNone(store.claim([SITE, "other-shop"]))
+        self.assertIsNone(store.claim([]))
+        self.assertEqual(
+            sent,
+            [{"op": "claim", "signin_sites": [SITE, "other-shop"]}, {"op": "claim", "signin_sites": []}],
+        )
 
     def test_a_welcome_and_a_dream_come_back_with_their_own_fields_only(self):
         extra = {"profile_name": "persona-" + "0" * 32, "note": "x"}
@@ -86,8 +97,8 @@ class ClaimTest(unittest.TestCase):
             (200, json.dumps({"work": {**WELCOME, **extra}})),
             (200, json.dumps({"work": {**A_DREAM, **extra}})),
         )
-        self.assertEqual(store.claim(), WELCOME)
-        self.assertEqual(store.claim(), A_DREAM)
+        self.assertEqual(store.claim([SITE]), WELCOME)
+        self.assertEqual(store.claim([SITE]), A_DREAM)
 
     def test_a_reply_that_is_not_work_is_refused(self):
         bad = (
@@ -104,7 +115,7 @@ class ClaimTest(unittest.TestCase):
             with self.subTest(reply=reply):
                 store, _ = store_answering((200, json.dumps(reply)))
                 with self.assertRaises(DreamStoreError):
-                    store.claim()
+                    store.claim([SITE])
 
     def test_a_claim_that_failed_is_not_sent_again(self):
         for status in (0, 500, 503, 400, 401):
@@ -114,7 +125,7 @@ class ClaimTest(unittest.TestCase):
                     (200, json.dumps({"work": WELCOME})),
                 )
                 with self.assertRaises(DreamStoreError) as caught:
-                    store.claim()
+                    store.claim([SITE])
                 self.assertEqual(len(sent), 1)
                 self.assertNotIn(TOKEN, str(caught.exception))
 
@@ -123,7 +134,7 @@ class CommandTest(unittest.TestCase):
     def test_a_welcome_runs_the_welcome_script_for_the_user_and_the_site(self):
         self.assertEqual(
             command_for(WELCOME, "py"),
-            ["py", str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE],
+            ["py", str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE, "--claimed"],
         )
 
     def test_a_dream_runs_the_dream_script_and_picks_the_dream_up(self):
@@ -137,7 +148,7 @@ class CommandTest(unittest.TestCase):
             command = command_for(work, "py")
             self.assertTrue(Path(command[1]).is_file())
             source = Path(command[1]).read_text(encoding="utf-8")
-            for flag in command[2::2]:
+            for flag in (part for part in command[2:] if part.startswith("--")):
                 self.assertIn(f'"{flag}"', source)
 
     def test_a_value_no_script_takes_gives_no_command(self):
@@ -193,6 +204,12 @@ class ChildEnvironmentTest(unittest.TestCase):
             sorted(login_variables("other-shop").values()),
         )
 
+    def test_a_login_variable_written_in_another_case_reaches_nobody(self):
+        odd = {"persona_login_practicesoftwaretesting_password": PASSWORD, "Persona_Login_Other_Shop_Password": PASSWORD}
+        for work in (WELCOME, A_DREAM):
+            env = child_environment({**self.environ, **odd}, work)
+            self.assertEqual([name for name in odd if name in env], [])
+
     def test_the_proxy_and_certificate_variables_of_rule_9_are_left_out(self):
         rule_9 = (
             "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
@@ -213,12 +230,12 @@ class Endpoint:
 
     def __init__(self, *queue):
         self.queue = list(queue)
-        self.claims = 0
+        self.claims: list[list[str]] = []
         self.fail_at: int | None = None
 
-    def claim(self):
-        self.claims += 1
-        if self.fail_at == self.claims:
+    def claim(self, signin_sites):
+        self.claims.append(signin_sites)
+        if self.fail_at == len(self.claims):
             raise DreamStoreError(503, "made-up refusal")
         return self.queue.pop(0) if self.queue else None
 
@@ -230,46 +247,52 @@ class PickupTest(unittest.TestCase):
         self.lines: list[str] = []
         self.environ = {"PATH": "/usr/bin", "HTTPS_PROXY": "http://proxy.invalid:1", **login_environment()}
 
-    def run_script(self, command, **keywords):
-        self.runs.append({"command": command, **keywords})
+    def run_script(self, command, env, seconds):
+        self.runs.append({"command": command, "env": env, "seconds": seconds})
         result = self.codes.get(Path(command[1]).name, 0)
         if isinstance(result, BaseException):
             raise result
-        return SimpleNamespace(returncode=result)
+        return result
 
-    def pickup(self, endpoint, **keywords) -> int:
-        return run_pickup(endpoint, run=self.run_script, environ=self.environ, out=self.lines.append, **keywords)
+    def pickup(self, endpoint, sites=(SITE,), **keywords) -> int:
+        return run_pickup(endpoint, sites, run=self.run_script, environ=self.environ, out=self.lines.append, **keywords)
 
     def test_nothing_waits(self):
         endpoint = Endpoint()
         self.assertEqual(self.pickup(endpoint), 0)
-        self.assertEqual((endpoint.claims, self.runs), (1, []))
+        self.assertEqual((len(endpoint.claims), self.runs), (1, []))
         self.assertEqual(self.lines, ["Nothing waits."])
+
+    def test_every_claim_names_the_sites_this_machine_can_sign_in_to(self):
+        endpoint = Endpoint(A_DREAM)
+        self.pickup(endpoint, sites=("other-shop", SITE))
+        self.assertEqual(endpoint.claims, [["other-shop", SITE]] * 2)
+        none = Endpoint(A_DREAM)
+        self.pickup(none, sites=())  # no login on this machine: dreams are still taken
+        self.assertEqual(none.claims, [[], []])
+        self.assertEqual(len(self.runs), 2)
 
     def test_each_piece_is_run_once_in_the_order_it_was_handed_out(self):
         endpoint = Endpoint(WELCOME, A_DREAM)
         self.assertEqual(self.pickup(endpoint), 0)
-        self.assertEqual(endpoint.claims, 3)  # two pieces, then the answer that nothing waits
+        self.assertEqual(len(endpoint.claims), 3)  # two pieces, then the answer that nothing waits
         self.assertEqual(
             [run["command"][1:] for run in self.runs],
             [
-                [str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE],
+                [str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE, "--claimed"],
                 [str(SCRIPTS / "dream.py"), "--user", USER, "--dream", DREAM],
             ],
         )
         self.assertEqual(self.lines[-1], "Pieces of work taken: 2. Not ended well: 0.")
 
-    def test_a_script_gets_its_deadline_its_own_environment_the_repo_folder_and_no_input(self):
+    def test_a_script_gets_its_deadline_and_its_own_environment(self):
         self.pickup(Endpoint(WELCOME, A_DREAM))
         welcome, dream = self.runs
-        self.assertEqual((welcome["timeout"], dream["timeout"]), (WELCOME_SECONDS, DREAM_SECONDS))
-        self.assertLess(WELCOME_SECONDS, 15 * 60)  # the database closes a claimed sign-in after 15 minutes
+        self.assertEqual((welcome["seconds"], dream["seconds"]), (WELCOME_SECONDS, DREAM_SECONDS))
+        # The database closes a claimed sign-in after 15 minutes: the script and its grace end before.
+        self.assertLess(WELCOME_SECONDS + 2 * GRACE_SECONDS, 15 * 60)
         for run in self.runs:
-            self.assertEqual(run["cwd"], str(ROOT))
-            self.assertIs(run["stdin"], subprocess.DEVNULL)
             self.assertNotIn("HTTPS_PROXY", run["env"])
-            self.assertNotIn("shell", run)
-            self.assertNotIn("capture_output", run)  # the script's own lines go to the host's log
         self.assertIn(PASSWORD, welcome["env"].values())
         self.assertNotIn(PASSWORD, dream["env"].values())
 
@@ -282,11 +305,15 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(self.lines[-1], "Pieces of work taken: 2. Not ended well: 1.")
 
     def test_a_script_stopped_at_its_deadline_is_not_run_again(self):
-        self.codes["dream.py"] = subprocess.TimeoutExpired(["py"], DREAM_SECONDS)
+        self.codes["dream.py"] = None  # what run_script gives for a script it had to stop
         endpoint = Endpoint(A_DREAM, WELCOME)
         self.assertEqual(self.pickup(endpoint), 1)
         self.assertEqual([Path(run["command"][1]).name for run in self.runs], ["dream.py", "welcome.py"])
-        self.assertIn("The dream was stopped at its deadline of 180 minutes. It is not run again.", self.lines)
+        self.assertIn(
+            "The dream was stopped at its deadline of 180 minutes, with everything it started. It is not run again.",
+            self.lines,
+        )
+        self.assertEqual(self.lines[-1], "Pieces of work taken: 2. Not ended well: 1.")
 
     def test_a_script_that_cannot_be_started_is_named_by_the_error_class_only(self):
         self.codes["welcome.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
@@ -305,13 +332,13 @@ class PickupTest(unittest.TestCase):
         endpoint = Endpoint(WELCOME, A_DREAM)
         endpoint.fail_at = 2
         self.assertEqual(self.pickup(endpoint), 1)
-        self.assertEqual((endpoint.claims, len(self.runs)), (2, 1))
+        self.assertEqual((len(endpoint.claims), len(self.runs)), (2, 1))
         self.assertEqual(self.lines[-2:], ["The dream endpoint replied 503: made-up refusal", "Stopped. The claim is not sent again."])
 
     def test_a_run_takes_no_more_than_its_limit(self):
         endpoint = Endpoint(*[A_DREAM] * 5)
         self.assertEqual(self.pickup(endpoint, max_pieces=3), 0)
-        self.assertEqual((endpoint.claims, len(self.runs), len(endpoint.queue)), (3, 3, 2))
+        self.assertEqual((len(endpoint.claims), len(self.runs), len(endpoint.queue)), (3, 3, 2))
 
     def test_no_line_names_a_user_a_dream_or_a_login_value(self):
         self.codes["welcome.py"] = 1
@@ -325,6 +352,128 @@ class PickupTest(unittest.TestCase):
         for name in ("run_welcome", "run_dream", "sign_in", "KeyringLoginStore", "EnvLoginStore", "shell=True", "connection_signin", "clear_stop"):
             self.assertNotIn(name, source)
         self.assertEqual(pickup_module.SCRIPTS, SCRIPTS)
+
+
+# A script that starts a helper of its own, as the dream script starts its worker. Each
+# writes the time into its own file four times a second for as long as it lives.
+BEATING = """
+import subprocess, sys, time
+from pathlib import Path
+folder, mode = Path(sys.argv[1]), sys.argv[2]
+if mode in ("parent", "deaf"):
+    subprocess.Popen([sys.executable, __file__, str(folder), "helper"])
+if mode == "deaf":
+    import signal
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+if mode == "tidy":
+    try:
+        (folder / "started").write_text("x")
+        time.sleep(60)
+    except KeyboardInterrupt:
+        (folder / "tidied").write_text("x")
+        sys.exit(130)
+name = folder / ("beat-" + mode)
+try:
+    for count in range(240):
+        name.write_text(str(count))
+        time.sleep(0.25)
+except KeyboardInterrupt:
+    sys.exit(130)
+"""
+
+
+class RunScriptTest(unittest.TestCase):
+    """Real processes: what the deadline does to a script and to what the script started."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.script = self.folder / "beating.py"
+        self.script.write_text(BEATING, encoding="utf-8")
+
+    def command(self, mode: str) -> list[str]:
+        return [sys.executable, "-I", str(self.script), str(self.folder), mode]
+
+    def beats(self) -> dict[str, str]:
+        return {file.name: file.read_text() for file in self.folder.glob("beat-*")}
+
+    def wait_for(self, *names: str) -> None:
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not all((self.folder / name).exists() for name in names):
+            time.sleep(0.05)
+
+    def assert_all_stopped(self) -> None:
+        before = self.beats()
+        time.sleep(1.0)
+        self.assertEqual(self.beats(), before, "something the script started is still running")
+
+    def test_a_script_that_ends_by_itself_gives_its_exit_code(self):
+        code = run_script([sys.executable, "-I", "-c", "import sys; sys.exit(7)"], dict(os.environ), 30)
+        self.assertEqual(code, 7)
+
+    def test_at_its_deadline_a_script_is_stopped_with_the_helper_it_started(self):
+        started = time.monotonic()
+        code = run_script(self.command("parent"), dict(os.environ), 2.0, grace=5)
+        self.assertIsNone(code)
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertEqual(set(self.beats()), {"beat-parent", "beat-helper"})  # both were running
+        self.assert_all_stopped()
+
+    @unittest.skipUnless(os.name == "posix", "an interrupt for a background script is POSIX only")
+    def test_a_script_is_asked_first_so_that_it_can_close_what_it_opened(self):
+        code = run_script(self.command("tidy"), dict(os.environ), 1.5, grace=10)
+        self.assertIsNone(code)
+        self.assertTrue((self.folder / "started").exists())
+        self.assertTrue((self.folder / "tidied").exists())  # it got the interrupt and unwound
+
+    @unittest.skipUnless(os.name == "posix", "an interrupt for a background script is POSIX only")
+    def test_a_script_that_does_not_stop_when_asked_is_killed_after_the_grace_period(self):
+        started = time.monotonic()
+        code = run_script(self.command("deaf"), dict(os.environ), 1.5, grace=1.5)
+        self.assertIsNone(code)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertIn("beat-deaf", self.beats())
+        self.assert_all_stopped()
+
+    def test_a_pickup_that_is_interrupted_takes_its_script_with_it(self):
+        def interrupted(self_, timeout=None):
+            if timeout is not None and timeout > 100:  # the long wait for the script's end
+                self.wait_for("beat-parent", "beat-helper")
+                raise KeyboardInterrupt
+            return real_wait(self_, timeout=timeout)
+
+        real_wait = subprocess.Popen.wait
+        with mock.patch.object(subprocess.Popen, "wait", interrupted), self.assertRaises(KeyboardInterrupt):
+            run_script(self.command("parent"), dict(os.environ), 600, grace=5)
+        self.assert_all_stopped()
+
+    def test_the_script_runs_in_the_repo_folder_with_no_input_and_the_given_environment(self):
+        probe = (
+            "import os, sys, pathlib;"
+            "pathlib.Path(sys.argv[1]).write_text(os.getcwd() + '|' + os.environ.get('MADE_UP', '') + '|'"
+            " + str('HTTPS_PROXY' in os.environ) + '|' + repr(sys.stdin.read()))"
+        )
+        out = self.folder / "probe.txt"
+        env = {name: value for name, value in os.environ.items() if name != "HTTPS_PROXY"}
+        # This test stands somewhere else and has something waiting on its own input, so that
+        # a script which inherited either would show it.
+        here = os.getcwd()
+        reading, writing = os.pipe()
+        os.write(writing, b"typed ahead")
+        os.close(writing)
+        own_input = os.dup(0)
+        os.chdir(self.folder)
+        os.dup2(reading, 0)
+        try:
+            code = run_script([sys.executable, "-I", "-c", probe, str(out)], {**env, "MADE_UP": "yes"}, 30)
+        finally:
+            os.dup2(own_input, 0)
+            os.close(own_input)
+            os.close(reading)
+            os.chdir(here)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.read_text(), f"{ROOT}|yes|False|''")
 
 
 class EnvLoginStoreTest(unittest.TestCase):
@@ -400,71 +549,174 @@ class EnvLoginStoreTest(unittest.TestCase):
         self.assertEqual(environ, before)
 
 
-class ScriptsTest(unittest.TestCase):
-    def test_the_welcome_reads_the_keyring_unless_the_host_says_environment(self):
-        welcome = load_script("welcome")
+class LoginsTest(unittest.TestCase):
+    def test_the_keyring_is_read_unless_the_host_says_environment(self):
         keyring = object()
-        with mock.patch.object(welcome, "KeyringLoginStore", lambda: keyring):
-            self.assertIs(welcome.login_store({}), keyring)
-            self.assertIs(welcome.login_store({LOGINS_FROM: "keyring"}), keyring)
-            self.assertIs(welcome.login_store(login_environment()), keyring)  # variables alone do not switch
-        with mock.patch.object(welcome, "KeyringLoginStore", lambda: self.fail("the keyring was asked")):
-            store = welcome.login_store({LOGINS_FROM: "environment", **login_environment()})
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: keyring):
+            self.assertIs(machine_logins({}), keyring)
+            self.assertIs(machine_logins({LOGINS_FROM: "keyring"}), keyring)
+            self.assertIs(machine_logins(login_environment()), keyring)  # variables alone do not switch
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: self.fail("the keyring was asked")):
+            store = machine_logins({LOGINS_FROM: "environment", **login_environment()})
         self.assertIsInstance(store, EnvLoginStore)
         self.assertEqual(store.get(SITE).password, PASSWORD)
 
-    def test_every_site_the_welcome_takes_has_a_host_for_its_check_address(self):
-        welcome = load_script("welcome")
-        store = welcome.login_store({LOGINS_FROM: "environment"})
-        for site in welcome.SITES:
-            self.assertIsNone(store.get(site))  # no variable, and no error about the host
+    def test_a_pickup_leaves_the_logins_in_its_environment_and_the_welcome_takes_them_out(self):
+        other = {"PATH": "/usr/bin", "TINFOIL_API_KEY": "made-up", LOGINS_FROM: "environment"}
+        odd = {"persona_login_other_shop_password": "another made-up"}
+        environ = {**other, **login_environment(), **odd}
+        before = dict(environ)
+        machine_logins(environ)  # as a pickup asks: it hands them on to the welcome it starts
+        self.assertEqual(environ, before)
+        store = machine_logins(environ, take=True)  # as the welcome asks
+        self.assertEqual(environ, other)  # no process started from here on inherits a login
+        self.assertEqual(store.get(SITE).password, PASSWORD)  # the store still holds it
+        self.assertNotIn(PASSWORD, repr(store.get(SITE)))
+
+    def test_every_site_has_a_host_for_its_check_address(self):
+        from persona.guards import host_of
+        from persona.mapping import SITES
+
+        for site, address in SITES.items():
             names = login_variables(site)
-            host = welcome.host_of(welcome.SITES[site])
+            host = host_of(address)
             full = {names["username"]: "u", names["password"]: "p", names["signin_url"]: f"https://{host}/in", names["check_url"]: f"https://{host}/me"}
-            self.assertEqual(welcome.login_store({LOGINS_FROM: "environment", **full}).get(site).check_url, f"https://{host}/me")
+            self.assertIsNone(machine_logins({LOGINS_FROM: "environment"}).get(site))
+            self.assertEqual(machine_logins({LOGINS_FROM: "environment", **full}).get(site).check_url, f"https://{host}/me")
 
-    def test_the_welcome_script_takes_the_login_from_the_environment_when_the_host_says_so(self):
-        welcome = load_script("welcome")
-        seen: list = []
-        environ = {LOGINS_FROM: "environment", **login_environment()}
+    def test_ready_sites_are_those_with_a_login_that_passes_the_checks(self):
+        logins = MemoryLoginStore()
+        self.assertEqual(ready_sites(logins), ([], []))
+        logins.set(SITE, Login("u", "p", "https://a.invalid/in", "https://a.invalid/me"))
+        self.assertEqual(ready_sites(logins), ([SITE], []))
+        self.assertEqual(ready_sites(logins, ["other-shop"]), ([], []))
+
+    def test_a_login_that_cannot_be_used_is_said_without_its_value_and_its_site_is_not_ready(self):
+        environ = {
+            LOGINS_FROM: "environment",
+            **login_environment(),
+            **login_environment("automationexercise", check_url="https://elsewhere.invalid/account"),
+            **login_environment("lambdatest-playground", password=None),
+        }
+        sites, problems = ready_sites(machine_logins(environ))
+        self.assertEqual(sites, [SITE])
+        self.assertEqual(len(problems), 2)
+        text = "\n".join(problems)
+        self.assertIn("automationexercise", text)
+        self.assertIn("lambdatest-playground", text)
+        for value in (PASSWORD, "someone@example.invalid", "elsewhere.invalid"):
+            self.assertNotIn(value, text)
+
+    def test_a_credential_store_that_cannot_be_opened_makes_no_site_ready(self):
+        class Broken:
+            def get(self, site):
+                raise RuntimeError(f"made-up failure that quotes {PASSWORD}")
+
+        sites, problems = ready_sites(Broken(), [SITE])
+        self.assertEqual(sites, [])
+        self.assertEqual(problems, [f"The login store could not be read for {SITE} (RuntimeError)."])
+
+
+CONFIG = Config("made-up-tinfoil", "made-up-kernel", "https://backend.invalid/functions/v1/ingest", TOKEN)
+
+
+class WelcomeScriptTest(unittest.TestCase):
+    """What the welcome script does before it hands over to run_welcome."""
+
+    def setUp(self):
+        self.welcome = load_script("welcome")
+        self.opened: object = {"connection_id": "c", "signin": None}
+        self.sent: list[dict] = []
+        self.ran: list[tuple] = []
+        self.printed: list[str] = []
+
+    def post(self, url, token, body):
+        self.sent.append(body)
+        if isinstance(self.opened, tuple):
+            return self.opened
+        return 200, json.dumps(self.opened)
+
+    def main(self, *arguments: str, environ=None) -> int:
+        def run_welcome(config, store, logins, user, site):
+            # The store reads what it was given: the login is looked at while the script runs.
+            self.ran.append((logins, user, site, dict(self.welcome.os.environ)))
+            return 0
+
         with (
-            mock.patch.object(welcome, "load_config", self.config),
-            mock.patch.object(welcome, "KeyringLoginStore", lambda: self.fail("the keyring was asked")),
-            # The store reads the live environment, so the login is taken while it is set.
-            mock.patch.object(
-                welcome, "run_welcome",
-                lambda config, store, logins, user, site: seen.append((logins, logins.get(site), user, site)) or 0,
-            ),
-            mock.patch.dict(welcome.os.environ, environ),
+            mock.patch.object(self.welcome, "load_config", lambda: CONFIG),
+            mock.patch.object(self.welcome, "DreamStore", lambda url, token: DreamStore(url, token, post=self.post)),
+            mock.patch.object(self.welcome, "run_welcome", run_welcome),
+            mock.patch.dict(self.welcome.os.environ, environ or {}),
+            mock.patch("builtins.print", lambda *parts, **keywords: self.printed.append(" ".join(map(str, parts)))),
         ):
-            self.assertEqual(welcome.main(["--user", USER, "--site", SITE]), 0)
-        logins, login, user, site = seen[0]
+            return self.welcome.main(["--user", USER, "--site", SITE, *arguments])
+
+    def test_by_hand_it_runs_a_sign_in_nobody_asked_for(self):
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(self.sent, [{"op": "connection_open", "user_id": USER, "site": SITE}])
+        self.assertEqual([run[:3] for run in self.ran], [("the keyring", USER, SITE)])
+
+    def test_by_hand_it_refuses_a_sign_in_that_belongs_to_a_pickup(self):
+        for held in ("waiting", "taken"):
+            with self.subTest(held=held):
+                self.opened = {"connection_id": "c", "signin": held}
+                self.assertEqual(self.main(), 1)
+                self.assertEqual(self.ran, [])
+                self.assertIn("belongs to a pickup", self.printed[-2])
+                self.assertIn("scripts/pickup.py", self.printed[-1])
+
+    def test_a_pickup_starts_it_with_claimed_and_it_does_not_ask(self):
+        self.opened = {"connection_id": "c", "signin": "taken"}
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
+            self.assertEqual(self.main("--claimed"), 0)
+        self.assertEqual(self.sent, [])  # run_welcome opens the connection itself
+        self.assertEqual(len(self.ran), 1)
+
+    def test_an_endpoint_that_refuses_the_question_is_left_to_the_welcome_to_report(self):
+        self.opened = (400, json.dumps({"error": "this site is stopped"}))
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: "the keyring"):
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(len(self.ran), 1)
+
+    def test_on_a_host_with_its_logins_in_the_environment_the_login_is_taken_out_before_anything_runs(self):
+        environ = {LOGINS_FROM: "environment", **login_environment()}
+        with mock.patch("persona.logins.KeyringLoginStore", lambda: self.fail("the keyring was asked")):
+            self.assertEqual(self.main("--claimed", environ=environ), 0)
+        logins, user, site, seen = self.ran[0]
         self.assertIsInstance(logins, EnvLoginStore)
-        self.assertEqual((login.password, user, site), (PASSWORD, USER, SITE))
+        self.assertEqual((logins.get(SITE).password, user, site), (PASSWORD, USER, SITE))
+        self.assertEqual([name for name in seen if name.upper().startswith("PERSONA_LOGIN_")], [])
+        self.assertNotIn(PASSWORD, seen.values())
 
-    def config(self) -> Config:
-        return Config("made-up-tinfoil", "made-up-kernel", "https://backend.invalid/functions/v1/ingest", TOKEN)
 
-    def test_the_pickup_script_runs_once_by_default_and_gives_the_pickups_exit_code(self):
-        script = load_script("pickup")
+class PickupScriptTest(unittest.TestCase):
+    def setUp(self):
+        self.script = load_script("pickup")
+
+    def main(self, arguments, pickup, sleep=None, sites=lambda: [SITE]):
+        with mock.patch.object(self.script, "load_config", lambda: CONFIG), mock.patch("builtins.print"):
+            return self.script.main(arguments, pickup=pickup, sleep=sleep or self.fail, sites=sites)
+
+    def test_it_runs_once_by_default_with_the_sites_this_machine_can_sign_in_to(self):
         calls: list = []
 
-        def pickup(store):
-            calls.append(store)
+        def pickup(store, signin_sites):
+            calls.append((store, signin_sites))
             return 1
 
-        with mock.patch.object(script, "load_config", self.config):
-            self.assertEqual(script.main([], pickup=pickup, sleep=self.fail), 1)
+        self.assertEqual(self.main([], pickup), 1)
         self.assertEqual(len(calls), 1)
-        self.assertIsInstance(calls[0], DreamStore)
+        self.assertIsInstance(calls[0][0], DreamStore)
+        self.assertEqual(calls[0][1], [SITE])
 
-    def test_every_keeps_looking_until_it_is_stopped_by_hand(self):
-        script = load_script("pickup")
-        looks: list[int] = []
+    def test_every_keeps_looking_until_it_is_stopped_by_hand_and_asks_for_the_sites_each_time(self):
+        looks: list[list[str]] = []
         waits: list[float] = []
+        ready = [[], [SITE], [SITE, "other-shop"]]
 
-        def pickup(store):
-            looks.append(1)
+        def pickup(store, signin_sites):
+            looks.append(signin_sites)
             return 1  # a look that went badly does not end the watch
 
         def sleep(seconds):
@@ -472,15 +724,28 @@ class ScriptsTest(unittest.TestCase):
             if len(waits) == 3:
                 raise KeyboardInterrupt
 
-        with mock.patch.object(script, "load_config", self.config), mock.patch("builtins.print"):
-            self.assertEqual(script.main(["--every", "45"], pickup=pickup, sleep=sleep), 0)
-        self.assertEqual((len(looks), waits), (3, [45, 45, 45]))
+        self.assertEqual(self.main(["--every", "45"], pickup, sleep, sites=lambda: ready[len(looks)]), 0)
+        self.assertEqual((looks, waits), (ready, [45, 45, 45]))
 
     def test_every_takes_ten_seconds_or_more(self):
-        script = load_script("pickup")
         for value in ("9", "0", "-5", "soon", "1.5"):
             with self.subTest(value=value), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
-                script.main(["--every", value], pickup=self.fail, sleep=self.fail)
+                self.main(["--every", value], self.fail)
+
+    def test_the_sites_come_from_this_machines_logins_and_a_bad_login_is_said_once(self):
+        lines: list[str] = []
+        environ = {LOGINS_FROM: "environment", **login_environment(), **login_environment("automationexercise", password=None)}
+        with mock.patch.dict(self.script.os.environ, environ):
+            self.assertEqual(self.script.sites_to_sign_in(out=lines.append), [SITE])
+            self.assertEqual(self.script.os.environ[login_variables(SITE)["password"]], PASSWORD)  # left for the welcome
+        self.assertEqual(len(lines), 1)
+        self.assertIn("automationexercise", lines[0])
+        self.assertNotIn(PASSWORD, lines[0])
+
+    def test_a_machine_with_no_login_says_so_and_names_no_site(self):
+        lines: list[str] = []
+        self.assertEqual(self.script.sites_to_sign_in(MemoryLoginStore(), out=lines.append), [])
+        self.assertEqual(lines, ["This machine holds no usable login: sign-ins are left waiting."])
 
 
 if __name__ == "__main__":

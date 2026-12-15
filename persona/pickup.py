@@ -5,22 +5,28 @@ piece as taken when it hands it out and never hands it out again. For each piece
 pickup runs the script a founder would run by hand, in a process of its own:
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
 
+A pickup is handed sign-ins only for the sites it names: the ones this machine holds a
+usable login for. A machine with a login missing takes nothing it cannot do.
+
 Nothing is tried twice here. When a script fails or is stopped at its deadline, the pickup
 goes on to the next piece, and the database closes what was left open (see pickup_claim in
-supabase/migrations).
+supabase/migrations). A script is stopped together with everything it started: its worker
+and its browser do not outlive it.
 
-It prints the kind of each piece and how its script ended. It never prints a user, a
-dream id, a login value, a key or a token.
+The pickup's own lines name the kind of each piece and how its script ended, and never a
+user, a dream, a login value, a key or a token. The scripts print below them what they
+print when a founder runs them: the dream script names its dream id, as always.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 import sys
 import uuid
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from persona.config import REPO_ROOT
 from persona.dream_store import DreamStore, DreamStoreError
@@ -35,6 +41,8 @@ WELCOME_SECONDS = 10 * 60
 DREAM_SECONDS = 3 * 60 * 60
 # One run takes this many pieces at most, so a run always ends.
 MAX_PIECES = 50
+# How long a script that is being stopped has to close its browser before it is killed.
+GRACE_SECONDS = 30
 
 # CLAUDE.md rule 9: a command that runs Persona code connects directly.
 DIRECT_VARIABLES = (
@@ -61,7 +69,8 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
     if work["kind"] == "welcome":
         if not _SITE.fullmatch(work["site"]):
             return None
-        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"]]
+        # --claimed: the sign-in was handed to this pickup, so the script does not refuse it.
+        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claimed"]
     dream = _uuid(work["dream_id"])
     if dream is None:
         return None
@@ -84,21 +93,75 @@ def child_environment(environ: Mapping[str, str], work: dict) -> dict[str, str]:
     return kept
 
 
+def _signal_group(group: int, sign: int) -> None:
+    try:
+        os.killpg(group, sign)
+    except (ProcessLookupError, PermissionError):
+        pass  # nothing of the group is left
+
+
+def stop_tree(process: subprocess.Popen, grace: float) -> None:
+    """Stop a script and everything it started. It is asked first, so that it closes its
+    browser and stops its worker. Whatever is left after the grace period is killed."""
+    if os.name == "posix":
+        # The script leads a process group of its own (see run_script), and its worker and
+        # its browser driver are in it. An interrupt is what Ctrl+C sends: the script unwinds.
+        _signal_group(process.pid, signal.SIGINT)
+        try:
+            process.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+        _signal_group(process.pid, signal.SIGKILL)
+    else:
+        # Windows has no signal that a script in the background turns into a clean exit.
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )  # fmt: skip
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_script(command: list[str], env: dict[str, str], seconds: float, grace: float = GRACE_SECONDS) -> int | None:
+    """Run one script to its end and return its exit code. At its deadline it is stopped
+    with everything it started, and None is returned. The same when the pickup itself is
+    interrupted: the script does not run on without it."""
+    process = subprocess.Popen(
+        command,
+        env=env,
+        cwd=str(REPO_ROOT),
+        stdin=subprocess.DEVNULL,
+        start_new_session=os.name == "posix",  # a process group of its own, to stop as one
+    )
+    try:
+        return process.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        stop_tree(process, grace)
+        return None
+    except BaseException:
+        stop_tree(process, grace)
+        raise
+
+
 def run_pickup(
     store: DreamStore,
-    run: Callable[..., Any] = subprocess.run,
+    signin_sites: Sequence[str],
+    run: Callable[[list[str], dict[str, str], float], int | None] = run_script,
     environ: Mapping[str, str] | None = None,
     out: Callable[[str], Any] = print,
     max_pieces: int = MAX_PIECES,
 ) -> int:
-    """Take and run the waiting work until none is left. Returns the exit code: 0 when
-    every piece that was taken ran and its script ended with 0."""
+    """Take and run the waiting work until none is left. signin_sites are the sites this
+    machine can sign in to. Returns the exit code: 0 when every piece that was taken ran
+    and its script ended with 0."""
     environ = os.environ if environ is None else environ
     taken = 0
     not_well = 0
     while taken < max_pieces:
         try:
-            work = store.claim()
+            work = store.claim(list(signin_sites))
         except DreamStoreError as error:
             out(f"The dream endpoint replied {error.status}: {error.text}")
             out("Stopped. The claim is not sent again.")
@@ -115,23 +178,20 @@ def run_pickup(
         seconds = WELCOME_SECONDS if kind == "welcome" else DREAM_SECONDS
         out(f"Took a {kind}.")
         try:
-            ended = run(
-                command,
-                env=child_environment(environ, work),
-                cwd=str(REPO_ROOT),
-                stdin=subprocess.DEVNULL,
-                timeout=seconds,
-            )
-        except subprocess.TimeoutExpired:
-            out(f"The {kind} was stopped at its deadline of {seconds // 60} minutes. It is not run again.")
-            not_well += 1
-            continue
+            code = run(command, child_environment(environ, work), seconds)
         except OSError as error:
             out(f"The {kind} could not be started ({type(error).__name__}). It is not run again.")
             not_well += 1
             continue
-        out(f"The {kind} ended with exit code {ended.returncode}.")
-        if ended.returncode != 0:
+        if code is None:
+            out(
+                f"The {kind} was stopped at its deadline of {seconds // 60} minutes,"
+                " with everything it started. It is not run again."
+            )
+            not_well += 1
+            continue
+        out(f"The {kind} ended with exit code {code}.")
+        if code != 0:
             not_well += 1
     if taken == 0:
         out("Nothing waits.")
