@@ -184,6 +184,15 @@ class DreamStore:
             {"op": "connection_open", "user_id": user_id, "site": site}, "connection_id"
         )
 
+    def connection_signin_started(self, connection_id: str) -> dict:
+        """Mark that a welcome is about to type the login for this connection. The backend
+        refuses while another welcome is at work on it. Sent once: a mark that may or may
+        not have landed is not sent again, and the welcome stops without typing."""
+        reply = self._object({"op": "connection_signin_started", "connection_id": connection_id}, "started")
+        if reply["started"] is not True:
+            raise DreamStoreError(200, "the reply does not say the start was marked")
+        return reply
+
     def connection_signin(
         self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None
     ) -> dict:

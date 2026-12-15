@@ -12,16 +12,16 @@ from persona.mapping import SITES
 def machine_logins(environ: MutableMapping[str, str], take: bool = False):
     """The store this machine's logins are in.
 
-    On a host whose logins are in the environment, take=True removes them from it as they
-    are handed to the store, so that no process started after that inherits a login. The
-    welcome asks for that. A pickup does not: it passes them on to the welcome it starts.
+    take=True removes every login variable from the environment, whichever store is used,
+    so that no process started after that inherits a login. The welcome asks for that. A
+    pickup does not: it passes them on to the welcome it starts.
     """
-    if environ.get(LOGINS_FROM, "") != "environment":
-        return KeyringLoginStore()
     held = {name: value for name, value in environ.items() if name.upper().startswith(LOGIN_PREFIX)}
     if take:
         for name in held:
             del environ[name]
+    if environ.get(LOGINS_FROM, "") != "environment":
+        return KeyringLoginStore()
     return EnvLoginStore(held, {site: host_of(address) for site, address in SITES.items()})
 
 

@@ -69,8 +69,7 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
     if work["kind"] == "welcome":
         if not _SITE.fullmatch(work["site"]):
             return None
-        # --claimed: the sign-in was handed to this pickup, so the script does not refuse it.
-        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claimed"]
+        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"]]
     dream = _uuid(work["dream_id"])
     if dream is None:
         return None
@@ -100,9 +99,41 @@ def _signal_group(group: int, sign: int) -> None:
         pass  # nothing of the group is left
 
 
+# What ends a process from outside. Ctrl+C is SIGINT and raises KeyboardInterrupt by itself.
+STOP_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)
+)
+
+
+def interrupt_on_stop_signals() -> None:
+    """Make every signal that ends this process do what Ctrl+C does. A script runs in a
+    process group of its own and does not get the pickup's signals, so the pickup has to
+    live long enough to stop it: a pickup that died at once would leave its script running
+    with no deadline. Called once, from the main thread."""
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    for sign in STOP_SIGNALS:
+        signal.signal(sign, stop)
+
+
 def stop_tree(process: subprocess.Popen, grace: float) -> None:
     """Stop a script and everything it started. It is asked first, so that it closes its
-    browser and stops its worker. Whatever is left after the grace period is killed."""
+    browser and stops its worker. Whatever is left after the grace period is killed. A
+    signal that arrives meanwhile waits until this is done: a second Ctrl+C does not leave
+    the script behind."""
+    held = None
+    if hasattr(signal, "pthread_sigmask"):
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *STOP_SIGNALS})
+    try:
+        _stop_tree(process, grace)
+    finally:
+        if held is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+
+def _stop_tree(process: subprocess.Popen, grace: float) -> None:
     if os.name == "posix":
         # The script leads a process group of its own (see run_script), and its worker and
         # its browser driver are in it. An interrupt is what Ctrl+C sends: the script unwinds.

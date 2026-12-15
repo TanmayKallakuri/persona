@@ -11,29 +11,37 @@
 --    transaction (signin_claimed_at, runner_claimed_at). What is claimed is never handed
 --    out again: a welcome sign-in is one pass (CLAUDE.md rule 15) and a dream the app
 --    opened is run once.
--- 3. Lost. A pickup can die with its work claimed. A claimed sign-in with no outcome
---    after 15 minutes is closed as process_ended. A claimed dream that is still open and
---    has had no job start or end for an hour is stopped and its running job abandoned.
---    Nothing is run again by code. Without this the app would show a sign-in or a dream
---    that never ends, and app_start_dream would refuse every later dream.
---
--- 4. Which sign-ins. A pickup names the sites it holds a usable login for, and is handed
+-- 3. Started. A welcome marks the connection before it types anything (signin_started_at,
+--    through connection_signin_started). The mark does two things. While it is there with
+--    no outcome, a second welcome for the connection is refused, so a pickup's welcome
+--    and one a founder runs by hand never sign in at once. And it tells a sign-in that
+--    never reached the site from one that may have typed the login.
+-- 4. Lost. A pickup can die with its work claimed. A sign-in that was claimed or started
+--    and has no outcome after 15 minutes is closed as process_ended. A claimed dream that
+--    is still open and has had no job start or end for an hour is stopped and its running
+--    job abandoned. Nothing is run again by code. Without this the app would show a
+--    sign-in or a dream that never ends, and app_start_dream would refuse every later
+--    dream.
+-- 5. Asking again. Only a sign-in that never started can be asked for again, with a new
+--    tap from the user: it was claimed, closed as process_ended, and no welcome ever
+--    marked a start, so nothing was typed. A sign-in that started stays as it ended,
+--    recorded or not: its answer from the site may be a block or a rejection that was
+--    lost on the way, and only a founder runs a second pass after that.
+-- 6. Which sign-ins. A pickup names the sites it holds a usable login for, and is handed
 --    sign-ins for those only: a pickup with a login missing takes nothing it cannot do.
---    The login a pickup holds is one for a site, shared by every user, so a sign-in is
---    handed out for a practice site only. A real site needs the user's own login first.
--- 5. Asking again. A sign-in that was closed as process_ended never reported an end, so
---    the user may ask for it again with a new tap. Any other end stays as it is: only a
---    founder runs a second pass after a sign-in the site answered.
+--    The login a pickup holds is one for a site, shared by every user, so the app can ask
+--    for a sign-in on a practice site only, and only such a sign-in is handed out. A real
+--    site needs the user's own login first.
 --
--- The app is told two more things about a site: signin_failed, for a sign-in that ended
--- without a kept session, and signin_retry, for one that never reported an end and can be
--- asked for again. A connection nobody asked a sign-in for is shown as not connected, so
--- Connect asks for one. connection_open tells a caller when a pickup has the sign-in, so
--- that the welcome script is not run by hand beside it.
+-- The app is told two more things about a site: signin_failed, for a sign-in that started
+-- and kept no session, and signin_retry, for one that never started and can be asked for
+-- again. A connection nobody asked a sign-in for and no welcome started is shown as not
+-- connected, so Connect asks for one.
 
 alter table public.account_connections
   add column signin_asked_at timestamptz,
-  add column signin_claimed_at timestamptz;
+  add column signin_claimed_at timestamptz,
+  add column signin_started_at timestamptz;
 
 alter table public.dreams
   add column runner_asked_at timestamptz,
@@ -48,7 +56,7 @@ create index dreams_runner_waiting on public.dreams (runner_asked_at)
 -- What the app is told about a connection. Nulls stand for no connection.
 
 create or replace function public.app_site_status(
-  p_status text, p_asked_at timestamptz, p_outcome text
+  p_status text, p_asked_at timestamptz, p_started_at timestamptz, p_outcome text
 )
 returns text
 language sql immutable set search_path = ''
@@ -56,13 +64,13 @@ as $$
   select case
     when p_status is null then 'not_connected'
     when p_status <> 'new' then p_status
-    -- Taken by a pickup, and no end was ever reported: the user may ask again.
-    when p_outcome = 'process_ended' then 'signin_retry'
-    -- A sign-in ended and no session was kept.
+    -- Taken by a pickup and closed with no welcome ever started: the user may ask again.
+    when p_outcome = 'process_ended' and p_started_at is null then 'signin_retry'
+    -- A sign-in started and no session was kept.
     when p_outcome is not null then 'signin_failed'
-    -- Nobody asked for a sign-in yet, so Connect is still the next step.
-    when p_asked_at is null then 'not_connected'
-    -- Asked for: a pickup signs in.
+    -- Nobody asked for a sign-in and no welcome is at work: Connect is the next step.
+    when p_asked_at is null and p_started_at is null then 'not_connected'
+    -- Asked for or started: a welcome signs in.
     else 'new'
   end
 $$;
@@ -86,14 +94,21 @@ begin
   if not exists (select 1 from auth.users u where u.id = v_user) then
     raise exception 'sign in first';
   end if;
+  -- The sign-in a pickup makes uses a login that is one for the site and not the user's
+  -- own. That is right for a practice site and for no other.
+  if not exists (select 1 from public.site_registry s where s.site = p_site and s.practice) then
+    raise exception 'the site is not approved for a sign-in from the app';
+  end if;
   -- connection_open refuses a site that is not approved or is stopped for the user.
   v_opened := public.connection_open(v_user, p_site);
-  -- Ask for the sign-in. A connection whose sign-in is asked for or taken, or ended with
-  -- an answer from the site, is left as it is: a second tap never asks for a second pass.
-  -- One that was closed as process_ended never reported an end, and is asked for again.
+  -- Ask for the sign-in. A connection whose sign-in is asked for, taken, started or ended
+  -- is left as it is: a second tap never asks for a second pass. The one exception is a
+  -- sign-in that was closed as process_ended with no welcome ever started: nothing was
+  -- typed, so it is asked for again.
   update public.account_connections
   set signin_asked_at = now(), signin_claimed_at = null, signin_outcome = null
   where id = (v_opened->>'connection_id')::uuid and status = 'new'
+    and signin_started_at is null
     and ((signin_asked_at is null and signin_outcome is null) or signin_outcome = 'process_ended');
   select * into v_connection from public.account_connections c
   where c.id = (v_opened->>'connection_id')::uuid;
@@ -101,7 +116,8 @@ begin
   return jsonb_build_object(
     'site', v_opened->>'site',
     'status', public.app_site_status(
-      v_connection.status, v_connection.signin_asked_at, v_connection.signin_outcome)
+      v_connection.status, v_connection.signin_asked_at, v_connection.signin_started_at,
+      v_connection.signin_outcome)
   );
 end;
 $$;
@@ -173,7 +189,8 @@ begin
     'sites', coalesce((
       select jsonb_agg(jsonb_build_object(
         'site', s.site,
-        'status', public.app_site_status(c.status, c.signin_asked_at, c.signin_outcome),
+        'status', public.app_site_status(
+          c.status, c.signin_asked_at, c.signin_started_at, c.signin_outcome),
         'paused', exists (
           select 1 from public.site_stops st
           where st.user_id = v_user and st.site = s.site and st.cleared_at is null)
@@ -197,53 +214,31 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------------------
--- connection_open as it was (20261212192729), with one more thing in its reply: signin
--- is waiting when the app asked for a sign-in that no pickup has taken, taken when a
--- pickup has it and no end is recorded, and null otherwise.
+-- The welcome's side: mark the start before anything is typed.
 
-create or replace function public.connection_open(p_user_id uuid, p_site text)
+create or replace function public.connection_signin_started(p_connection_id uuid)
 returns jsonb
 language plpgsql security invoker set search_path = ''
 as $$
 declare
-  v_site public.site_registry%rowtype;
   v_connection public.account_connections%rowtype;
-  v_id uuid;
 begin
-  if p_user_id is null or p_site is null then
-    raise exception 'user_id and site are required';
-  end if;
-  select * into v_site from public.site_registry s where s.site = p_site;
-  if not found or v_site.approved_at is null or jsonb_array_length(v_site.read_addresses) = 0
-     or v_site.hosts_approved_at is null or jsonb_array_length(v_site.allowed_hosts) = 0 then
-    raise exception 'the site is not approved for a signed-in read';
-  end if;
-  if exists (
-    select 1 from public.site_stops s
-    where s.user_id = p_user_id and s.site = p_site and s.cleared_at is null
-  ) then
-    raise exception 'this site is stopped';
-  end if;
-
   select * into v_connection from public.account_connections c
-  where c.user_id = p_user_id and c.site = p_site for update;
+  where c.id = p_connection_id for update;
   if not found then
-    v_id := gen_random_uuid();
-    insert into public.account_connections (id, user_id, site, profile_name)
-    values (v_id, p_user_id, p_site, 'persona-' || replace(v_id::text, '-', ''))
-    returning * into v_connection;
+    raise exception 'connection not found';
   end if;
-
-  return jsonb_build_object(
-    'connection_id', v_connection.id, 'site', v_connection.site,
-    'profile_name', v_connection.profile_name, 'status', v_connection.status,
-    'allowed_hosts', v_site.allowed_hosts,
-    'signin', case
-      when v_connection.status <> 'new' or v_connection.signin_outcome is not null then null
-      when v_connection.signin_claimed_at is not null then 'taken'
-      when v_connection.signin_asked_at is not null then 'waiting'
-    end
-  );
+  -- One welcome at a time for a connection. A start with no outcome is a welcome at work,
+  -- for as long as a welcome can take.
+  if v_connection.signin_started_at is not null and v_connection.signin_outcome is null
+     and v_connection.signin_started_at > now() - interval '15 minutes' then
+    raise exception 'a sign-in is already running for this connection';
+  end if;
+  -- The outcome is the latest pass's: a new pass starts with none.
+  update public.account_connections
+  set signin_started_at = now(), signin_outcome = null
+  where id = p_connection_id;
+  return jsonb_build_object('connection_id', p_connection_id, 'started', true);
 end;
 $$;
 
@@ -258,11 +253,12 @@ declare
   v_connection public.account_connections%rowtype;
   v_dream public.dreams%rowtype;
 begin
-  -- Lost sign-ins: claimed, and no outcome came. Closed, never run again.
+  -- Lost sign-ins: claimed or started, and no outcome came. Closed, never run again.
+  -- greatest() passes over a mark that is not set.
   update public.account_connections
   set signin_outcome = 'process_ended'
   where status = 'new' and signin_outcome is null
-    and signin_claimed_at < now() - interval '15 minutes';
+    and greatest(signin_claimed_at, signin_started_at) < now() - interval '15 minutes';
 
   -- Lost dreams: claimed, still open, and no job has started or ended for an hour. A job
   -- runs for 20 minutes at most, so an hour of silence means the pickup is gone.
@@ -284,13 +280,15 @@ begin
   end loop;
 
   -- A sign-in the app asked for, oldest first, on a site the caller holds a login for.
-  -- With no list nothing matches. The site has to be a practice site (the login is one
-  -- for the site, not the user's own), approved still, and not stopped for the user.
+  -- With no list nothing matches. Not one a welcome has started on: a founder is running
+  -- it by hand. The site has to be a practice site (the login is one for the site, not
+  -- the user's own), approved still, and not stopped for the user.
   select c.* into v_connection
   from public.account_connections c
   join public.site_registry s on s.site = c.site
   where c.status = 'new' and c.signin_asked_at is not null
     and c.signin_claimed_at is null and c.signin_outcome is null
+    and c.signin_started_at is null
     and c.site = any (p_signin_sites)
     and s.practice
     and s.approved_at is not null and jsonb_array_length(s.read_addresses) > 0
@@ -324,8 +322,10 @@ begin
 end;
 $$;
 
--- The app's functions and connection_open keep the grants they had: create or replace
--- does not change them.
+-- The app's functions keep the grants they had: create or replace does not change them.
 revoke all on function public.pickup_claim(text[]) from public, anon, authenticated;
 grant execute on function public.pickup_claim(text[]) to service_role;
-revoke all on function public.app_site_status(text, timestamptz, text) from public, anon, authenticated;
+revoke all on function public.connection_signin_started(uuid) from public, anon, authenticated;
+grant execute on function public.connection_signin_started(uuid) to service_role;
+revoke all on function public.app_site_status(text, timestamptz, timestamptz, text)
+  from public, anon, authenticated;
