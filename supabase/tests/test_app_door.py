@@ -26,9 +26,13 @@ DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
+    "google_connections", "google_signins",
     "persona_published", "site_login_owners", "site_stops", "trace_steps", "traits",
 )  # fmt: skip
-APP_FUNCTIONS = {"app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()"}
+APP_FUNCTIONS = {
+    "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
+    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)",
+}  # fmt: skip
 
 
 def test_dsn() -> str:
@@ -174,6 +178,24 @@ class Door(unittest.TestCase):
             "insert into public.site_login_owners (site, user_id, added_by) values (%s, %s, 'test')",
             (own_site, user),
         )
+        # A connected Google account and a sign-in that is under way (step Z), each with a
+        # token in the Vault.
+        def vault_secret() -> str:
+            return db.execute(
+                "select vault.create_secret(%s, %s, 'test')::text", (uuid.uuid4().hex * 2, "test-" + uuid.uuid4().hex)
+            ).fetchone()[0]
+
+        db.execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
+            " values (%s, '1234567890', array['openid'], %s)",
+            (user, vault_secret()),
+        )
+        db.execute(
+            "insert into public.google_signins"
+            " (user_id, state, return_to, verifier, answered_at, link_code_hash, google_sub, scopes, token_secret)"
+            " values (%s, %s, 'persona://google', %s, now(), repeat('0', 64), '1234567890', array['openid'], %s)",
+            (user, uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
+        )
         return user, [first, second]
 
     def rows_of(self, user: str, db=None) -> dict[str, int]:
@@ -230,7 +252,10 @@ class Door(unittest.TestCase):
             self.refused(user, f"select count(*) from public.{table}", "permission denied")
 
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
-        for function in ("app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()"):
+        for function in (
+            "app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()",
+            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))",
+        ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
                 self.db.execute("set local role anon")
@@ -251,6 +276,7 @@ class Door(unittest.TestCase):
                 ],
                 "dream": None,
                 "name": None,
+                "google": {"status": "not_connected"},
             },
         )
 

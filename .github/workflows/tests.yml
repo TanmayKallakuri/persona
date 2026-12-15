@@ -95,3 +95,17 @@ jobs:
         run: npx tsc --noEmit
       - name: Tests
         run: npm test
+
+  functions:
+    name: Edge functions (deno test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: google
+        run: deno test --no-lock supabase/functions/google/core_test.ts

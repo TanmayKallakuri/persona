@@ -182,3 +182,22 @@ test('a sentence with no time in it is said as it is shown', () => {
   expect(dreamEndsSpoken(dream({ startedAt: null }), Date.now())).toBe('This takes about a day.');
   expect(dreamEndsSpoken(dream({ startedAt: 'not a date' }), Date.now())).toBe('This takes about a day.');
 });
+
+// -- Google (step Z) ---------------------------------------------------------------------
+
+test('what is said about Google is what is true today', () => {
+  const { errorLine, googleLabel, googleLine } = jest.requireActual('../src/words') as typeof import('../src/words');
+  expect(googleLine({ status: 'not_connected', email: null })).toBe(
+    'Not connected. Google will ask to let Persona read your calendar and your mail.',
+  );
+  // Connected, and nothing reads it yet: the app says so.
+  expect(googleLine({ status: 'connected', email: 'ada@example.com' })).toBe('Connected as ada@example.com. Reading it is not built yet.');
+  expect(googleLine({ status: 'connected', email: null })).toBe('Connected. Reading it is not built yet.');
+  expect(googleLine({ status: 'needs_sign_in', email: 'ada@example.com' })).toContain('Connect again');
+  expect(googleLine({ status: 'unknown', email: null })).toBe('Status not known. Update the app.');
+  expect(googleLabel({ status: 'not_connected', email: null })).toBe('Connect Google');
+  expect(googleLabel({ status: 'needs_sign_in', email: null })).toBe('Connect Google again');
+  expect(googleLabel({ status: 'connected', email: 'ada@example.com' })).toBeNull();
+  expect(googleLabel({ status: 'unknown', email: null })).toBeNull();
+  expect(errorLine('google_failed')).toBe('Google did not connect. Try again.');
+});

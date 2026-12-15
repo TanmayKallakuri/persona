@@ -159,7 +159,7 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
 
-What the app holds: the backend's address, the publishable key, and the user's own session. The app calls the four `app_` functions and Supabase Auth and nothing else: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
+What the app holds: the backend's address, the publishable key, and the user's own session. The app calls the six `app_` functions and Supabase Auth and nothing else, and opens one backend address in the system browser, the start of Google sign-in: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
 
 The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked. The key is set not to move to another phone, not even through a backup. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
 

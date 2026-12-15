@@ -1,6 +1,6 @@
 /** What the app says. Plain sentences, and never a backend message. */
 
-import type { DoorCode, Dream, Site } from './door';
+import type { DoorCode, Dream, Google, Site } from './door';
 
 const SITE_NAMES: Record<string, string> = {
   amazon: 'Amazon',
@@ -49,11 +49,35 @@ export function errorLine(code: DoorCode): string {
       return 'One dream a day. The next can start 24 hours after the last one began.';
     case 'no_site_signed_in':
       return 'Dreaming needs a site you are signed in to.';
+    case 'google_failed':
+      return 'Google did not connect. Try again.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
       return 'That did not work. Try again.';
   }
+}
+
+/** What the app says about the user's Google account. */
+export function googleLine(google: Google): string {
+  switch (google.status) {
+    case 'connected':
+      // Said as it is today: the account is connected and nothing reads it yet.
+      return `${google.email ? `Connected as ${google.email}` : 'Connected'}. Reading it is not built yet.`;
+    case 'needs_sign_in':
+      return 'Google no longer accepts Persona\u2019s access. Connect again.';
+    case 'not_connected':
+      return 'Not connected. Google will ask to let Persona read your calendar and your mail.';
+    default:
+      return 'Status not known. Update the app.';
+  }
+}
+
+/** What the button says, or null when there is nothing to ask for. */
+export function googleLabel(google: Google): string | null {
+  if (google.status === 'not_connected') return 'Connect Google';
+  if (google.status === 'needs_sign_in') return 'Connect Google again';
+  return null;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Session } from '@supabase/supabase-js';
+import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
+import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -8,6 +10,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { makeAuth } from './src/auth';
 import { configFromBuild, type ConfigProblem } from './src/config';
 import { makeDoor } from './src/door';
+import { connectGoogle } from './src/google';
 import { Account } from './src/screens/Account';
 import { Home } from './src/screens/Home';
 import { Start } from './src/screens/Start';
@@ -46,7 +49,11 @@ export default function App() {
     const config = configFromBuild();
     if (typeof config === 'string') return { problem: CONFIG_PROBLEMS[config] } as const;
     const client = makeClient(config);
-    return { client, auth: makeAuth(client.auth, AsyncStorage), door: makeDoor((name, args) => client.rpc(name, args)) } as const;
+    const door = makeDoor((name, args) => client.rpc(name, args));
+    // Google's own sign-in, in the system browser. It comes back to this app's address.
+    const google = () =>
+      connectGoogle(door, (url, back) => WebBrowser.openAuthSessionAsync(url, back), config.supabaseUrl, Linking.createURL('google'));
+    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google } as const;
   }, []);
   const [session, setSession] = useState<Session | null | undefined>(undefined); // undefined: not read yet
   // Whether this phone has had an account that was not deleted from it. Undefined: not read yet.
@@ -184,7 +191,7 @@ export default function App() {
       <>
         <View style={styles.grow}>
           {tab === 'home' ? (
-            <Home door={built.door} onSessionEnded={sessionDoubted} />
+            <Home door={built.door} onSessionEnded={sessionDoubted} connectGoogle={built.google} />
           ) : (
             <Account
               door={built.door}

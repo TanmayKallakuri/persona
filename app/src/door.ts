@@ -1,4 +1,4 @@
-/** The app's door: the four backend functions a signed-in user may call. The app calls
+/** The app's door: the six backend functions a signed-in user may call. The app calls
  * nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -23,8 +23,14 @@ export type Dream = {
   /** What the dream's reading kept, as a number. */
   itemsKept: number;
 };
-/** `name`: what a signed-in site shows as the name of the user's account. Null: not known. */
-export type State = { sites: Site[]; dream: Dream | null; name: string | null };
+/** The user's Google account, as the backend tells it: its status and its address. Never
+ * a token. `needs_sign_in`: Google no longer takes what Persona holds, and the user
+ * connects again. */
+export type GoogleStatus = 'not_connected' | 'connected' | 'needs_sign_in' | 'unknown';
+export type Google = { status: GoogleStatus; email: string | null };
+/** `name`: what a signed-in site, or else Google, shows as the name of the user's account.
+ * Null: not known. */
+export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -32,6 +38,7 @@ export type DoorCode =
   | 'site_stopped'
   | 'one_dream_a_day'
   | 'no_site_signed_in'
+  | 'google_failed'
   | 'offline'
   | 'unknown';
 
@@ -42,7 +49,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -51,6 +58,12 @@ export type Rpc = (name: DoorFunction, args?: Record<string, string>) => Promise
 
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
+const GOOGLE_STATUSES: readonly string[] = ['not_connected', 'connected', 'needs_sign_in'];
+/** A state of a Google sign-in, and the link code that ends one: 64 hex characters. */
+const HEX64 = /^[0-9a-f]{64}$/;
+/** Where Google's sign-in comes back to: the app's own address, never a web page. */
+export const RETURN_TO =
+  /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost|10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):[0-9]{2,5}\/--\/google)$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 // The backend answers 401 to a call that came with no usable sign-in: no token, or one
@@ -98,13 +111,32 @@ function nameOf(value: unknown): string | null {
   return text;
 }
 
+/** An address as the app shows it: one short line with an at sign. Anything else is none. */
+function emailOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  // eslint-disable-next-line no-control-regex
+  if (value.length < 3 || value.length > 320 || !value.includes('@') || /[\s\u0000-\u001f\u007f]/.test(value)) return null;
+  return value;
+}
+
+/** What the backend says about Google. A reply without it, from a backend that does not
+ * know Google yet, is read as not connected. */
+function googleOf(value: unknown): Google {
+  if (typeof value !== 'object' || value === null) return { status: 'not_connected', email: null };
+  const { status, email } = value as Record<string, unknown>;
+  return {
+    status: typeof status === 'string' && GOOGLE_STATUSES.includes(status) ? (status as GoogleStatus) : 'unknown',
+    email: emailOf(email),
+  };
+}
+
 /** The state as the app uses it. Anything the app does not know is read as unknown, and a
  * reply that is not a state at all is an error. */
 export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -128,7 +160,7 @@ export function parseState(value: unknown): State {
       itemsKept: count(d.items_kept),
     };
   }
-  return { sites, dream, name: nameOf(reply.name) };
+  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google) };
 }
 
 export type Door = {
@@ -136,6 +168,12 @@ export type Door = {
   connect(site: string): Promise<void>;
   startDream(): Promise<State>;
   deleteEverything(): Promise<void>;
+  /** Begin a Google sign-in. Gives the state that names it: the app opens the backend's
+   * start address with it. `returnTo` is where the browser comes back to. */
+  googleBegin(returnTo: string): Promise<string>;
+  /** End a Google sign-in with the link code the browser came back with. True: the
+   * account is connected. One try: a wrong code ends the sign-in. */
+  googleFinish(code: string): Promise<boolean>;
 };
 
 export function makeDoor(rpc: Rpc): Door {
@@ -166,6 +204,19 @@ export function makeDoor(rpc: Rpc): Door {
       if (typeof reply !== 'object' || reply === null || (reply as { deleted?: unknown }).deleted !== true) {
         throw new DoorError('unknown');
       }
+    },
+    async googleBegin(returnTo) {
+      if (!RETURN_TO.test(returnTo)) throw new DoorError('google_failed');
+      const reply = await call('app_google_begin', { p_return_to: returnTo });
+      const state = typeof reply === 'object' && reply !== null ? (reply as { state?: unknown }).state : null;
+      if (typeof state !== 'string' || !HEX64.test(state)) throw new DoorError('google_failed');
+      return state;
+    },
+    async googleFinish(code) {
+      // Checked here, so that something that is no link code is never sent: one try is all a sign-in has.
+      if (!HEX64.test(code)) return false;
+      const reply = await call('app_google_finish', { p_code: code });
+      return typeof reply === 'object' && reply !== null && (reply as { connected?: unknown }).connected === true;
     },
   };
 }

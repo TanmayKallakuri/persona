@@ -37,7 +37,7 @@ describe('parseState', () => {
         { site: 'ebay', status: 'needs_sign_in', paused: true },
       ],
       dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0 },
-      name: null,
+      name: null, google: { status: 'not_connected', email: null },
     });
   });
 
@@ -62,8 +62,8 @@ describe('parseState', () => {
   });
 
   test('no dream is null', () => {
-    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null });
-    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null });
+    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null } });
+    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null } });
   });
 
   test('a status the app does not know is unknown, not an error', () => {
@@ -211,5 +211,88 @@ describe('the door', () => {
   test('a reply that is no state is unknown', async () => {
     const { door } = doorWith(() => ({ data: 'nonsense', error: null }));
     expect(await codeFrom(door.state())).toBe('unknown');
+  });
+});
+
+// -- Google (step Z) ---------------------------------------------------------------------
+
+describe('Google', () => {
+  const STATE = 'ab'.repeat(32);
+  const BACK = 'exp://127.0.0.1:8081/--/google';
+
+  test('the state tells the account by its status and its address, and nothing else', () => {
+    const google = (value: unknown) => parseState({ sites: [], google: value }).google;
+    expect(google({ status: 'connected', email: 'ada@example.com', token: 'x', scopes: ['a'] })).toEqual({
+      status: 'connected',
+      email: 'ada@example.com',
+    });
+    expect(google({ status: 'needs_sign_in', email: null })).toEqual({ status: 'needs_sign_in', email: null });
+    expect(google({ status: 'not_connected' })).toEqual({ status: 'not_connected', email: null });
+    // A backend that does not know Google yet says nothing about it.
+    expect(google(undefined)).toEqual({ status: 'not_connected', email: null });
+    expect(google(null)).toEqual({ status: 'not_connected', email: null });
+    // A status the app does not know, and an address that is none.
+    expect(google({ status: 'pending', email: 'ada@example.com' }).status).toBe('unknown');
+    for (const email of ['no at sign', 'a@b.co\nsecond line', 'a @b.co', 'x'.repeat(321) + '@b.co', 7, '']) {
+      expect(google({ status: 'connected', email }).email).toBeNull();
+    }
+  });
+
+  test('beginning sends the app\u2019s return address and gives back the state', async () => {
+    const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+    await expect(makeDoor(rpc).googleBegin(BACK)).resolves.toBe(STATE);
+    expect(rpc).toHaveBeenCalledWith('app_google_begin', { p_return_to: BACK });
+  });
+
+  test('a return address that is not the app\u2019s own is never sent', async () => {
+    const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+    for (const back of [
+      'https://evil.test/', `${BACK}?x=1`, 'exp://127.0.0.1:8081/a b', '', 'exp://127.0.0.1:8081/--/other',
+      // A host somebody else could run an app on.
+      'exp://evil.test:8081/--/google', 'exp://8.8.8.8:8081/--/google', 'exp://172.32.0.1:8081/--/google',
+      'exp://127.0.0.1.evil.test:8081/--/google', 'persona://other', 'persona://google/more',
+    ]) {
+      await expect(makeDoor(rpc).googleBegin(back)).rejects.toMatchObject({ code: 'google_failed' });
+    }
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  test('the built app\u2019s address, and Expo Go\u2019s on this machine or network, are sent', async () => {
+    for (const back of ['persona://google', 'exp://localhost:19000/--/google', 'exp://192.168.1.20:8081/--/google', 'exp://10.0.0.7:8081/--/google', 'exp://172.20.1.1:8081/--/google']) {
+      const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+      await expect(makeDoor(rpc).googleBegin(back)).resolves.toBe(STATE);
+      expect(rpc).toHaveBeenCalledWith('app_google_begin', { p_return_to: back });
+    }
+  });
+
+  test('a reply that holds no state is a failure', async () => {
+    for (const data of [null, {}, { state: 'short' }, { state: STATE.toUpperCase() }, 'x']) {
+      const rpc = jest.fn(async () => ({ data, error: null }));
+      await expect(makeDoor(rpc).googleBegin(BACK)).rejects.toMatchObject({ code: 'google_failed' });
+    }
+  });
+
+  test('finishing sends the link code once and says whether the account is connected', async () => {
+    const yes = jest.fn(async () => ({ data: { connected: true }, error: null }));
+    await expect(makeDoor(yes).googleFinish(STATE)).resolves.toBe(true);
+    expect(yes).toHaveBeenCalledWith('app_google_finish', { p_code: STATE });
+    for (const data of [{ connected: false }, { connected: 'true' }, null, {}]) {
+      const no = jest.fn(async () => ({ data, error: null }));
+      await expect(makeDoor(no).googleFinish(STATE)).resolves.toBe(false);
+    }
+  });
+
+  test('something that is no link code is not sent: a sign-in has one try', async () => {
+    const rpc = jest.fn(async () => ({ data: { connected: true }, error: null }));
+    for (const code of ['', 'short', STATE.toUpperCase(), `${STATE}0`]) {
+      await expect(makeDoor(rpc).googleFinish(code)).resolves.toBe(false);
+    }
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  test('a refusal of the backend keeps its own code', async () => {
+    const rpc = jest.fn(async () => ({ data: null, error: { message: 'sign in first' }, status: 400 }));
+    await expect(makeDoor(rpc).googleBegin(BACK)).rejects.toMatchObject({ code: 'sign_in_first' });
+    await expect(makeDoor(rpc).googleFinish(STATE)).rejects.toMatchObject({ code: 'sign_in_first' });
   });
 });
