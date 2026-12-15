@@ -26,7 +26,7 @@ DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
-    "persona_published", "site_stops", "trace_steps", "traits",
+    "persona_published", "site_login_owners", "site_stops", "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {"app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()"}
 
@@ -66,7 +66,8 @@ class Door(unittest.TestCase):
     def setUpClass(cls):
         build_database()
         with psycopg.connect(test_dsn(), autocommit=True) as db:
-            # The app may ask for a sign-in on a practice site only (step V).
+            # Any user may ask for a sign-in on a practice site (step V). A real site is for
+            # the user its saved login belongs to (step Y, tested in test_pickup.py).
             db.execute("update public.site_registry set practice = true where site in ('shop-a', 'shop-b')")
 
     def setUp(self):
@@ -164,6 +165,14 @@ class Door(unittest.TestCase):
             "insert into public.persona_published (user_id, maker, version, tz, left_out)"
             " values (%s, 'rule:test', 1, 'UTC', '{}')",
             (user,),
+        )
+        # A real site whose saved login is this user's (step Y). One user for a site, so
+        # each full user gets a site of their own.
+        own_site = "own-" + uuid.uuid4().hex[:12]
+        db.execute("insert into public.site_registry (site) values (%s)", (own_site,))
+        db.execute(
+            "insert into public.site_login_owners (site, user_id, added_by) values (%s, %s, 'test')",
+            (own_site, user),
         )
         return user, [first, second]
 

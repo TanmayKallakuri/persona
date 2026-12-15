@@ -1,0 +1,304 @@
+-- Step Y: a real site is connected by the one person whose login is saved for it.
+--
+-- A welcome signs in with the login that is saved for the site. For a practice site that
+-- login is a test account, and any user may be signed in with it. For a real site it is
+-- one person's own account. Signed in for anybody else, that person's account would be
+-- kept in another user's connection and read into another user's data. So until now the
+-- app could ask for a sign-in on a practice site only, and nothing stopped a welcome run
+-- by hand with the wrong user.
+--
+-- 1. site_login_owners says whose login is saved for a real site: one user for a site. A
+--    founder writes the row by hand, after that person saved their own login. Nothing in
+--    the app or the pipeline writes it. With no row, nobody is signed in to the site.
+-- 2. site_login_is_for is the one question asked everywhere: may this user be signed in
+--    with the login saved for this site? Yes on a practice site, and on a real site only
+--    for the user the row names.
+-- 3. connection_signin_started asks it before it gives the start mark. A welcome types
+--    nothing without the mark, so this holds for a pickup's welcome and for one run by
+--    hand, and up to the moment before the login is typed: a row that was taken away
+--    stops a sign-in that was already asked for or handed out.
+-- 4. app_connect, pickup_claim and app_state ask it too, so that nothing is asked for,
+--    handed out or shown that the start would refuse. A real site is shown in the app
+--    only to the user the row names.
+--
+-- A practice site is as before. A row for one changes nothing. A site still has to be
+-- approved, with its read addresses and its hosts, before anything is opened.
+
+create table public.site_login_owners (
+  site text primary key references public.site_registry (site) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  added_by text not null constraint site_login_owners_added_by check (btrim(added_by) <> ''),
+  added_at timestamptz not null default now()
+);
+comment on table public.site_login_owners is
+  'Whose login is saved for a real site: one user for a site. Written by a founder by hand. A welcome on a real site starts for this user only.';
+create index site_login_owners_user on public.site_login_owners (user_id);
+alter table public.site_login_owners enable row level security;
+revoke all on table public.site_login_owners from public, anon, authenticated, service_role;
+-- The pipeline reads it (pickup_claim and connection_signin_started run as service_role).
+-- Nobody but the database owner writes it.
+grant select on table public.site_login_owners to service_role;
+
+create function public.site_login_is_for(p_site text, p_user_id uuid)
+returns boolean
+language sql stable security invoker set search_path = ''
+as $$
+  select exists (
+    select 1 from public.site_registry s
+    where s.site = p_site
+      and (s.practice or exists (
+        select 1 from public.site_login_owners o
+        where o.site = s.site and o.user_id = p_user_id))
+  )
+$$;
+
+-- ---------------------------------------------------------------------------------------
+-- The app's side. As in step V, with the one question in place of "a practice site".
+
+create or replace function public.app_connect(p_site text)
+returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_user uuid := (select auth.uid());
+  v_opened jsonb;
+  v_connection public.account_connections%rowtype;
+begin
+  if v_user is null then
+    raise exception 'sign in first';
+  end if;
+  -- A token outlives its account for a while.
+  if not exists (select 1 from auth.users u where u.id = v_user) then
+    raise exception 'sign in first';
+  end if;
+  -- The sign-in a pickup makes uses the login saved for the site. On a practice site any
+  -- user may ask for it. On a real site only the person whose login it is. The words are
+  -- the same for a site that does not exist, so nothing is told about a site by asking.
+  if not public.site_login_is_for(p_site, v_user) then
+    raise exception 'the site is not approved for a sign-in from the app';
+  end if;
+  -- connection_open refuses a site that is not approved or is stopped for the user.
+  v_opened := public.connection_open(v_user, p_site);
+  -- Ask for the sign-in. A connection whose sign-in is asked for, taken, started or ended
+  -- is left as it is: a second tap never asks for a second pass. The one exception is a
+  -- sign-in that was closed as process_ended with no welcome ever started: nothing was
+  -- typed, so it is asked for again.
+  update public.account_connections
+  set signin_asked_at = now(), signin_claimed_at = null, signin_claim = null, signin_outcome = null
+  where id = (v_opened->>'connection_id')::uuid and status = 'new'
+    and signin_started_at is null
+    and ((signin_asked_at is null and signin_outcome is null) or signin_outcome = 'process_ended');
+  select * into v_connection from public.account_connections c
+  where c.id = (v_opened->>'connection_id')::uuid;
+  -- The profile name and the host list stay with the pipeline.
+  return jsonb_build_object(
+    'site', v_opened->>'site',
+    'status', public.app_site_status(
+      v_connection.status, v_connection.signin_asked_at, v_connection.signin_started_at,
+      v_connection.signin_outcome)
+  );
+end;
+$$;
+
+create or replace function public.app_state()
+returns jsonb
+language plpgsql stable security definer set search_path = ''
+as $$
+declare
+  v_user uuid := (select auth.uid());
+  v_dream public.dreams%rowtype;
+begin
+  if v_user is null then
+    raise exception 'sign in first';
+  end if;
+  select * into v_dream from public.dreams d
+  where d.user_id = v_user order by d.created_at desc limit 1;
+
+  return jsonb_build_object(
+    -- The name the newest signed-in site shows for the user's account. Null: none was read.
+    'name', (
+      select c.account_name from public.account_connections c
+      where c.user_id = v_user and c.status = 'signed_in' and c.account_name is not null
+      order by c.created_at desc, c.id
+      limit 1),
+    'sites', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'site', s.site,
+        'status', public.app_site_status(
+          c.status, c.signin_asked_at, c.signin_started_at, c.signin_outcome),
+        'paused', exists (
+          select 1 from public.site_stops st
+          where st.user_id = v_user and st.site = s.site and st.cleared_at is null)
+      ) order by s.site)
+      from public.site_registry s
+      left join public.account_connections c on c.site = s.site and c.user_id = v_user
+      where s.approved_at is not null and jsonb_array_length(s.read_addresses) > 0
+        and s.hosts_approved_at is not null and jsonb_array_length(s.allowed_hosts) > 0
+        -- A real site is shown only to the person whose login is saved for it.
+        and public.site_login_is_for(s.site, v_user)
+    ), '[]'::jsonb),
+    'dream', case when v_dream.id is null then null else jsonb_build_object(
+      'status', v_dream.status,
+      'started_at', v_dream.created_at,
+      'finished_at', v_dream.finished_at,
+      'sites', cardinality(v_dream.sites),
+      'sites_read', (
+        select count(distinct j.site) from public.jobs j
+        where j.dream_id = v_dream.id and j.role = 'account_reader' and j.state = 'done'),
+      -- What the dream's reading jobs kept, as each job counted it. A number only.
+      'items_kept', (
+        select coalesce(sum(case when jsonb_typeof(j.counts->'items_kept') = 'number'
+                                 then (j.counts->>'items_kept')::numeric else 0 end), 0)::integer
+        from public.jobs j
+        where j.dream_id = v_dream.id and j.role = 'account_reader' and j.state = 'done')
+    ) end
+  );
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------
+-- The welcome's side: the start mark, and with it the last look before a login is typed.
+
+create or replace function public.connection_signin_started(
+  p_connection_id uuid, p_claim uuid default null
+)
+returns jsonb
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+  v_connection public.account_connections%rowtype;
+begin
+  -- The row is locked to the end of the transaction: two starts are decided one by one.
+  select * into v_connection from public.account_connections c
+  where c.id = p_connection_id for update;
+  if not found then
+    raise exception 'connection not found';
+  end if;
+  -- A stop may have been opened since the welcome opened its connection.
+  if exists (
+    select 1 from public.site_stops s
+    where s.user_id = v_connection.user_id and s.site = v_connection.site and s.cleared_at is null
+  ) then
+    raise exception 'this site is stopped';
+  end if;
+  -- The login that is about to be typed is the one saved for the site. On a real site it
+  -- is one person's own account, and the connection has to be that person's. Asked here
+  -- for every welcome, a pickup's and one run by hand.
+  if not public.site_login_is_for(v_connection.site, v_connection.user_id) then
+    raise exception 'the login saved for this site is not this user''s';
+  end if;
+  -- One welcome at a time for a connection. A start with no outcome is a welcome at work,
+  -- for as long as a welcome can take.
+  if v_connection.signin_started_at is not null and v_connection.signin_outcome is null
+     and v_connection.signin_started_at > now() - interval '15 minutes' then
+    raise exception 'a sign-in is already running for this connection';
+  end if;
+  -- A pickup's welcome names the claim it was handed. It starts only while that claim is
+  -- the current one and nothing has started or ended on it. A welcome that was held up
+  -- while its sign-in was closed, asked for again or run by hand is refused here.
+  if p_claim is not null and (
+    v_connection.status <> 'new'
+    or v_connection.signin_claim is distinct from p_claim
+    or v_connection.signin_started_at is not null
+    or v_connection.signin_outcome is not null
+  ) then
+    raise exception 'this sign-in is no longer the one that was handed out';
+  end if;
+  -- The outcome is the latest pass's: a new pass starts with none.
+  update public.account_connections
+  set signin_started_at = now(), signin_outcome = null
+  where id = p_connection_id;
+  -- The claim that was checked goes back with the reply. A caller that named one and does
+  -- not get it back knows it was not looked at, and types nothing.
+  return jsonb_build_object('connection_id', p_connection_id, 'started', true, 'claim', p_claim);
+end;
+$$;
+
+-- ---------------------------------------------------------------------------------------
+-- The pickup's side. As in step V, with the one question in place of "a practice site".
+
+create or replace function public.pickup_claim(p_signin_sites text[])
+returns jsonb
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+  v_connection public.account_connections%rowtype;
+  v_dream public.dreams%rowtype;
+begin
+  -- Lost sign-ins: claimed or started, and no outcome came. Closed, never run again.
+  -- greatest() passes over a mark that is not set.
+  update public.account_connections
+  set signin_outcome = 'process_ended'
+  where status = 'new' and signin_outcome is null
+    and greatest(signin_claimed_at, signin_started_at) < now() - interval '15 minutes';
+
+  -- Lost dreams: claimed, still open, and no job has started or ended for an hour. A job
+  -- runs for 20 minutes at most, so an hour of silence means the pickup is gone.
+  for v_dream in
+    select d.* from public.dreams d
+    where d.status = 'open' and d.runner_claimed_at is not null
+      and greatest(
+        d.runner_claimed_at,
+        coalesce((
+          select max(greatest(j.started_at, coalesce(j.finished_at, j.started_at)))
+          from public.jobs j where j.dream_id = d.id), d.runner_claimed_at)
+      ) < now() - interval '1 hour'
+    for update of d skip locked
+  loop
+    update public.jobs
+    set state = 'abandoned', reason_code = 'process_ended', finished_at = now()
+    where dream_id = v_dream.id and state = 'running';
+    update public.dreams set status = 'stopped', finished_at = now() where id = v_dream.id;
+  end loop;
+
+  -- A sign-in the app asked for, oldest first, on a site the caller holds a login for.
+  -- With no list nothing matches. Not one a welcome has started on: a founder is running
+  -- it by hand. The login has to be one this user may be signed in with (a practice
+  -- site's, or the user's own), and the site approved still and not stopped for the user.
+  select c.* into v_connection
+  from public.account_connections c
+  join public.site_registry s on s.site = c.site
+  where c.status = 'new' and c.signin_asked_at is not null
+    and c.signin_claimed_at is null and c.signin_outcome is null
+    and c.signin_started_at is null
+    and c.site = any (p_signin_sites)
+    and public.site_login_is_for(c.site, c.user_id)
+    and s.approved_at is not null and jsonb_array_length(s.read_addresses) > 0
+    and s.hosts_approved_at is not null and jsonb_array_length(s.allowed_hosts) > 0
+    and not exists (
+      select 1 from public.site_stops st
+      where st.user_id = c.user_id and st.site = c.site and st.cleared_at is null)
+  order by c.signin_asked_at, c.id
+  limit 1
+  for update of c skip locked;
+  if found then
+    update public.account_connections
+    set signin_claimed_at = now(), signin_claim = gen_random_uuid()
+    where id = v_connection.id
+    returning * into v_connection;
+    -- claim names this handing-out: the welcome gives it back when it marks its start.
+    return jsonb_build_object('work', jsonb_build_object(
+      'kind', 'welcome', 'user_id', v_connection.user_id, 'site', v_connection.site,
+      'claim', v_connection.signin_claim));
+  end if;
+
+  -- A dream the app opened, oldest first.
+  select d.* into v_dream
+  from public.dreams d
+  where d.status = 'open' and d.runner_asked_at is not null and d.runner_claimed_at is null
+  order by d.runner_asked_at, d.id
+  limit 1
+  for update of d skip locked;
+  if found then
+    update public.dreams set runner_claimed_at = now() where id = v_dream.id;
+    return jsonb_build_object('work', jsonb_build_object(
+      'kind', 'dream', 'dream_id', v_dream.id, 'user_id', v_dream.user_id));
+  end if;
+
+  return jsonb_build_object('work', null);
+end;
+$$;
+
+-- The four functions above keep the grants they had: create or replace does not change them.
+revoke all on function public.site_login_is_for(text, uuid) from public, anon, authenticated;
+grant execute on function public.site_login_is_for(text, uuid) to service_role;

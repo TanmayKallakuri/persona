@@ -26,7 +26,7 @@ class Pickup(unittest.TestCase):
         build_database()
         with psycopg.connect(test_dsn(), autocommit=True) as db:
             # shop-a and shop-b are practice sites. shop-d is approved like them and is a
-            # real site: a user's account there needs the user's own login.
+            # real site: the login saved for it is one person's own (step Y).
             db.execute("update public.site_registry set practice = true where site in ('shop-a', 'shop-b')")
             db.execute(
                 """
@@ -155,6 +155,27 @@ class Pickup(unittest.TestCase):
     def status_of(self, user: str, site: str = "shop-a") -> str:
         state = self.call(user, "select public.app_state()")
         return next(entry["status"] for entry in state["sites"] if entry["site"] == site)
+
+    def owns(self, user: str, site: str = "shop-d") -> None:
+        """What a founder writes by hand: the login saved for the site is this user's."""
+        self.db.execute(
+            "insert into public.site_login_owners (site, user_id, added_by) values (%s, %s, 'test')", (site, user)
+        )
+
+    def sites_shown(self, user: str) -> list[str]:
+        return [entry["site"] for entry in self.call(user, "select public.app_state()")["sites"]]
+
+    def asked_by_hand(self, user: str, site: str = "shop-d") -> None:
+        """A sign-in marked as asked for without the app, as if app_connect had let it through."""
+        self.db.execute(
+            "insert into public.account_connections (user_id, site, profile_name, signin_asked_at) values (%s, %s, %s, now())",
+            (user, site, profile()),
+        )
+
+    def connect_refused(self, user: str, site: str) -> None:
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.call(user, "select public.app_connect(%s)", site)
+        self.assertIn("not approved for a sign-in from the app", str(caught.exception))
 
     def connection(self, user: str, site: str = "shop-a") -> tuple:
         return self.db.execute(
@@ -348,24 +369,153 @@ class Pickup(unittest.TestCase):
         self.assertEqual(self.claim(sites=None), NOTHING)
         self.assertEqual(self.connection(waiting), ("new", None, True, False))
 
-    def test_a_sign_in_with_the_shared_login_is_for_a_practice_site_only(self):
+    # -- a real site: the saved login is one person's own ---------------------------------
+
+    def test_with_nobody_named_no_one_is_signed_in_to_a_real_site(self):
         user = self.new_user()
-        # The app cannot ask for one on a real site, and nothing is made by trying.
-        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
-            self.call(user, "select public.app_connect('shop-d')")
-        self.assertIn("not approved for a sign-in from the app", str(caught.exception))
+        self.assertNotIn("shop-d", self.sites_shown(user))
+        # The app cannot ask for a sign-in, and nothing is made by trying. The words are
+        # the same as for a site that does not exist.
+        self.connect_refused(user, "shop-d")
+        self.connect_refused(user, "no-such-shop")
         self.assertEqual(self.one("select count(*) from public.account_connections where user_id = %s", user), 0)
-        self.assertEqual(self.status_of(user, "shop-d"), "not_connected")
-        # And if one were asked for anyway, no pickup would be handed it.
-        self.db.execute(
-            "insert into public.account_connections (user_id, site, profile_name, signin_asked_at) values (%s, 'shop-d', %s, now())",
-            (user, profile()),
-        )
+        # And if one were asked for anyway, no pickup is handed it and no welcome starts.
+        self.asked_by_hand(user)
         self.assertEqual(self.claim(sites=["shop-d", *SITES]), NOTHING)
         self.assertEqual(self.connection(user, "shop-d"), ("new", None, True, False))
+        self.start_refused("not this user's", user, "shop-d")
+        self.assertFalse(self.started(user, "shop-d"))
+        # The shared login of a practice site is another matter.
         with self.db.transaction(force_rollback=True):
             self.db.execute("update public.site_registry set practice = true where site = 'shop-d'")
             self.assertEqual(self.claim(sites=["shop-d"])["work"]["user_id"], user)
+
+    def test_a_real_site_is_not_shown_asked_for_or_handed_out_for_a_user_whose_login_it_is_not(self):
+        user = self.new_user()
+        self.owns(self.new_user())  # the login saved for shop-d is somebody else's
+        self.owns(user, "shop-c")  # and being named for another real site changes nothing
+        self.assertNotIn("shop-d", self.sites_shown(user))
+        self.connect_refused(user, "shop-d")
+        self.assertEqual(self.one("select count(*) from public.account_connections where user_id = %s", user), 0)
+        self.asked_by_hand(user)
+        self.assertEqual(self.claim(sites=["shop-d", *SITES]), NOTHING)
+        self.assertEqual(self.connection(user, "shop-d"), ("new", None, True, False))
+        self.start_refused("not this user's", user, "shop-d")
+        self.assertFalse(self.started(user, "shop-d"))
+
+    def test_the_user_whose_login_is_saved_connects_a_real_site_and_is_handed_the_sign_in(self):
+        user = self.new_user()
+        self.owns(user)
+        self.assertEqual(self.status_of(user, "shop-d"), "not_connected")
+        self.assertEqual(self.call(user, "select public.app_connect('shop-d')"), {"site": "shop-d", "status": "new"})
+        self.assertEqual(self.claim(sites=SITES), NOTHING)  # a pickup without that login leaves it
+        self.assertEqual(
+            self.claim(sites=["shop-d"]), {"work": {"kind": "welcome", "user_id": user, "site": "shop-d"}}
+        )
+        self.assertEqual(self.start(user, "shop-d", self.claim_name)["claim"], self.claim_name)
+        self.assertTrue(self.started(user, "shop-d"))
+
+    def test_a_row_that_is_taken_away_stops_a_sign_in_that_was_asked_for(self):
+        user = self.new_user()
+        self.owns(user)
+        self.call(user, "select public.app_connect('shop-d')")
+        self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
+        self.assertEqual(self.claim(sites=["shop-d"]), NOTHING)
+        self.assertEqual(self.connection(user, "shop-d"), ("new", None, True, False))
+        self.assertNotIn("shop-d", self.sites_shown(user))
+
+    def test_a_row_that_is_taken_away_stops_a_sign_in_that_was_handed_out(self):
+        user = self.new_user()
+        self.owns(user)
+        self.call(user, "select public.app_connect('shop-d')")
+        self.assertEqual(self.claim(sites=["shop-d"])["work"]["user_id"], user)
+        self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
+        self.start_refused("not this user's", user, "shop-d", self.claim_name)
+        self.assertFalse(self.started(user, "shop-d"))
+
+    def test_a_row_that_names_another_user_moves_the_site_to_that_user(self):
+        first, second = self.new_user(), self.new_user()
+        self.owns(first)
+        self.call(first, "select public.app_connect('shop-d')")
+        self.db.execute("update public.site_login_owners set user_id = %s where site = 'shop-d'", (second,))
+        self.assertEqual(self.claim(sites=["shop-d"]), NOTHING)
+        self.start_refused("not this user's", first, "shop-d")
+        self.assertNotIn("shop-d", self.sites_shown(first))
+        self.assertEqual(self.call(second, "select public.app_connect('shop-d')")["status"], "new")
+        self.assertEqual(self.claim(sites=["shop-d"])["work"]["user_id"], second)
+
+    def test_a_welcome_run_by_hand_on_a_real_site_starts_for_the_owner_only(self):
+        owner, other = self.new_user(), self.new_user()
+        self.owns(owner)
+        for user in (owner, other):
+            self.db.execute(
+                "insert into public.account_connections (user_id, site, profile_name) values (%s, 'shop-d', %s)",
+                (user, profile()),
+            )
+        self.start_refused("not this user's", other, "shop-d")
+        self.assertTrue(self.start(owner, "shop-d")["started"])
+        self.assertEqual((self.started(owner, "shop-d"), self.started(other, "shop-d")), (True, False))
+
+    def test_a_practice_site_is_for_every_user_whoever_is_named_for_it(self):
+        named, other = self.new_user(), self.new_user()
+        self.owns(named, "shop-a")
+        self.assertIn("shop-a", self.sites_shown(other))
+        self.assertEqual(self.call(other, "select public.app_connect('shop-a')")["status"], "new")
+        self.assertEqual(self.claim()["work"]["user_id"], other)
+        self.assertTrue(self.start(other, "shop-a", self.claim_name)["started"])
+
+    def test_one_user_for_a_site_with_a_note_of_who_said_so(self):
+        first, second = self.new_user(), self.new_user()
+        self.owns(first)
+        with self.assertRaises(psycopg.errors.UniqueViolation), self.db.transaction():
+            self.owns(second)
+        with self.assertRaises(psycopg.errors.CheckViolation), self.db.transaction():
+            self.db.execute(
+                "insert into public.site_login_owners (site, user_id, added_by) values ('shop-b', %s, ' ')", (first,)
+            )
+        with self.assertRaises(psycopg.errors.ForeignKeyViolation), self.db.transaction():
+            self.owns(first, "no-such-shop")
+
+    def test_only_the_database_owner_writes_whose_login_is_saved(self):
+        user = self.new_user()
+        for role in ("service_role", "authenticated", "anon"):
+            for query in (
+                "insert into public.site_login_owners (site, user_id, added_by) values ('shop-d', %s, 'test')",
+                "update public.site_login_owners set user_id = %s",
+                "delete from public.site_login_owners where user_id = %s",
+            ):
+                with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                    self.db.execute(f"set local role {role}")
+                    self.db.execute(query, (user,))
+                self.assertIn("permission denied", str(caught.exception), (role, query))
+        # The pipeline reads the table and asks the question. A user and a visitor do neither.
+        self.owns(user)
+        self.db.execute("set local role service_role")
+        self.assertEqual(self.one("select count(*) from public.site_login_owners where user_id = %s", user), 1)
+        self.assertTrue(self.one("select public.site_login_is_for('shop-d', %s)", user))
+        self.back_to_owner()
+        for role in ("authenticated", "anon"):
+            for query in (
+                "select count(*) from public.site_login_owners where user_id = %s",
+                "select public.site_login_is_for('shop-d', %s)",
+            ):
+                with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                    self.db.execute(f"set local role {role}")
+                    self.db.execute(query, (user,))
+                self.assertIn("permission denied", str(caught.exception), (role, query))
+
+    def test_the_one_question_says_yes_for_a_practice_site_and_for_the_named_user_only(self):
+        named, other = self.new_user(), self.new_user()
+        self.owns(named)
+        answers = [
+            self.one("select public.site_login_is_for(%s, %s)", site, user)
+            for site, user in (
+                ("shop-a", other), ("shop-d", named), ("shop-d", other), ("no-such-shop", named),
+                ("shop-d", None), (None, named),
+                ("shop-c", named),  # another real site: being named for one site is not being named for all
+            )
+        ]  # fmt: skip
+        self.assertEqual(answers, [True, True, False, False, False, False, False])
 
     # -- a welcome's start --------------------------------------------------------------
 

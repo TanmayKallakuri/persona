@@ -331,6 +331,18 @@ Migration `20261215081824_pickup`, applied on 15 December 2026. Checked after: t
 - `app_site_status` is the one place that says what the app is told about a connection, and `app_state` and `app_connect` both use it. Two statuses are new. `signin_failed`: a sign-in started and kept no session, recorded or not. `signin_retry`: the sign-in was closed as `process_ended` with no start marked, and can be asked for again. A new connection that no sign-in was asked for and no welcome started is `not_connected`, so the app offers Connect. `new` now means that a sign-in was asked for or started and has not ended.
 - `supabase/tests/test_pickup.py` tests it against the throwaway Postgres, with the other two files in that folder.
 
+## Whose login is saved for a real site (step Y)
+
+Migration `PENDING_own_login.sql`. Not applied to the project yet.
+
+- A welcome signs in with the login saved for the site. For a practice site that is a test account. For a real site it is one person's own account, and a welcome for anybody else would keep that person's session in another user's connection.
+- `site_login_owners (site, user_id, added_by, added_at)` says whose login is saved for a real site: one user for a site. A founder writes the row by hand, in SQL, after that person saved their own login. The service role reads it and nobody but the database owner writes it. It goes with the user's account and with the site's registry row. A row for a practice site changes nothing.
+- `site_login_is_for(site, user_id)` is the one question: true for a practice site, and for a real site only for the user the row names. Service role only.
+- `connection_signin_started` asks it before it gives the start mark, for a pickup's welcome and for one run by hand. A welcome types nothing without the mark, so a real login is typed only for the user it belongs to, and a row that was taken away stops a sign-in that was already asked for or handed out. The refusal says `the login saved for this site is not this user's`.
+- `app_connect`, `pickup_claim` and `app_state` ask the same question in place of "is a practice site". A real site is listed in the app only for the user the row names. `app_connect` refuses everybody else with the words it uses for a site that does not exist.
+- Nothing else changed in the four functions. A site still has to be approved, with read addresses and hosts, before a connection is opened.
+- `supabase/tests/test_pickup.py` tests it (11 tests), and `test_app_door.py` counts the table among those that hold a user's rows and go with the account.
+
 ## eBay (step M)
 
 Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.
