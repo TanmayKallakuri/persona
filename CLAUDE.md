@@ -24,6 +24,10 @@
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
     put in an error or passed to a model, and a value of the login is never kept as one.
+    On a site that is not a practice site the saved login is one person's own account. A
+    welcome starts there, and a dream reads there, only for the user `site_login_owners`
+    names for the site. Only a founder writes that table and says which sites are
+    practice sites. Coding agents never do either.
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
