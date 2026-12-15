@@ -36,13 +36,34 @@ describe('parseState', () => {
         { site: 'amazon', status: 'signed_in', paused: false },
         { site: 'ebay', status: 'needs_sign_in', paused: true },
       ],
-      dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1 },
+      dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0 },
+      name: null,
     });
   });
 
+  test('reads the name a site showed and what the dream kept', () => {
+    const state = parseState({
+      sites: [],
+      name: '  Jane \n  Doe ',
+      dream: { status: 'finished', started_at: null, finished_at: null, sites: 1, sites_read: 1, items_kept: 12 },
+    });
+    expect(state.name).toBe('Jane Doe');
+    expect(state.dream?.itemsKept).toBe(12);
+  });
+
+  test('what is not a short line of text is no name, and what is not a count is none kept', () => {
+    for (const name of [undefined, null, 7, '', '   ', 'x'.repeat(61), 'Jane\u0007Doe', ['Jane'], { first: 'Jane' }]) {
+      expect(parseState({ sites: [], name }).name).toBeNull();
+    }
+    expect(parseState({ sites: [], name: 'x'.repeat(60) }).name).toBe('x'.repeat(60));
+    for (const kept of [undefined, null, -1, 1.5, '12', [12]]) {
+      expect(parseState({ sites: [], dream: { status: 'finished', sites: 1, sites_read: 1, items_kept: kept } }).dream?.itemsKept).toBe(0);
+    }
+  });
+
   test('no dream is null', () => {
-    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null });
-    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null });
+    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null });
+    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null });
   });
 
   test('a status the app does not know is unknown, not an error', () => {
@@ -51,7 +72,7 @@ describe('parseState', () => {
       dream: { status: 'napping', started_at: 'soon', finished_at: 7, sites: -1, sites_read: 1.5 },
     });
     expect(state.sites).toEqual([{ site: 'amazon', status: 'unknown', paused: false }]);
-    expect(state.dream).toEqual({ status: 'unknown', startedAt: null, finishedAt: null, sites: 0, sitesRead: 0 });
+    expect(state.dream).toEqual({ status: 'unknown', startedAt: null, finishedAt: null, sites: 0, sitesRead: 0, itemsKept: 0 });
   });
 
   test('a time with more digits than a phone reads is cut, and more sites read than there are is not shown', () => {
@@ -60,7 +81,7 @@ describe('parseState', () => {
       dream: { status: 'finished', started_at: '2026-12-12T20:00:00.123456+00:00', finished_at: '2026-12-13T08:00:00.9+00:00', sites: 2, sites_read: 9 },
     });
     expect(state.dream).toEqual({
-      status: 'finished', startedAt: '2026-12-12T20:00:00.123+00:00', finishedAt: '2026-12-13T08:00:00.9+00:00', sites: 2, sitesRead: 2,
+      status: 'finished', startedAt: '2026-12-12T20:00:00.123+00:00', finishedAt: '2026-12-13T08:00:00.9+00:00', sites: 2, sitesRead: 2, itemsKept: 0,
     });
   });
 

@@ -1,10 +1,42 @@
 import type { Dream, Site } from '../src/door';
 import {
-  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine, when,
+  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine,
+  welcomeLines, when,
 } from '../src/words';
 
 const site = (status: Site['status'], paused = false): Site => ({ site: 'amazon', status, paused });
-const dream = (more: Partial<Dream>): Dream => ({ status: 'open', startedAt: null, finishedAt: null, sites: 2, sitesRead: 1, ...more });
+const dream = (more: Partial<Dream>): Dream => ({ status: 'open', startedAt: null, finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0, ...more });
+
+test('a finished dream earns a greeting that says only what is true today', () => {
+  const finished = dream({ status: 'finished', sites: 3, sitesRead: 2, itemsKept: 12 });
+  expect(welcomeLines('Jane Doe', finished)).toEqual({
+    title: 'Welcome, Jane',
+    read: 'Persona finished a dream. It read 2 sites and found 12 things you bought.',
+    next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
+    note: 'Persona does not act for you yet.',
+  });
+  // One of each is said as one.
+  expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 1 }))?.read).toBe(
+    'Persona finished a dream. It read 1 site and found 1 thing you bought.',
+  );
+  // Nothing kept: nothing is said about it.
+  expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 0 }))?.read).toBe('Persona finished a dream. It read 1 site.');
+});
+
+test('the greeting uses the first name, and none when none is known', () => {
+  const finished = dream({ status: 'finished' });
+  expect(welcomeLines('  Mary   Ann  Smith ', finished)?.title).toBe('Welcome, Mary');
+  for (const name of [null, '', '   ']) expect(welcomeLines(name, finished)?.title).toBe('Welcome');
+  // A title is not a first name. A name that is only a title is used as it is.
+  expect(welcomeLines('Dr. Jane Doe', finished)?.title).toBe('Welcome, Jane');
+  expect(welcomeLines('Dr.', finished)?.title).toBe('Welcome, Dr.');
+});
+
+test('there is no greeting without a finished dream that read something', () => {
+  expect(welcomeLines('Jane', null)).toBeNull();
+  for (const status of ['open', 'stopped', 'unknown'] as const) expect(welcomeLines('Jane', dream({ status }))).toBeNull();
+  expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 0 }))).toBeNull();
+});
 
 test('a site has a name people know, or its key with a capital', () => {
   expect(siteName('ebay')).toBe('eBay');

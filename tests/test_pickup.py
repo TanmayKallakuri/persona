@@ -719,6 +719,8 @@ class EndpointTest(unittest.TestCase):
         self.assertIn("p_claim: value('claim')", text[start : text.index("break", start)])
         claim = text.index("case 'claim':")
         self.assertIn("p_signin_sites: value('signin_sites')", text[claim : text.index("break", claim)])
+        name = text.index("case 'connection_account_name':")
+        self.assertIn("p_connection_id: value('connection_id'), p_name: value('name')", text[name : text.index("break", name)])
 
 
 class EnvLoginStoreTest(unittest.TestCase):

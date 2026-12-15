@@ -20,6 +20,7 @@ const RESTING: State = {
     { site: 'fandango', status: 'signed_in', paused: true },
   ],
   dream: null,
+  name: null,
 };
 /** The same with nothing on its way: no sign-in is being made for any site. */
 const SETTLED: State = {
@@ -28,7 +29,12 @@ const SETTLED: State = {
 };
 const DREAMING: State = {
   ...RESTING,
-  dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0 },
+  dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0, itemsKept: 0 },
+};
+const FINISHED: State = {
+  ...SETTLED,
+  dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 12 },
+  name: 'Jane Doe',
 };
 
 function setUp(first: State | DoorError = RESTING) {
@@ -73,6 +79,40 @@ beforeEach(() => {
 afterEach(() => {
   jest.restoreAllMocks();
   jest.useRealTimers();
+});
+
+test('after a finished dream the screen greets the user by name and says what is true today', async () => {
+  const { door, ended } = setUp(FINISHED);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  // The greeting is the screen's heading, with the first name the site showed.
+  expect(screen.getByRole('header', { name: 'Welcome, Jane' })).toBeOnTheScreen();
+  expect(screen.queryByText('Persona')).toBeNull();
+  expect(screen.getByText('Persona finished a dream. It read 1 site and found 12 things you bought.')).toBeOnTheScreen();
+  expect(screen.getByText('What you can do now')).toBeOnTheScreen();
+  expect(screen.getByText('\u2022 Start another dream 24 hours after the last one began. It keeps what is new.')).toBeOnTheScreen();
+  expect(screen.getByText('\u2022 Connect more sites as they are added.')).toBeOnTheScreen();
+  expect(screen.getByText('Persona does not act for you yet.')).toBeOnTheScreen();
+  // The rest of the screen is as it was: the last dream, and the sites.
+  expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
+  expect(screen.getByText('Amazon')).toBeOnTheScreen();
+  // The family name is not on the screen.
+  expect(screen.queryByText(/Doe/)).toBeNull();
+});
+
+test('with no name the greeting has none, and with no finished dream there is no greeting', async () => {
+  const { door, ended } = setUp({ ...FINISHED, name: null });
+  const view = await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByRole('header', { name: 'Welcome' })).toBeOnTheScreen();
+  await view.unmount();
+
+  for (const dream of [null, { ...FINISHED.dream!, status: 'stopped' as const }, { ...FINISHED.dream!, sitesRead: 0, itemsKept: 0 }]) {
+    const other = setUp({ ...FINISHED, dream });
+    const shown = await render(<Home door={other.door} onSessionEnded={other.ended} />);
+    expect(screen.getByRole('header', { name: 'Persona' })).toBeOnTheScreen();
+    expect(screen.queryByText('What you can do now')).toBeNull();
+    expect(screen.queryByText(/Welcome/)).toBeNull();
+    await shown.unmount();
+  }
 });
 
 test('the sites are shown with what each needs', async () => {
@@ -167,7 +207,7 @@ test('a refusal is said in plain words and the screen stays', async () => {
 });
 
 test('with no site signed in the start button is off and says why', async () => {
-  const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null });
+  const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null, name: null });
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
   expect(screen.getByText('Dreaming needs a site you are signed in to.')).toBeOnTheScreen();
@@ -255,7 +295,7 @@ test('an older reply that comes late does not replace a newer one', async () => 
     jest.advanceTimersByTime(30_000);
   });
   // The user pulls, and that newer read says the dream is finished.
-  const finished: State = { ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1 } };
+  const finished: State = { ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 0 } };
   door.state.mockImplementationOnce(async () => finished);
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
@@ -369,6 +409,7 @@ test('a sign-in that did not finish can be asked for again, and one that failed 
       { site: 'bestbuy', status: 'signin_retry', paused: true },
     ],
     dream: null,
+    name: null,
   });
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(screen.getByText('The sign-in did not finish. You can try again.')).toBeOnTheScreen();
@@ -457,7 +498,7 @@ test('a second read that fails too leaves the error and the way to try again', a
 });
 
 test('with no site to connect the screen says so', async () => {
-  const { door, ended } = setUp({ sites: [], dream: null });
+  const { door, ended } = setUp({ sites: [], dream: null, name: null });
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(screen.getByText('No sites are available yet.')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
@@ -586,7 +627,7 @@ test('the cards come in softly when the first state arrives, and the light more 
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(fades()).toEqual([250, 600]);
   // The dream ends: the cards come back the way they first came.
-  door.state.mockResolvedValueOnce({ ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1 } });
+  door.state.mockResolvedValueOnce({ ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 0 } });
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
   expect(fades()).toEqual([250, 600, 250]);

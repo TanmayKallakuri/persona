@@ -202,6 +202,14 @@ class DreamStore:
             raise DreamStoreError(200, "the reply does not say the claim was checked")
         return reply
 
+    def connection_account_name(self, connection_id: str, name: str) -> None:
+        """Store the name the site shows for the signed-in account. Sent once, by the
+        welcome, after a sign-in whose session was kept. The name is never printed and is
+        in no error: an error holds the endpoint's own words."""
+        reply = self._object({"op": "connection_account_name", "connection_id": connection_id, "name": name}, "stored")
+        if reply["stored"] is not True:
+            raise DreamStoreError(200, "the reply does not say the name was stored")
+
     def connection_signin(
         self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None
     ) -> dict:

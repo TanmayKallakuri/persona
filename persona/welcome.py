@@ -38,6 +38,7 @@ from persona.browser import (
     open_page,
     signin_browser,
 )
+from persona.account_name import read_account_name
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, host_of
@@ -126,11 +127,14 @@ def run_welcome(
     out: Callable[[str], Any] = print,
     wait: Callable[[float], Any] = time.sleep,
     claim: str | None = None,
+    read_name: Callable = read_account_name,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
     claim is given by a pickup: the name of the handing-out this welcome is for. The
-    backend then lets it start only while that is the current one and no pass was made."""
+    backend then lets it start only while that is the current one and no pass was made.
+    After a sign-in the site confirmed, the name the site shows for the account is read
+    from the page and stored with the connection. It is never printed."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -163,6 +167,7 @@ def run_welcome(
     outcome: str | None = None
     kept = False  # Kernel confirmed the save and the kept session starts on a blank tab
     steps: list[dict] = []
+    name: str | None = None  # the name the site shows for the account, when one was read
     started = False  # the backend took the start mark: from here on the login may be typed
     refused: DreamStoreError | None = None  # the backend did not take the start mark
     stopped: BaseException | None = None  # the welcome is being stopped from outside
@@ -181,6 +186,19 @@ def run_welcome(
                     if started:
                         signed = signin(signin_page, login, host_of(SITES[site]))
                         outcome, steps = signed.outcome, signed.steps
+                        if outcome == SIGNED_IN:
+                            # While the page is still the site's. A name that cannot be
+                            # read changes nothing about the sign-in.
+                            try:
+                                name = read_name(signin_page, site, host_of(SITES[site]))
+                            except Exception:
+                                name = None
+                            # A site that shows the username where a name is expected:
+                            # a value of the login is never kept as a name.
+                            if isinstance(name, str) and name.casefold() in (
+                                login.username.casefold(), login.password.casefold()
+                            ):  # fmt: skip
+                                name = None
                         left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.
@@ -238,4 +256,14 @@ def run_welcome(
         out("The site is now stopped for this user. Only a founder clears a stop.")
     if stopped is not None:
         raise stopped
+    if outcome == SIGNED_IN:
+        # Only now: the session is kept and recorded. The name itself is never printed.
+        if not isinstance(name, str) or not name:
+            out("Account name: not read")
+        else:
+            try:
+                store.connection_account_name(connection_id, name)
+                out("Account name: stored")
+            except DreamStoreError as error:
+                out(f"Account name: not stored (the dream endpoint replied {error.status})")
     return 0 if outcome == SIGNED_IN else 1

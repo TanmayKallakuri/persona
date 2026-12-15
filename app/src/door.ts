@@ -20,8 +20,11 @@ export type Dream = {
   finishedAt: string | null;
   sites: number;
   sitesRead: number;
+  /** What the dream's reading kept, as a number. */
+  itemsKept: number;
 };
-export type State = { sites: Site[]; dream: Dream | null };
+/** `name`: what a signed-in site shows as the name of the user's account. Null: not known. */
+export type State = { sites: Site[]; dream: Dream | null; name: string | null };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -84,13 +87,24 @@ function time(value: unknown): string | null {
   return Number.isNaN(Date.parse(text)) ? null : text;
 }
 
+const MAX_NAME = 60;
+
+/** A name as the app shows it: one short line. Anything else is no name. */
+function nameOf(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/\s+/g, ' ').trim();
+  // eslint-disable-next-line no-control-regex
+  if (text.length < 1 || text.length > MAX_NAME || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  return text;
+}
+
 /** The state as the app uses it. Anything the app does not know is read as unknown, and a
  * reply that is not a state at all is an error. */
 export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -111,9 +125,10 @@ export function parseState(value: unknown): State {
       finishedAt: time(d.finished_at),
       sites: count(d.sites),
       sitesRead: Math.min(count(d.sites_read), count(d.sites)),
+      itemsKept: count(d.items_kept),
     };
   }
-  return { sites, dream };
+  return { sites, dream, name: nameOf(reply.name) };
 }
 
 export type Door = {

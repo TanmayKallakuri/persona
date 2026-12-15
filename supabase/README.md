@@ -133,6 +133,7 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `connection_open` | `user_id`, `site` | Makes the user's connection to the site, or returns the one there is. Refused for a site that is not approved or is stopped |
 | `connection_signin_started` | `connection_id`, and `claim` from a pickup's welcome | Marks that a welcome is about to type the login. Refused while the site is stopped or another welcome is at work on the connection, and for a claim that is no longer current or already had its pass. Sent by the welcome only, once |
 | `connection_signin` | `connection_id`, `run_id`, `outcome`, and optionally `trace_steps` | Records what a welcome sign-in ended with. Sent by the welcome only |
+| `connection_account_name` | `connection_id`, `name` | Stores the name the site shows for the signed-in account, for the app's greeting. Refused for a connection that is not signed in and for a text that is not a name. Sent by the welcome only, once, after the kept session is recorded |
 | `kept_sessions_pending` | `after` | The Kernel profiles queued for deletion, 100 at a time |
 | `kept_session_done` | `id` | Marks one queued profile as deleted at Kernel |
 | `claim` | `signin_sites`: the sites the caller holds a usable login for | Hands out one piece of work the app asked for and marks it as taken: `{"work": {"kind": "welcome", "user_id", "site", "claim"}}`, `{"work": {"kind": "dream", "dream_id", "user_id"}}`, or `{"work": null}` when nothing waits. A welcome is handed out only for a site in the list. Sent by a pickup only |
@@ -309,6 +310,15 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 - `kept_sessions_pending(after)` and `kept_session_done(id)` are for the runner, through the `dream` endpoint's ops of the same names. They run for the service role only. The read gives 100 entries at a time, oldest first, above the id it is given. An entry cannot be marked done in its first hour.
 - `supabase/tests/test_app_door.py` tests all of it against a throwaway Postgres built from `supabase/tests/bootstrap.sql` and the migration files. It is run by hand and is not one of the three suites.
 
+## What the app's greeting needs (step X)
+
+Migration `20261215094232_welcome`, applied on 15 December 2026. Checked after: the two function bodies in the project have the same md5 as the ones in the file; the column and its length check are there; `anon` runs neither function, `authenticated` runs `app_state` and not `connection_account_name`, and the service role runs both. No name was stored when this was written: the one connection signed in from the app had its welcome before this step.
+
+- `account_connections` gets `account_name`: the name the site shows for the signed-in account, at most 60 characters. It goes when the connection goes, and with everything else when the user deletes everything.
+- `connection_account_name(connection_id, name)` stores it, for the service role only, through the `dream` endpoint's op of the same name. Runs of blanks become one. It refuses a text that is empty, longer than 60, or holds a digit, an at sign or a control character (`not a name`), and a connection that is missing or not signed in. The welcome holds the name to letters and a few marks before it sends it.
+- `app_state` gives `name`: the account name of the caller's newest connection that is signed in and has one, or null. It is the first thing a signed-in user is shown that was read from a site, and it is their own. In `dream` it gives `items_kept`: the sum of what the dream's reading jobs that ended `done` counted as kept. A count that is not a number is passed over.
+- `supabase/tests/test_app_door.py` tests it.
+
 ## Work that waits for a pickup (step V)
 
 Migration `20261215081824_pickup`, applied on 15 December 2026. Checked after: the six function bodies in the project have the same md5 as the ones in the file; the six columns and the two indexes are there; `anon` can run none of the six functions, `authenticated` can run the three `app_` ones and no other, and the service role can run `pickup_claim` and `connection_signin_started`. Before it, the project held one connection that was new with no outcome: the app shows it as not connected until Connect is tapped. No pickup had taken work when this was written.
@@ -465,7 +475,7 @@ After the migration was applied: the six function bodies in the database match t
 - The legacy keys were turned off in the dashboard on 12 December 2026, under Settings, API Keys, where they can be turned back on. The dashboard's list of connected apps held one app, the Claude connector, and it works with them off. After the switch all three functions answered as before. The dashboard says a disabled key is refused in the `apikey` header and stays valid as a JWT, so retiring the old tokens fully means rotating the JWT secret. That is not done.
 - One secret key for each function was considered and left out. Every function is handed every key in `SUPABASE_SECRET_KEYS`, so a key of its own would not keep one function's key from another.
 - The functions are deployed from the repo's files with the Supabase CLI, not pasted: `supabase functions deploy <name> --project-ref <ref> --no-verify-jwt --use-api`.
-- One exception: version 6 of `dream` (15 December 2026, the ops `claim` and `connection_signin_started`) was deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
+- One exception: versions 6 and 7 of `dream` (15 December 2026: the ops `claim` and `connection_signin_started`, then `connection_account_name`) were deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
 
 ## Deployment notes
 
