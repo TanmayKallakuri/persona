@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 2:20 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 2:39 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2274,6 +2274,55 @@ pastes the two values, presses Bulk save, and says "saved". I never see either v
 
 **Console quirk:** typing "/" in a field jumps to the console's search box. Set a field
 that holds an address with `form_input`, not by typing.
+
+### Google secrets are in, step Y is in review (2:39 pm, 15 December)
+
+**His words:** 2:28 pm "i pressed createand it gave me a client ID". 2:30 pm "shoudl i
+click bulk svae on supabase", then "okay saved, can u check".
+
+**Google client:** he pressed Create and pasted both values himself. Supabase's Edge
+Function Secrets list shows `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, both updated
+15 Dec 22:30:32 UTC (read by name through the page's text, values never seen). Not known:
+whether the two were pasted the right way round. The first sign-in will tell. One Chrome
+tab of mine is still open on Google's client page (his to close; the secret may be on it,
+so I do not look at it).
+
+**Step Y: pull request 44** (draft), branch `step-y`, worktree `/tmp/y`, head `53b9ba1`.
+SQL only, migration `PENDING_own_login.sql`, nothing applied.
+- `site_login_owners (site, user_id, added_by, added_at)`: whose login is saved for a
+  real site. Written by the database owner only.
+- `site_login_is_for(site, user)`: the one question. Asked by `connection_signin_started`
+  (before the start mark), `connection_open`, `app_connect`, `pickup_claim`, `app_state`.
+- Reading: a trigger on `site_login_owners` sets signed-in connections of users the row
+  does not name to `needs_sign_in` (`site_login_cut`).
+- `site_registry.practice`: only the database owner sets it (trigger refuses
+  `service_role`, `authenticated`, `anon`); practice to real cuts connections.
+- Rule 10 gained three sentences (a rule change: needs his eye).
+- Checks at `53b9ba1`: `supabase/tests` 57 + 32 + 23, `tests` 736, 49 of 49 planted
+  faults (`/tmp/faults_y.py`), the five re-declared functions differ from the live ones
+  only in the lines that ask the question. GitHub was green on the first commit
+  `cb8f39f`; not yet looked at for `53b9ba1`.
+- Claude Code review 1 (on `cb8f39f`): "merge", two should-fixes, both done in `53b9ba1`.
+  Review 2 started 2:5x pm on the Mac, report at
+  `~/Developer/persona-review-v/out/review-step-y2.txt`.
+- Live steps it needs, on his word: merge 44; apply the migration (then rename the file).
+
+**Next: step Z, Connect Google** (branch from `step-y`). Shape decided:
+- Edge Function `google`: `GET /google/start?state=` redirects to Google;
+  `GET /google/callback` exchanges the code on the server, keeps the refresh token in
+  Supabase Vault (`supabase_vault` 0.3.2 is installed, 0 secrets, `vault.create_secret`
+  and `vault.decrypted_secrets` usable by the service role), and redirects to the app
+  with a one-time link code, never a token; `POST /google` with the ingest token gives
+  the pipeline a short-lived access token.
+- The link code closes the hole where somebody else's browser finishes a sign-in that
+  the attacker's user began: the connection only becomes active when the app, signed in
+  as the user who began, hands the code back (`app_google_finish`).
+- Scopes for the one consent: `openid email profile`, Calendar events read, Gmail read.
+- App: `expo-web-browser` `openAuthSessionAsync` (system browser), return address made
+  with `Linking.createURL`. Both packages have to be added to `app/package.json`.
+- Rules 16 and 17 name four `app_` functions: they become six, plus the one address the
+  app opens in the browser. A rule change.
+- Mac battery 36% at 2:5x pm, not on power.
 
 ## Roles
 
