@@ -311,7 +311,7 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 
 ## Work that waits for a pickup (step V)
 
-Migration `PENDING_pickup.sql`. It is not applied to the project yet. When it is, the file takes its dated name and this section says what was checked.
+Migration `20261215081824_pickup`, applied on 15 December 2026. Checked after: the six function bodies in the project have the same md5 as the ones in the file; the six columns and the two indexes are there; `anon` can run none of the six functions, `authenticated` can run the three `app_` ones and no other, and the service role can run `pickup_claim` and `connection_signin_started`. Before it, the project held one connection that was new with no outcome: the app shows it as not connected until Connect is tapped. No pickup had taken work when this was written.
 
 - `account_connections` gets `signin_asked_at`, `signin_claimed_at`, `signin_claim` and `signin_started_at`, and `dreams` gets `runner_asked_at` and `runner_claimed_at`.
 - `app_connect` refuses a site that is not a practice site: the sign-in a pickup makes uses a login that is one for the site, not the user's own. Otherwise it asks for the sign-in: it sets `signin_asked_at` on a connection that is new and has no sign-in asked for, started or ended. One exception: a sign-in closed as `process_ended` with no start ever marked is asked for again, with the claim and the outcome cleared. `app_start_dream` sets `runner_asked_at` on the dream it opens. A connection or a dream made through the `dream` endpoint has neither mark.
@@ -465,6 +465,7 @@ After the migration was applied: the six function bodies in the database match t
 - The legacy keys were turned off in the dashboard on 12 December 2026, under Settings, API Keys, where they can be turned back on. The dashboard's list of connected apps held one app, the Claude connector, and it works with them off. After the switch all three functions answered as before. The dashboard says a disabled key is refused in the `apikey` header and stays valid as a JWT, so retiring the old tokens fully means rotating the JWT secret. That is not done.
 - One secret key for each function was considered and left out. Every function is handed every key in `SUPABASE_SECRET_KEYS`, so a key of its own would not keep one function's key from another.
 - The functions are deployed from the repo's files with the Supabase CLI, not pasted: `supabase functions deploy <name> --project-ref <ref> --no-verify-jwt --use-api`.
+- One exception: version 6 of `dream` (15 December 2026, the ops `claim` and `connection_signin_started`) was deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
 
 ## Deployment notes
 
