@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 8:46 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 8:52 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1430,9 +1430,9 @@ one-dream-a-day rule would refuse a real start for that account. To remove:
 `delete from public.dreams where id = '86afd045-5b0f-469a-b7cb-423bfc65cc82'` (a
 deletion of a row I made: still say so to him first).
 
-**Code: branch `step-t`, pull request 39 (draft), head `ab3334a`** (two commits:
-`f3df2d6`, `ab3334a`). Worktree `/tmp/t` with its own `npm ci`. Faults:
-`/tmp/faults_t.py`, 19 of 19 caught.
+**Code: branch `step-t`, pull request 39 (READY, mergeable), head `436e7a8`** (three
+commits: `f3df2d6`, `ab3334a`, `436e7a8`). Worktree `/tmp/t` with its own `npm ci`.
+Faults: `/tmp/faults_t.py`, 23 of 23 caught.
 - `app/src/Orb.tsx`: four wavy SVG rings (`wavyPath`) turning against each other round a
   glowing core; one 120 s lap and a 6.4 s breath, both on the native driver. Stands
   still for reduce motion and until the phone has answered.
@@ -1445,11 +1445,18 @@ deletion of a row I made: still say so to him first).
 - New library: `react-native-svg` 15.16.0, read from Expo 58's
   `bundledNativeModules.json` because `npx expo install` cannot reach `api.expo.dev`
   from the cloud workspace (not on the allowlist). Installed by number.
-- Checks: `tsc` clean, `npm test` 121 pass (12 suites). GitHub at 8:46 pm: app job green,
-  the two Python jobs running. Claude Code review on the Mac started 8:45 pm
-  (`out/review-step-t.txt`), not back yet.
+- Checks: `tsc` clean, `npm test` 122 pass (12 suites). GitHub green on all three jobs
+  for `436e7a8` (8:52 pm).
+- Claude Code review on the Mac (`out/review-step-t.txt`, on `ab3334a`): MERGE, no
+  must-fix, three should-fix, all fixed in `436e7a8`: a README line that implied
+  connecting a site had been checked without saying so (it had: he tapped Connect, and
+  the README now says it); the time left could be stale for one frame (`now` is now set
+  together with the state); an orb test that proved less than its name (it now checks
+  start, stop on leaving, stop on reduce motion, and the listener's removal). `436e7a8`
+  was NOT reviewed again.
 
-**Live on the Mac:** clone on `step-t` at `ab3334a`, `npm ci` done there (it installed
+**Live on the Mac:** clone on `step-t` at `436e7a8` (8:50 pm: "Ends in about 23 h 50
+min", correct for an 8:40:27 pm start), `npm ci` done there (it installed
 `react-native-svg`). Expo restarted: pid 57852, log `/tmp/persona-setup/expo3.log`. The
 simulator shows the dreaming screen: 8:41 pm "Ends in about 24 h", 8:46 pm "Ends in
 about 23 h 55 min" (start 8:40:27 pm, so correct). Stills 19 s apart show the rings
