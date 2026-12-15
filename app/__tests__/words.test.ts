@@ -1,5 +1,7 @@
 import type { Dream, Site } from '../src/door';
-import { canStartDream, dreamEnds, dreamLines, dreamProgress, errorLine, siteName, statusLine, when } from '../src/words';
+import {
+  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine, when,
+} from '../src/words';
 
 const site = (status: Site['status'], paused = false): Site => ({ site: 'amazon', status, paused });
 const dream = (more: Partial<Dream>): Dream => ({ status: 'open', startedAt: null, finishedAt: null, sites: 2, sitesRead: 1, ...more });
@@ -10,11 +12,38 @@ test('a site has a name people know, or its key with a capital', () => {
   expect(siteName('target')).toBe('Target');
 });
 
+const STATUSES = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const;
+
 test('every status has its own line, and a pause is said first', () => {
-  const lines = (['not_connected', 'new', 'signed_in', 'needs_sign_in', 'unknown'] as const).map((s) => statusLine(site(s)));
-  expect(new Set(lines).size).toBe(5);
+  const lines = STATUSES.map((s) => statusLine(site(s)));
+  expect(new Set(lines).size).toBe(STATUSES.length);
   expect(statusLine(site('signed_in'))).toBe('Signed in');
-  expect(statusLine(site('signed_in', true))).toMatch(/^Paused/);
+  // Whatever the status under it, a paused site says that it is paused and who stopped.
+  for (const status of STATUSES) {
+    expect(statusLine(site(status, true))).toBe('Paused. Persona hit a problem on this site and stopped reading it.');
+  }
+  // A sign-in the app asked for: on its way, not finished, failed.
+  expect(statusLine(site('new'))).toBe('Signing you in. This can take a few minutes.');
+  expect(statusLine(site('signin_retry'))).toBe('The sign-in did not finish. You can try again.');
+  expect(statusLine(site('signin_failed'))).toBe('Persona could not sign in to this site.');
+  expect(statusLine(site('needs_sign_in'))).toBe('Persona was signed out of this site.');
+});
+
+test('a sign-in can be asked for on a site that is not connected or whose sign-in did not finish', () => {
+  expect(connectLabel(site('not_connected'))).toBe('Connect Amazon');
+  expect(connectLabel(site('signin_retry'))).toBe('Try Amazon again');
+  for (const status of ['new', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const) {
+    expect(connectLabel(site(status))).toBeNull();
+  }
+  // A paused site waits for a founder: nothing can be asked for.
+  for (const status of STATUSES) expect(connectLabel(site(status, true))).toBeNull();
+});
+
+test('a sign-in is on its way while a site is new and not paused', () => {
+  expect(signingIn([site('signed_in'), site('new')])).toBe(true);
+  expect(signingIn([site('new', true)])).toBe(false);
+  expect(signingIn(STATUSES.filter((status) => status !== 'new').map((status) => site(status)))).toBe(false);
+  expect(signingIn([])).toBe(false);
 });
 
 test('every refusal has its own sentence and none is a backend message', () => {
@@ -27,6 +56,11 @@ test('every refusal has its own sentence and none is a backend message', () => {
   }
 });
 
+test('the two refusals about dreaming say what is so', () => {
+  expect(errorLine('one_dream_a_day')).toBe('One dream a day. The next can start 24 hours after the last one began.');
+  expect(errorLine('no_site_signed_in')).toBe('Dreaming needs a site you are signed in to.');
+});
+
 test('a moment is written in the phone\'s own time', () => {
   const local = new Date(2026, 11, 12, 21, 5); // 12 December 2026, 9:05 pm on this machine
   expect(when(local.toISOString())).toBe('12 Dec, 9:05 pm');
@@ -37,11 +71,15 @@ test('a moment is written in the phone\'s own time', () => {
 });
 
 test('the dream card says what is happening', () => {
-  expect(dreamLines(null).title).toBe('No dream yet');
-  const open = dreamLines(dream({ startedAt: new Date(2026, 11, 12, 21, 5).toISOString() }));
-  expect(open.title).toBe('Dreaming');
-  expect(open.detail).toBe('Started 12 Dec, 9:05 pm. 1 of 2 sites read so far. This takes about a day. You can close the app.');
-  expect(dreamLines(dream({ sites: 1, sitesRead: 0 })).detail).toMatch(/^0 of 1 site read so far\./);
+  expect(dreamLines(null)).toEqual({
+    title: 'No dream yet',
+    detail: 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.',
+  });
+  // An open dream has one sentence, the same one the dreaming screen shows.
+  const running = dream({ startedAt: new Date(2026, 11, 12, 21, 5).toISOString() });
+  expect(dreamLines(running)).toEqual({ title: 'Dreaming', detail: '1 of 2 sites read. You can close the app.' });
+  expect(dreamLines(running).detail).toBe(dreamProgress(running));
+  expect(dreamLines(dream({ sites: 1, sitesRead: 0 })).detail).toBe('0 of 1 site read. You can close the app.');
   const done = dreamLines(dream({ status: 'finished', finishedAt: new Date(2026, 11, 13, 8, 0).toISOString(), sitesRead: 2 }));
   expect(done).toEqual({ title: 'Last dream finished', detail: '13 Dec, 8:00 am. 2 of 2 sites read.' });
   expect(dreamLines(dream({ status: 'stopped' })).title).toBe('Last dream stopped early');
@@ -83,6 +121,32 @@ test('a dream whose start is not known gives no time left', () => {
 });
 
 test('what an open dream has read is said with the right word for one site', () => {
-  expect(dreamProgress(dream({ sites: 1, sitesRead: 0 }))).toBe('0 of 1 site read so far. You can close the app.');
-  expect(dreamProgress(dream({ sites: 3, sitesRead: 2 }))).toBe('2 of 3 sites read so far. You can close the app.');
+  expect(dreamProgress(dream({ sites: 1, sitesRead: 0 }))).toBe('0 of 1 site read. You can close the app.');
+  expect(dreamProgress(dream({ sites: 3, sitesRead: 2 }))).toBe('2 of 3 sites read. You can close the app.');
+});
+
+test('for a screen reader the time left is written out in words, one hour and one minute in the singular', () => {
+  const start = Date.UTC(2026, 11, 14, 20, 0, 0);
+  const open = dream({ startedAt: new Date(start).toISOString() });
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  /** What is shown and what is said, with this much of the day left. */
+  const left = (ms: number) => [dreamEnds(open, start + 24 * HOUR - ms), dreamEndsSpoken(open, start + 24 * HOUR - ms)];
+  expect(left(24 * HOUR)).toEqual(['Ends in about 24 h', 'Ends in about 24 hours']);
+  expect(left(23 * HOUR + 59 * MIN)).toEqual(['Ends in about 23 h 59 min', 'Ends in about 23 hours 59 minutes']);
+  expect(left(21 * HOUR + 21 * MIN)).toEqual(['Ends in about 21 h 21 min', 'Ends in about 21 hours 21 minutes']);
+  expect(left(11 * HOUR + MIN)).toEqual(['Ends in about 11 h 1 min', 'Ends in about 11 hours 1 minute']);
+  expect(left(HOUR + 11 * MIN)).toEqual(['Ends in about 1 h 11 min', 'Ends in about 1 hour 11 minutes']);
+  expect(left(HOUR + MIN)).toEqual(['Ends in about 1 h 1 min', 'Ends in about 1 hour 1 minute']);
+  expect(left(HOUR)).toEqual(['Ends in about 1 h', 'Ends in about 1 hour']);
+  expect(left(30 * MIN)).toEqual(['Ends in about 30 min', 'Ends in about 30 minutes']);
+  expect(left(MIN)).toEqual(['Ends in about 1 min', 'Ends in about 1 minute']);
+});
+
+test('a sentence with no time in it is said as it is shown', () => {
+  const start = Date.UTC(2026, 11, 14, 20, 0, 0);
+  const late = dream({ startedAt: new Date(start).toISOString() });
+  expect(dreamEndsSpoken(late, start + 30 * 60 * 60_000)).toBe('Taking longer than a day. Still dreaming.');
+  expect(dreamEndsSpoken(dream({ startedAt: null }), Date.now())).toBe('This takes about a day.');
+  expect(dreamEndsSpoken(dream({ startedAt: 'not a date' }), Date.now())).toBe('This takes about a day.');
 });

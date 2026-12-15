@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { AccessibilityInfo, Animated } from 'react-native';
 
 import { DoorError, type Door, type State } from '../src/door';
 import { Home } from '../src/screens/Home';
+import * as ui from '../src/ui';
 
-jest.mock('../src/Pulse', () => ({ Pulse: () => null }));
 jest.mock('../src/Orb', () => ({
   Orb: () => {
     const { View } = jest.requireActual('react-native');
@@ -19,6 +20,11 @@ const RESTING: State = {
     { site: 'fandango', status: 'signed_in', paused: true },
   ],
   dream: null,
+};
+/** The same with nothing on its way: no sign-in is being made for any site. */
+const SETTLED: State = {
+  ...RESTING,
+  sites: RESTING.sites.map((site) => (site.status === 'new' ? { ...site, status: 'signed_in' as const } : site)),
 };
 const DREAMING: State = {
   ...RESTING,
@@ -39,7 +45,35 @@ function setUp(first: State | DoorError = RESTING) {
   return { door, ended };
 }
 
-afterEach(() => jest.useRealTimers());
+/** A read that stays unanswered until the test answers it. */
+function held(door: jest.Mocked<Door>) {
+  let answer: (state: State) => void = () => undefined;
+  door.state.mockImplementationOnce(() => new Promise<State>((resolve) => (answer = resolve)));
+  return { answer: (state: State) => act(async () => answer(state)) };
+}
+
+/** What sits inside one element, top to bottom: each line's words, or the name a test gave it. */
+const inside = (element: ReturnType<typeof screen.getByText>) =>
+  element.children.map((part) => (typeof part === 'string' ? part : part.props.testID ?? part.props.children));
+
+/** Whether the pull's own spinner is turning. */
+const pulling = () => screen.getByTestId('home').props.refreshControl.props.refreshing;
+
+let said: jest.SpyInstance;
+let queued: jest.SpyInstance;
+beforeEach(() => {
+  said = jest.spyOn(AccessibilityInfo, 'announceForAccessibility');
+  said.mockClear();
+  // What is said with options is listed with the rest, in the order it was said.
+  queued = jest
+    .spyOn(AccessibilityInfo, 'announceForAccessibilityWithOptions')
+    .mockImplementation((text) => AccessibilityInfo.announceForAccessibility(text));
+  queued.mockClear();
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
 
 test('the sites are shown with what each needs', async () => {
   const { door, ended } = setUp();
@@ -47,8 +81,8 @@ test('the sites are shown with what each needs', async () => {
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
   expect(screen.getByText('Signed in')).toBeOnTheScreen();
   expect(screen.getByText('Not connected')).toBeOnTheScreen();
-  expect(screen.getByText('Connected. Waiting for your sign-in.')).toBeOnTheScreen();
-  expect(screen.getByText('Paused. Something went wrong on this site, so we stopped.')).toBeOnTheScreen();
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  expect(screen.getByText('Paused. Persona hit a problem on this site and stopped reading it.')).toBeOnTheScreen();
   // Only the site that is not connected has a connect button.
   expect(screen.getAllByRole('button', { name: /^Connect / })).toHaveLength(1);
   expect(screen.getByText('No dream yet')).toBeOnTheScreen();
@@ -80,7 +114,7 @@ test('while a dream runs the screen is the dream: the light, the time left, and 
   expect(screen.getByTestId('orb')).toBeOnTheScreen();
   expect(screen.getByText('Dreaming')).toBeOnTheScreen();
   expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
-  expect(screen.getByText('0 of 1 site read so far. You can close the app.')).toBeOnTheScreen();
+  expect(screen.getByText('0 of 1 site read. You can close the app.')).toBeOnTheScreen();
   expect(screen.queryByText('Your sites')).toBeNull();
   expect(screen.queryByText('Amazon')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
@@ -127,7 +161,7 @@ test('a refusal is said in plain words and the screen stays', async () => {
   door.startDream.mockRejectedValueOnce(new DoorError('one_dream_a_day'));
   await render(<Home door={door} onSessionEnded={ended} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('One dream a day. Try again tomorrow.');
+  expect(screen.getByRole('alert')).toHaveTextContent('One dream a day. The next can start 24 hours after the last one began.');
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
   expect(ended).not.toHaveBeenCalled();
 });
@@ -136,14 +170,14 @@ test('with no site signed in the start button is off and says why', async () => 
   const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null });
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
-  expect(screen.getByText('Sign in to a site first. Dreaming reads the sites you are signed in to.')).toBeOnTheScreen();
+  expect(screen.getByText('Dreaming needs a site you are signed in to.')).toBeOnTheScreen();
 });
 
 test('a call the backend did not take as signed in asks the app to look at the session', async () => {
   const { door, ended } = setUp(new DoorError('sign_in_first'));
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(ended).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('alert')).toHaveTextContent('We could not confirm your account. Try again.');
+  expect(screen.getByRole('alert')).toHaveTextContent('Persona could not confirm your account. Try again.');
 });
 
 test('a parent that hands over a new function does not start a new read', async () => {
@@ -182,8 +216,10 @@ test('no quiet look goes out while a pull is running, so its reply is the one sh
     jest.advanceTimersByTime(60_000);
   });
   expect(door.state).toHaveBeenCalledTimes(2);
+  expect(pulling()).toBe(true);
   await act(async () => finish({ ...DREAMING, dream: { ...DREAMING.dream!, sites: 2, sitesRead: 1 } }));
-  expect(screen.getByText('1 of 2 sites read so far. You can close the app.')).toBeOnTheScreen();
+  expect(pulling()).toBe(false);
+  expect(screen.getByText('1 of 2 sites read. You can close the app.')).toBeOnTheScreen();
   // The looks go on once it is done.
   await act(async () => {
     jest.advanceTimersByTime(30_000);
@@ -232,8 +268,14 @@ test('no connection is said, and nothing made up is shown', async () => {
   const { door, ended } = setUp(new DoorError('offline'));
   await render(<Home door={door} onSessionEnded={ended} />);
   expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
+  // The screen does not know the dream or the sites, so it says nothing about either.
   expect(screen.queryByRole('button', { name: 'Start dreaming' })).toBeNull();
-  expect(screen.getByText('Pull down to load.')).toBeOnTheScreen();
+  expect(screen.queryByText('No dream yet')).toBeNull();
+  expect(screen.queryByText('Your sites')).toBeNull();
+  expect(screen.queryByLabelText('Loading')).toBeNull();
+  // The one thing to tap is the way to read again.
+  expect(screen.getAllByRole('button')).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
 });
 
 test('while a dream runs the state is read again every half minute, and not otherwise', async () => {
@@ -264,10 +306,288 @@ test('while a dream runs the state is read again every half minute, and not othe
   expect(screen.queryByRole('alert')).toBeNull();
   await screen.unmount();
 
-  const resting = setUp(RESTING);
+  // With no dream and no sign-in on its way, nobody is at work and nothing is asked again.
+  const resting = setUp(SETTLED);
   await render(<Home door={resting.door} onSessionEnded={resting.ended} />);
   await act(async () => {
     jest.advanceTimersByTime(120_000);
   });
   expect(resting.door.state).toHaveBeenCalledTimes(1);
+});
+
+test('while a sign-in is on its way the state is read again, and the site changes without a pull', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(RESTING); // walmart is being signed in
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  await act(async () => {
+    jest.advanceTimersByTime(61_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(3);
+  // The sign-in is done: the line changes by itself, and the watching ends with it.
+  door.state.mockImplementation(async () => SETTLED);
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(4);
+  expect(screen.queryByText('Signing you in. This can take a few minutes.')).toBeNull();
+  expect(screen.getAllByText('Signed in')).toHaveLength(2);
+  await act(async () => {
+    jest.advanceTimersByTime(120_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(4);
+  // A sign-in that is on its way is not a dream: a screen reader is not told one started.
+  expect(said).not.toHaveBeenCalled();
+});
+
+test('connecting a site shows the sign-in as on its way and starts the watching', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(SETTLED);
+  door.connect.mockImplementationOnce(async () => {
+    door.state.mockImplementation(async () => ({
+      ...SETTLED,
+      sites: SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const } : site)),
+    }));
+  });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: /eBay/ })).toBeNull(); // nothing more to ask for
+  expect(door.state).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    jest.advanceTimersByTime(31_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(3);
+});
+
+test('a sign-in that did not finish can be asked for again, and one that failed cannot', async () => {
+  const { door, ended } = setUp({
+    sites: [
+      { site: 'ebay', status: 'signin_retry', paused: false },
+      { site: 'walmart', status: 'signin_failed', paused: false },
+      { site: 'target', status: 'needs_sign_in', paused: false },
+      { site: 'bestbuy', status: 'signin_retry', paused: true },
+    ],
+    dream: null,
+  });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('The sign-in did not finish. You can try again.')).toBeOnTheScreen();
+  expect(screen.getByText('Persona could not sign in to this site.')).toBeOnTheScreen();
+  expect(screen.getByText('Persona was signed out of this site.')).toBeOnTheScreen();
+  expect(screen.getByText('Signing in again from the app is not built yet.')).toBeOnTheScreen();
+  // One button besides the dream's: the retry of the one site that may be retried.
+  expect(screen.getAllByRole('button')).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: /Walmart|Target|Best Buy|^Connect / })).toBeNull();
+  await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
+  expect(door.connect).toHaveBeenCalledWith('ebay');
+  expect(door.state).toHaveBeenCalledTimes(2);
+});
+
+test('before the first reply the screen only waits: it does not say there is no dream, and offers nothing to tap', async () => {
+  const { door, ended } = setUp();
+  const first = held(door);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('Persona')).toBeOnTheScreen();
+  expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
+  expect(screen.queryByText('No dream yet')).toBeNull();
+  expect(screen.queryByText('Your sites')).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+  // One spinner, not two: the pull's own stays away during the first read.
+  expect(pulling()).toBe(false);
+  await first.answer(RESTING);
+  expect(screen.queryByLabelText('Loading')).toBeNull();
+  expect(screen.getByText('No dream yet')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeEnabled();
+  expect(door.state).toHaveBeenCalledTimes(1);
+});
+
+test('the screen waits from its very first frame: no button is drawn before the read has begun', async () => {
+  const drawn = jest.spyOn(ui, 'Button');
+  const { door, ended } = setUp();
+  const first = held(door);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
+  expect(drawn).not.toHaveBeenCalled();
+  await first.answer(RESTING);
+  expect(drawn).toHaveBeenCalled();
+});
+
+test('a screen opened while a dream runs goes from waiting to the light, with no dream card between', async () => {
+  const { door, ended } = setUp();
+  const first = held(door);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
+  expect(screen.queryByText('No dream yet')).toBeNull();
+  await first.answer(DREAMING);
+  expect(screen.getByTestId('orb')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Loading')).toBeNull();
+});
+
+test('a first read that failed shows the error and a way to try again, which reads again and shows the sites', async () => {
+  const { door, ended } = setUp(new DoorError('offline'));
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
+  expect(door.state).toHaveBeenCalledTimes(1);
+  // While the second read runs the screen waits again, and the old error is gone.
+  const second = held(door);
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  expect(door.state).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(pulling()).toBe(false);
+  await second.answer(RESTING);
+  expect(screen.getByText('Amazon')).toBeOnTheScreen();
+  expect(screen.getByText('Your sites')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  expect(screen.queryByLabelText('Loading')).toBeNull();
+});
+
+test('a second read that fails too leaves the error and the way to try again', async () => {
+  const { door, ended } = setUp(new DoorError('offline'));
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  expect(door.state).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  expect(screen.queryByText('No dream yet')).toBeNull();
+});
+
+test('with no site to connect the screen says so', async () => {
+  const { door, ended } = setUp({ sites: [], dream: null });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('No sites are available yet.')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
+});
+
+test('the time left is shown short and said to a screen reader in whole words', async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
+  const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T19:59:00Z' } });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('Ends in about 23 h 59 min').props.accessibilityLabel).toBe('Ends in about 23 hours 59 minutes');
+  expect(screen.getByLabelText('Ends in about 23 hours 59 minutes')).toBeOnTheScreen();
+  // The spoken line moves on with the one shown.
+  await act(async () => {
+    jest.advanceTimersByTime(60_000);
+  });
+  expect(screen.getByText('Ends in about 23 h 58 min').props.accessibilityLabel).toBe('Ends in about 23 hours 58 minutes');
+});
+
+test('the lines under the light are centred, so that one that wraps does not sit to the left', async () => {
+  const { door, ended } = setUp(DREAMING);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  for (const line of ['Dreaming', 'This takes about a day.', '0 of 1 site read. You can close the app.']) {
+    expect(screen.getByText(line)).toHaveStyle({ textAlign: 'center' });
+  }
+});
+
+test('an error while a dream runs is shown under what was read, and the light stays', async () => {
+  const { door, ended } = setUp(DREAMING);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  door.state.mockRejectedValueOnce(new DoorError('offline'));
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
+  expect(screen.getByTestId('orb')).toBeOnTheScreen();
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+  expect(screen.queryByRole('button')).toBeNull();
+  // The light first, then the three lines, then the error: it does not push the light down.
+  expect(inside(screen.getByTestId('orb').parent!)).toEqual([
+    'orb',
+    'Dreaming',
+    'This takes about a day.',
+    '0 of 1 site read. You can close the app.',
+    'No connection. Check the internet and try again.',
+  ]);
+});
+
+test('a screen reader is told once when a dream starts, and not again at every look', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp();
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(said).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(screen.getByTestId('orb')).toBeOnTheScreen();
+  expect(said.mock.calls).toEqual([['Dreaming']]);
+  // Queued, so that it is not lost while the focus leaves the button that is gone.
+  expect(queued.mock.calls).toEqual([['Dreaming', { queue: true }]]);
+  door.state.mockImplementation(async () => ({ ...DREAMING, dream: { ...DREAMING.dream!, sites: 2, sitesRead: 1 } }));
+  await act(async () => {
+    jest.advanceTimersByTime(91_000);
+  });
+  expect(door.state).toHaveBeenCalledTimes(4);
+  expect(screen.getByText('1 of 2 sites read. You can close the app.')).toBeOnTheScreen();
+  expect(said.mock.calls).toEqual([['Dreaming']]);
+});
+
+test('a screen opened while a dream runs tells a screen reader so, once', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(DREAMING);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await act(async () => {
+    jest.advanceTimersByTime(61_000);
+  });
+  expect(said.mock.calls).toEqual([['Dreaming']]);
+});
+
+test('an error is said to a screen reader, on the resting screen and on the dreaming one', async () => {
+  const { door, ended } = setUp();
+  door.startDream.mockRejectedValueOnce(new DoorError('one_dream_a_day'));
+  await render(<Home door={door} onSessionEnded={ended} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(said.mock.calls).toEqual([['One dream a day. The next can start 24 hours after the last one began.']]);
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  door.state.mockRejectedValueOnce(new DoorError('offline'));
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(said.mock.calls.map(([text]) => text)).toEqual([
+    'One dream a day. The next can start 24 hours after the last one began.',
+    'Dreaming',
+    'No connection. Check the internet and try again.',
+  ]);
+});
+
+test('the titles are headings, and a site is read with its status as one thing', async () => {
+  const { door, ended } = setUp();
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getAllByRole('header').map((heading) => heading.props.children)).toEqual(['Persona', 'Your sites']);
+  // Name and status share one stop. The card itself is not one, or its button could not be reached.
+  const pairs = [
+    ['No dream yet', 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.'],
+    ['Amazon', 'Signed in'],
+    ['eBay', 'Not connected'],
+  ];
+  for (const [name, status] of pairs) {
+    const pair = screen.getByText(name).parent!;
+    expect(pair.props.accessible).toBe(true);
+    expect(inside(pair)).toEqual([name, status]);
+  }
+  expect(screen.getByRole('button', { name: 'Connect eBay' })).toBeEnabled();
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(screen.getAllByRole('header').map((heading) => heading.props.children)).toEqual(['Dreaming']);
+});
+
+test('the cards come in softly when the first state arrives, and the light more slowly when a dream starts', async () => {
+  const timing = jest.spyOn(Animated, 'timing');
+  /** How long each fade started so far takes. */
+  const fades = () => timing.mock.calls.map(([, config]) => config.duration);
+  const { door, ended } = setUp();
+  const first = held(door);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(fades()).toEqual([]);
+  await first.answer(RESTING);
+  expect(fades()).toEqual([250]);
+  // A pull that brings the same screen back does not fade it in again.
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(door.state).toHaveBeenCalledTimes(2);
+  expect(fades()).toEqual([250]);
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(fades()).toEqual([250, 600]);
+  // The dream ends: the cards come back the way they first came.
+  door.state.mockResolvedValueOnce({ ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1 } });
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
+  expect(fades()).toEqual([250, 600, 250]);
 });

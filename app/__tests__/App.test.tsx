@@ -1,11 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import { Animated, StyleSheet } from 'react-native';
 
 import App from '../App';
 import { configFromBuild } from '../src/config';
 import { makeClient } from '../src/supabase';
+import { colors, CONTROL_HEIGHT, space, type } from '../src/theme';
 
-jest.mock('../src/Pulse', () => ({ Pulse: () => null }));
 jest.mock('../src/Orb', () => ({ Orb: () => null }));
 jest.mock('../src/supabase', () => ({ makeClient: jest.fn() }));
 jest.mock('../src/config', () => ({ configFromBuild: jest.fn() }));
@@ -28,8 +29,9 @@ const SESSION = { user: { id: 'made-up' } };
 const STATE = { sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null };
 const NOT_SIGNED_IN = { data: null, error: { message: 'permission denied for function app_state', code: '42501' }, status: 401 };
 const NONE_STORED = { data: { session: null }, error: null };
-const ACCOUNT_DOUBTED = 'We could not confirm your account. Try again.';
-const OUT_OF_REACH = 'The account on this phone can no longer be reached. You can start a new one.';
+const ACCOUNT_DOUBTED = 'Persona could not confirm your account. Try again.';
+const OUT_OF_REACH = 'This phone lost its account and cannot get it back. You can start a new one.';
+const DELETED = 'Your account is deleted.';
 const NOT_READ = 'Persona could not open your account just now. Check the internet and try again.';
 const MARK = 'persona.account_made';
 
@@ -76,7 +78,14 @@ function setUp(held: Reply | Error = { data: { session: SESSION }, error: null }
 afterEach(async () => {
   await AsyncStorage.clear();
   jest.clearAllMocks();
+  jest.restoreAllMocks();
 });
+
+/** The scrolling view an element sits in, if it sits in one. */
+function scroller(element: ReturnType<typeof screen.getByText>) {
+  for (let at: typeof element | null = element; at; at = at.parent) if (at.type === 'RCTScrollView') return at;
+  return null;
+}
 
 test('a build with no backend says so and makes no client', async () => {
   jest.mocked(configFromBuild).mockReturnValue('missing');
@@ -140,7 +149,7 @@ test('a phone that had an account and holds none now says so, and makes a new on
   expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
   expect(client.rpc).not.toHaveBeenCalled();
-  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start a new account' }));
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
   expect(screen.getByText('eBay')).toBeOnTheScreen();
 });
@@ -151,7 +160,7 @@ test('a session that is back in reach when a new account is asked for is used, a
   await render(<App />);
   expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
   client.auth.getSession.mockResolvedValueOnce({ data: { session: SESSION }, error: null });
-  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start a new account' }));
   expect(screen.getByText('eBay')).toBeOnTheScreen();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
 });
@@ -161,7 +170,7 @@ test('a phone that cannot be asked for its session when a new account is asked f
   const { client } = setUp(NONE_STORED);
   await render(<App />);
   client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: { message: 'made-up failure', status: 0 } });
-  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start a new account' }));
   expect(screen.getByRole('alert')).toHaveTextContent(NOT_READ);
   client.auth.getSession.mockRejectedValueOnce(new Error('made-up storage failure'));
   await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
@@ -176,7 +185,7 @@ test('a stored session that cannot be read is not called gone, and is not replac
   await render(<App />);
   expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Start again' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start a new account' })).toBeNull();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
   expect(client.rpc).not.toHaveBeenCalled();
   // The next read works: the account was there all along.
@@ -196,7 +205,7 @@ test('a session that could not be renewed at the start is not taken for no sessi
   await act(async () => tell(null, 'INITIAL_SESSION'));
   expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
-  expect(screen.queryByRole('button', { name: 'Start again' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start a new account' })).toBeNull();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
 });
 
@@ -207,9 +216,108 @@ test('nothing is made while the mark is still being read', async () => {
   await render(<App />);
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
   expect(screen.queryByRole('button')).toBeNull();
+  // The screen is not left blank for as long as that takes.
+  expect(screen.getByLabelText('Opening Persona')).toBeOnTheScreen();
   await act(async () => finish('1'));
   expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Opening Persona')).toBeNull();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('while the phone is asked for its session a waiting sign is shown, and nothing is made', async () => {
+  let finish: (reply: Reply) => void = () => undefined;
+  const { client } = setUp();
+  client.auth.getSession.mockImplementationOnce(() => new Promise<Reply>((resolve) => (finish = resolve)));
+  await render(<App />);
+  expect(screen.getByLabelText('Opening Persona')).toBeOnTheScreen();
+  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByText(NOT_READ)).toBeNull();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+  expect(client.rpc).not.toHaveBeenCalled();
+  await act(async () => finish({ data: { session: SESSION }, error: null }));
+  expect(screen.queryByLabelText('Opening Persona')).toBeNull();
+  expect(screen.getByText('eBay')).toBeOnTheScreen();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('the waiting sign comes in late, so a quick start shows nothing, and stops when it leaves', async () => {
+  const real = Animated.timing;
+  const stops: jest.SpyInstance[] = [];
+  const timing = jest.spyOn(Animated, 'timing').mockImplementation((...args: Parameters<typeof Animated.timing>) => {
+    const made = real(...args);
+    stops.push(jest.spyOn(made, 'stop'));
+    return made;
+  });
+  let finish: (reply: Reply) => void = () => undefined;
+  const { client } = setUp();
+  client.auth.getSession.mockImplementationOnce(() => new Promise<Reply>((resolve) => (finish = resolve)));
+  await render(<App />);
+  const box = screen.getByLabelText('Opening Persona').parent;
+  // It starts clear and in the middle of the screen. Only after 400 ms does it fade in.
+  expect(box).toHaveStyle({ opacity: 0, flex: 1, alignItems: 'center', justifyContent: 'center' });
+  expect(screen.getByLabelText('Opening Persona')).toHaveProp('color', colors.dim);
+  expect(timing).toHaveBeenCalledTimes(1);
+  expect(timing.mock.calls[0][1]).toEqual({ toValue: 1, duration: 200, delay: 400, useNativeDriver: true });
+  expect(stops[0]).not.toHaveBeenCalled();
+  await act(async () => finish({ data: { session: SESSION }, error: null }));
+  expect(screen.queryByLabelText('Opening Persona')).toBeNull();
+  expect(stops[0]).toHaveBeenCalledTimes(1);
+});
+
+test('trying again keeps the sentence on the screen, with a busy button, while the phone is asked', async () => {
+  await AsyncStorage.setItem(MARK, '1');
+  const { client } = setUp(new Error('made-up storage failure'));
+  await render(<App />);
+  expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Try again' })).not.toBeBusy();
+  let finish: (reply: Reply) => void = () => undefined;
+  client.auth.getSession.mockImplementationOnce(() => new Promise<Reply>((resolve) => (finish = resolve)));
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  // The screen does not go blank, and does not change to the waiting sign.
+  expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
+  expect(screen.queryByLabelText('Opening Persona')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeBusy();
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeDisabled();
+  // A second tap while the phone is asked asks nothing more.
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  expect(client.auth.getSession).toHaveBeenCalledTimes(2);
+  // The read fails again: the sentence stays and the button can be pressed again.
+  await act(async () => finish({ data: { session: null }, error: { message: 'made-up failure', status: 0 } }));
+  expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Try again' })).not.toBeBusy();
+  expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start a new account' })).toBeNull();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+  // The next read works: the account was there all along.
+  client.auth.getSession.mockResolvedValueOnce({ data: { session: SESSION }, error: null });
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  expect(screen.getByText('eBay')).toBeOnTheScreen();
+  expect(screen.queryByText(NOT_READ)).toBeNull();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('a read asked for again that finds no session says the account is out of reach, and makes none', async () => {
+  await AsyncStorage.setItem(MARK, '1');
+  const { client } = setUp(new Error('made-up storage failure'));
+  await render(<App />);
+  client.auth.getSession.mockResolvedValueOnce(NONE_STORED);
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+  expect(screen.queryByText(NOT_READ)).toBeNull();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('the "could not open" view scrolls, so large text cannot push its button off the screen', async () => {
+  setUp(new Error('made-up storage failure'));
+  await render(<App />);
+  const view = scroller(screen.getByText(NOT_READ));
+  expect(view).not.toBeNull();
+  expect(scroller(screen.getByRole('button', { name: 'Try again' }))).toBe(view);
+  expect(StyleSheet.flatten(view?.props.contentContainerStyle)).toEqual({
+    flexGrow: 1, justifyContent: 'center', padding: space.l, gap: space.m,
+  });
 });
 
 test('a session the library ends while it could not be read is said to be out of reach', async () => {
@@ -317,7 +425,7 @@ test('the account tab says where the account lives and offers no signing out', a
   const { client } = setUp();
   await render(<App />);
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
-  expect(screen.getByText('Your account lives on this phone')).toBeOnTheScreen();
+  expect(screen.getByText('Only this phone can open your account')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
   expect(client.auth.signOut).not.toHaveBeenCalled();
 });
@@ -332,11 +440,11 @@ test('deleting everything says so, ends the session of this phone, and makes a n
   await fireEvent.press(screen.getByRole('button', { name: 'Delete everything' }));
   expect(client.rpc.mock.calls.map(([name]) => name)).toEqual(['app_state', 'app_delete_everything']);
   expect(client.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
-  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  expect(screen.getByText(DELETED)).toBeOnTheScreen();
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
   expect(await AsyncStorage.getItem(MARK)).toBeNull();
-  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start a new account' }));
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(2);
   // The new account opens on the home screen, not on the tab the old one was left on.
   expect(screen.getByText('eBay')).toBeOnTheScreen();
@@ -362,7 +470,7 @@ test('a token renewed while everything is being deleted does not change what the
   });
   await render(<App />);
   await deleteEverything(client);
-  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  expect(screen.getByText(DELETED)).toBeOnTheScreen();
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
 });
 
@@ -372,13 +480,13 @@ test('a deleted account whose session the phone could not remove is not brought 
   client.auth.signOut.mockResolvedValueOnce({ error: null });
   await render(<App />);
   await deleteEverything(client);
-  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  expect(screen.getByText(DELETED)).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: 'Delete everything' })).toBeNull();
   // A late word from the library about the old session changes nothing.
   await act(async () => tell(SESSION, 'TOKEN_REFRESHED'));
-  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
+  expect(screen.getByText(DELETED)).toBeOnTheScreen();
   // Starting again makes a new account. The old session is not taken for one.
-  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start a new account' }));
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
   expect(screen.getByText('eBay')).toBeOnTheScreen();
 });
@@ -393,8 +501,8 @@ test('a new account started while the old sign-out is still running keeps its sc
   });
   await render(<App />);
   await deleteEverything(client);
-  expect(screen.getByText('Everything is deleted.')).toBeOnTheScreen();
-  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  expect(screen.getByText(DELETED)).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('button', { name: 'Start a new account' }));
   expect(screen.getByText('eBay')).toBeOnTheScreen();
   // Even when the look after the sign-out read the phone before the new session was stored.
   client.auth.getSession.mockResolvedValueOnce(NONE_STORED);
@@ -402,4 +510,49 @@ test('a new account started while the old sign-out is still running keeps its sc
   expect(screen.getByText('eBay')).toBeOnTheScreen();
   expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
+});
+
+test('the open tab says it is selected and the other does not, before and after switching', async () => {
+  setUp();
+  await render(<App />);
+  expect(screen.getByRole('tab', { name: 'Home' })).toBeSelected();
+  expect(screen.getByRole('tab', { name: 'Account' })).not.toBeSelected();
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  expect(screen.getByRole('tab', { name: 'Account' })).toBeSelected();
+  expect(screen.getByRole('tab', { name: 'Home' })).not.toBeSelected();
+  await fireEvent.press(screen.getByRole('tab', { name: 'Home' }));
+  expect(screen.getByRole('tab', { name: 'Home' })).toBeSelected();
+  expect(screen.getByRole('tab', { name: 'Account' })).not.toBeSelected();
+});
+
+test('the open tab is marked by a line and a colour, and the other tab keeps the room for the line', async () => {
+  setUp();
+  await render(<App />);
+  const shown = (name: string, on: boolean) => {
+    const tab = screen.getByRole('tab', { name });
+    expect(tab).toHaveStyle({ minHeight: CONTROL_HEIGHT, borderTopWidth: 2, borderTopColor: on ? colors.accent : 'transparent' });
+    const label = within(tab).getByText(name);
+    expect(label).toHaveStyle({ ...type.body, fontWeight: '600', color: on ? colors.accent : colors.dim });
+    expect(label).toHaveProp('maxFontSizeMultiplier', 3);
+  };
+  shown('Home', true);
+  shown('Account', false);
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  shown('Home', false);
+  shown('Account', true);
+  // The two tabs are said to be one set of tabs.
+  expect(screen.getByRole('tab', { name: 'Home' }).parent).toHaveProp('accessibilityRole', 'tabbar');
+  expect(screen.getByRole('tab', { name: 'Account' }).parent).toBe(screen.getByRole('tab', { name: 'Home' }).parent);
+});
+
+test('a tab shows that it is being pressed', async () => {
+  setUp();
+  await render(<App />);
+  const tab = screen.getByRole('tab', { name: 'Home' });
+  const touch = { nativeEvent: { pageX: 0, pageY: 0, timestamp: 0 }, persist: () => undefined, currentTarget: { measure: () => undefined } };
+  expect(tab).not.toHaveStyle({ opacity: 0.6 });
+  await fireEvent(tab, 'responderGrant', touch);
+  expect(tab).toHaveStyle({ opacity: 0.6 });
+  await fireEvent(tab, 'responderRelease', touch);
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Home' })).not.toHaveStyle({ opacity: 0.6 }));
 });

@@ -1,13 +1,14 @@
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import type { Auth } from '../auth';
 import { DoorError, type Door } from '../door';
-import { colors, space } from '../theme';
+import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, Problem } from '../ui';
 import { errorLine } from '../words';
 
 const WORD = 'DELETE';
+const ASK = `Type ${WORD} to confirm`;
 
 export function Account(props: {
   door: Pick<Door, 'deleteEverything'>;
@@ -41,32 +42,44 @@ export function Account(props: {
 
   return (
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <Text style={styles.title}>Account</Text>
+      <Text accessibilityRole="header" style={styles.title}>
+        Account
+      </Text>
       <Card>
-        <Text style={styles.cardTitle}>Your account lives on this phone</Text>
-        <Text style={styles.dim}>
-          Persona has no sign-up and no password. If you delete the app or change phones, this account cannot be reached
-          again.
-        </Text>
+        <View style={styles.words}>
+          <Text accessibilityRole="header" style={styles.cardTitle}>
+            Only this phone can open your account
+          </Text>
+          <Text style={styles.dim}>
+            Persona has no sign-up and no password. What it learns is stored online, and only this phone can open it. If
+            you delete the app or change phones, you cannot get this account back, so use Delete everything first.
+          </Text>
+        </View>
       </Card>
 
       <Card>
-        <Text style={styles.cardTitle}>Delete everything</Text>
-        <Text style={styles.dim}>
-          This deletes your account, everything Persona learned about you, and the sign-ins it keeps for your sites. It
-          cannot be undone.
-        </Text>
+        <View style={styles.words}>
+          <Text accessibilityRole="header" style={styles.cardTitle}>
+            Delete everything
+          </Text>
+          <Text style={styles.dim}>
+            This deletes your account and everything Persona learned about you. The sign-ins it keeps for your sites are
+            removed later. It cannot be undone.
+          </Text>
+        </View>
+        {/* Said in a line of its own: a placeholder is gone at the first letter. */}
+        {/* For the eye. A screen reader hears the same words as the field's label, once. */}
+        <Text accessible={false} style={styles.dim}>{ASK}</Text>
         <TextInput
-          accessibilityLabel={`Type ${WORD} to confirm`}
+          accessibilityLabel={ASK}
           autoCapitalize="characters"
           autoCorrect={false}
           onChangeText={setTyped}
-          placeholder={`Type ${WORD} to confirm`}
+          placeholder={WORD}
           placeholderTextColor={colors.dim}
           style={styles.input}
           value={typed}
         />
-        <Problem text={problem} />
         <Button
           label="Delete everything"
           onPress={() => void deleteEverything()}
@@ -74,6 +87,8 @@ export function Account(props: {
           busy={busy}
           disabled={typed.trim() !== WORD}
         />
+        {/* Below the button, so that an error does not push it out from under the finger. */}
+        <Problem text={problem} />
       </Card>
     </ScrollView>
   );
@@ -81,11 +96,13 @@ export function Account(props: {
 
 const styles = StyleSheet.create({
   content: { padding: space.l, gap: space.m },
-  title: { color: colors.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.5 },
-  cardTitle: { color: colors.text, fontSize: 18, fontWeight: '600' },
-  dim: { color: colors.dim, fontSize: 15, lineHeight: 21 },
+  title: { ...type.title, color: colors.text, fontWeight: '700', letterSpacing: -0.5 },
+  words: { gap: space.xs },
+  cardTitle: { ...type.lead, color: colors.text, fontWeight: '600' },
+  dim: { ...type.body, color: colors.dim },
+  // The size of the lead text with no line height of its own: one line, held in the middle.
   input: {
-    minHeight: 50, borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.background,
-    color: colors.text, fontSize: 17, paddingHorizontal: space.m,
+    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, borderWidth: 1, borderColor: colors.dim,
+    backgroundColor: colors.background, color: colors.text, fontSize: type.lead.fontSize, paddingHorizontal: space.m,
   },
 });

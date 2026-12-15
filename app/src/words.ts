@@ -17,14 +17,18 @@ export function siteName(key: string): string {
 }
 
 export function statusLine(site: Site): string {
-  if (site.paused) return 'Paused. Something went wrong on this site, so we stopped.';
+  if (site.paused) return 'Paused. Persona hit a problem on this site and stopped reading it.';
   switch (site.status) {
     case 'signed_in':
       return 'Signed in';
     case 'new':
-      return 'Connected. Waiting for your sign-in.';
+      return 'Signing you in. This can take a few minutes.';
+    case 'signin_retry':
+      return 'The sign-in did not finish. You can try again.';
+    case 'signin_failed':
+      return 'Persona could not sign in to this site.';
     case 'needs_sign_in':
-      return 'Needs you to sign in again';
+      return 'Persona was signed out of this site.';
     case 'not_connected':
       return 'Not connected';
     default:
@@ -36,15 +40,15 @@ export function errorLine(code: DoorCode): string {
   switch (code) {
     case 'sign_in_first':
       // The app says so by itself when the phone's session is really gone.
-      return 'We could not confirm your account. Try again.';
+      return 'Persona could not confirm your account. Try again.';
     case 'not_approved':
       return 'This site is not available yet.';
     case 'site_stopped':
       return 'This site is paused.';
     case 'one_dream_a_day':
-      return 'One dream a day. Try again tomorrow.';
+      return 'One dream a day. The next can start 24 hours after the last one began.';
     case 'no_site_signed_in':
-      return 'Sign in to a site first.';
+      return 'Dreaming needs a site you are signed in to.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
@@ -72,18 +76,10 @@ export function dreamLines(dream: Dream | null): { title: string; detail: string
   if (!dream) {
     return {
       title: 'No dream yet',
-      detail: 'Persona learns from your accounts while you are away. A dream takes about a day.',
+      detail: 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.',
     };
   }
-  const started = when(dream.startedAt);
-  if (dream.status === 'open') {
-    return {
-      title: 'Dreaming',
-      detail:
-        `${started ? `Started ${started}. ` : ''}${sitesRead(dream)} so far. ` +
-        'This takes about a day. You can close the app.',
-    };
-  }
+  if (dream.status === 'open') return { title: 'Dreaming', detail: dreamProgress(dream) };
   const finished = when(dream.finishedAt);
   if (dream.status === 'finished') {
     return { title: 'Last dream finished', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
@@ -110,12 +106,33 @@ export function dreamEnds(dream: Dream, now: number): string {
   return `Ends in about ${span}`;
 }
 
+/** The same sentence for a screen reader, with "h" and "min" as the words they stand for. */
+export function dreamEndsSpoken(dream: Dream, now: number): string {
+  return dreamEnds(dream, now)
+    .replace(/(\d+) h\b/, (_, hours: string) => `${hours} ${hours === '1' ? 'hour' : 'hours'}`)
+    .replace(/(\d+) min\b/, (_, minutes: string) => `${minutes} ${minutes === '1' ? 'minute' : 'minutes'}`);
+}
+
 /** What an open dream has read so far. */
 export function dreamProgress(dream: Dream): string {
-  return `${sitesRead(dream)} so far. You can close the app.`;
+  return `${sitesRead(dream)}. You can close the app.`;
 }
 
 /** Whether a dream may be started from what the app can see. The backend decides. */
+/** Whether the app may ask for a sign-in to this site, and what the button says. Null:
+ * there is nothing to ask for. */
+export function connectLabel(site: Site): string | null {
+  if (site.paused) return null;
+  if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
+  if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  return null;
+}
+
+/** A sign-in is on its way for one of the sites, so the state is worth another look soon. */
+export function signingIn(sites: Site[]): boolean {
+  return sites.some((site) => site.status === 'new' && !site.paused);
+}
+
 export function canStartDream(sites: Site[], dream: Dream | null): boolean {
   if (dream?.status === 'open') return false;
   return sites.some((site) => site.status === 'signed_in' && !site.paused);
