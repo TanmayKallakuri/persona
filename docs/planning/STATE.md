@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 4:41 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 4:36 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1128,7 +1128,7 @@ It is not in the repository and was not written into any reply. The file is git-
 and the clone is clean. This changes what I said at 4:15 pm, that the line was his to
 paste. The legacy anon key is disabled in the project. Simulator download: 26% at 4:23 pm.
 
-### App sign-in is BLOCKED on Supabase's email settings (4:41 pm, 14 December)
+### App sign-in is BLOCKED on Supabase's email settings (4:36 pm, 14 December)
 
 Phoenix asked what values the email settings need, then: "lets set it up use computer use
 to set it up please". Done through Claude in Chrome (the dashboard is a website). NOTHING
