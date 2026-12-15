@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Auth } from '../auth';
-import { colors, space } from '../theme';
+import { colors, space, type } from '../theme';
 import { Button, Problem } from '../ui';
 
 /** What the app shows while the phone has no account.
@@ -31,30 +31,37 @@ export function Start({ auth, notice }: { auth: Pick<Auth, 'start'>; notice: str
     if (notice === null) void start();
   }, [notice, start]);
 
+  // It scrolls, so that large text cannot push the button off the screen.
   return (
-    <View style={styles.screen}>
+    <ScrollView alwaysBounceVertical={false} contentContainerStyle={styles.screen}>
       <View style={styles.top}>
-        <Text style={styles.name}>Persona</Text>
+        <Text accessibilityRole="header" style={styles.name}>
+          Persona
+        </Text>
         <Text style={styles.lede}>It learns how you do things, so it can do them for you.</Text>
       </View>
       <View style={styles.form}>
         {notice ? <Text style={styles.notice}>{notice}</Text> : null}
         <Problem text={problem} />
         {notice || problem ? (
-          <Button label={problem ? 'Try again' : 'Start again'} onPress={() => void start()} busy={busy} />
+          <Button label={problem ? 'Try again' : 'Start a new account'} onPress={() => void start()} busy={busy} />
         ) : (
-          <ActivityIndicator accessibilityLabel="Starting" color={colors.text} />
+          <ActivityIndicator accessibilityLabel="Starting" color={colors.text} style={styles.spinner} />
         )}
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, padding: space.l, justifyContent: 'center', gap: space.xl },
+  screen: { flexGrow: 1, padding: space.l, justifyContent: 'center', gap: space.xl },
   top: { gap: space.s },
-  name: { color: colors.text, fontSize: 40, fontWeight: '700', letterSpacing: -0.5 },
-  lede: { color: colors.dim, fontSize: 17, lineHeight: 24 },
-  form: { gap: space.m },
-  notice: { color: colors.text, fontSize: 17, lineHeight: 24 },
+  name: { ...type.title, color: colors.text, fontWeight: '700', letterSpacing: -0.5 },
+  lede: { ...type.lead, color: colors.dim },
+  // As tall as an error line, the gap and a button, so that swapping the spinner for them
+  // does not make the block jump.
+  form: { gap: space.m, minHeight: 87 },
+  notice: { ...type.lead, color: colors.text },
+  // On the same left edge as the text.
+  spinner: { alignSelf: 'flex-start' },
 });
