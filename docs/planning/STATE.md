@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 12:26 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 12:54 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1893,6 +1893,38 @@ are gone from the session). Everything left needs it:
 
 The throwaway Postgres here had stopped (start it with the `pg_ctl` line in the summary
 before the SQL tests).
+
+### The pickup is LIVE on Modal; the staged dream is deleted; waiting for his tap on Connect (12:54 am, 15 December)
+
+- 12:46 am he wrote "try again noq": the Mac was back on the bridge (on battery, 66%).
+- The Mac clone is on `main` at `bc4b121` (app closed first, then checkout and pull).
+- `modal deploy deploy/modal_app.py` from the Mac at 12:47 am: app `persona-pickup`,
+  function `pickup`, deployed in 86 seconds (the worker's image step took 51 seconds).
+  Log: `/tmp/persona-setup/modal-deploy.log` on the Mac. The app page is
+  modal.com/apps/personatesting01/main/deployed/persona-pickup.
+- First runs: 12:50:32 and 12:52:31 am, each printed "Nothing waits." So the secret's
+  names load as config, the `dream` function's version 6 answers the op `claim`, and
+  `pickup_claim` runs on the live database. Read runs with
+  `~/.local/bin/modal app logs persona-pickup --timestamps --search "waits"` (the plain
+  log command prints the build log and ends).
+- The staged dream `86afd045-5b0f-469a-b7cb-423bfc65cc82` was deleted at 12:53 am (one
+  row, it had no jobs; 11 dreams left, none open). Told him.
+- The app was reopened on main: Home shows "No dream yet", Start dreaming greyed out,
+  "Practice store, Not connected", and the button "Connect Practice store"
+  (`/tmp/persona-setup/home-main.png` on the Mac).
+- 12:53 am I told him to tap Connect. At 12:54:32 am the connection of the app's
+  anonymous user (`fcac293c`) was still new, not asked.
+
+**What to look at after the tap:** `account_connections` for that user (asked, claimed,
+started, outcome, status) and Modal's log ("Took a welcome.", then the welcome's two
+lines). A first real welcome from `EnvLoginStore` has never run: if it ends in anything
+but `signed_in`, read the outcome and the stop before doing anything, and do not run it
+again (rule 14, rule 15).
+
+**Still open after that:** Modal's usage page for the cost of a start every two minutes;
+remove `~/Developer/persona-review-v` on the Mac; `claude auth login` on the Mac before
+17 December; whether `.env.handoff` on Windows is deleted; the decisions listed under
+"Product decisions to bring to him".
 
 ## Roles
 
