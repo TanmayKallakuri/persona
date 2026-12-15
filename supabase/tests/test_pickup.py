@@ -11,6 +11,7 @@ import json
 import sys
 import unittest
 import uuid
+from pathlib import Path
 
 import psycopg
 
@@ -631,6 +632,49 @@ class Pickup(unittest.TestCase):
         )
         self.back_to_owner()
         self.assertEqual(self.status_in_database(first), "needs_sign_in")
+
+    def test_a_profile_whose_connection_is_gone_is_never_given_to_a_new_one(self):
+        gone, next_user = self.new_user(), self.new_user()
+        self.owns(gone)
+        self.signed_in(gone, "shop-d")
+        old = self.profile_of(gone, "shop-d")
+        self.db.execute("delete from auth.users where id = %s", (gone,))  # the account goes, its rows with it
+        self.assertEqual(self.one("select count(*) from public.kept_session_deletions where profile_name = %s", old), 1)
+        # The pipeline's role can mark the deletion done without doing it. The name stays taken.
+        self.db.execute("set local role service_role")
+        self.db.execute("update public.kept_session_deletions set done_at = now() where profile_name = %s", (old,))
+        self.back_to_owner()
+        for role in ("service_role", None):
+            for site in ("shop-a", "shop-d"):
+                with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                    if role:
+                        self.db.execute(f"set local role {role}")
+                    self.db.execute(
+                        "insert into public.account_connections (user_id, site, profile_name, status) values (%s, %s, %s, 'signed_in')",
+                        (next_user, site, old),
+                    )
+                self.assertIn("this profile belonged to a connection that is gone", str(caught.exception), (role, site))
+        # A connection of its own, with a profile of its own, is made as before.
+        self.assertEqual(self.open_as_pipeline(next_user, "shop-a")["status"], "new")
+
+    def test_connections_signed_in_before_the_migration_are_cut_once_when_it_is_applied(self):
+        (migration,) = (Path(__file__).resolve().parent.parent / "migrations").glob("*own_login.sql")
+        text = migration.read_text(encoding="utf-8")
+        last = [line for line in text.splitlines() if line and not line.startswith("--")][-1]
+        self.assertEqual(last, "select public.site_login_cut(s.site) from public.site_registry s where not s.practice;")
+        named, early = self.new_user(), self.new_user()
+        # As things were before: rows put in with the triggers off.
+        self.db.execute("alter table public.site_login_owners disable trigger site_login_owners_cut")
+        self.owns(named)
+        self.db.execute("alter table public.site_login_owners enable trigger site_login_owners_cut")
+        for user, site in ((named, "shop-d"), (early, "shop-d"), (early, "shop-c"), (early, "shop-a")):
+            self.signed_in(user, site)
+        self.db.execute(last)
+        self.assertEqual(
+            [self.status_in_database(named), self.status_in_database(early), self.status_in_database(early, "shop-c"),
+             self.status_in_database(early, "shop-a")],
+            ["signed_in", "needs_sign_in", "needs_sign_in", "signed_in"],
+        )  # fmt: skip
 
     def test_the_owner_of_the_table_is_let_through_without_being_a_superuser(self):
         """On Supabase the owner of the tables, postgres, is not a superuser. Here the role

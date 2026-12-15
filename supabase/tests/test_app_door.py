@@ -675,17 +675,20 @@ class Door(unittest.TestCase):
         for function in ("kept_sessions_pending()", "kept_sessions_pending(5)", "kept_session_done(1)"):
             self.refused(user, f"select public.{function}", "permission denied")
 
-    def test_a_profile_name_queued_again_is_open_again(self):
+    def test_a_profile_name_that_was_queued_is_never_given_to_a_new_connection(self):
         user = self.new_user()
         _, name = self.connect_site(user, "shop-a")
         self.db.execute("delete from public.account_connections where user_id = %s", (user,))
         self.db.execute("update public.kept_session_deletions set done_at = now() where profile_name = %s", (name,))
         self.assertEqual(self.queued([name]), 0)
-        self.db.execute(
-            "insert into public.account_connections (user_id, site, profile_name) values (%s, 'shop-a', %s)", (user, name)
-        )
-        self.db.execute("delete from public.account_connections where user_id = %s", (user,))
-        self.assertEqual(self.queued([name]), 1)
+        # Marked done or not, the name stays taken (step Y): its kept session may still
+        # be at Kernel, and a new connection under that name would be handed it.
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.db.execute(
+                "insert into public.account_connections (user_id, site, profile_name) values (%s, 'shop-a', %s)", (user, name)
+            )
+        self.assertIn("this profile belonged to a connection that is gone", str(caught.exception))
+        self.assertEqual(self.queued([name]), 0)
 
 
 if __name__ == "__main__":
