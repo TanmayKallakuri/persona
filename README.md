@@ -82,7 +82,25 @@ The phone app holds an account made with Supabase Auth and calls the backend as 
 
 A signed-in user can read no table directly: not their events, their traits, the trace or the site records. Nobody is shown the persona.
 
-A dream the app opens waits until a runner picks it up. Today that is a founder's laptop: `python scripts/dream.py --user <uuid> --dream <id>`.
+### The pickup
+
+What the app asks for waits in the database until a pickup takes it. A tap on Connect asks for a sign-in, and a tap on Start dreaming opens a dream.
+
+```
+python scripts/pickup.py              # take what waits now, then end
+python scripts/pickup.py --every 60   # keep looking, every 60 seconds
+```
+
+A pickup asks the `dream` endpoint for one piece of work at a time (the op `claim`). The database marks the piece as taken in the same transaction and never hands it out again. For a sign-in the pickup runs `scripts/welcome.py`, and for a dream `scripts/dream.py --dream`, each in a process of its own, one after the other. A sign-in has 10 minutes and a dream 3 hours. A script that fails or is stopped at its deadline is not run again, and the pickup goes on to the next piece.
+
+- Only what the app asked for is handed out. A connection or a dream a founder makes by hand is never taken by a pickup, so the scripts in this README still work as before. Do not run `scripts/welcome.py` by hand for a connection that is waiting for a pickup: the two would sign in at once.
+- A sign-in that was taken and has no outcome after 15 minutes is closed with the code `process_ended`. A dream that was taken, is still open and has had no job start or end for an hour is stopped, and its running job is marked abandoned. Both happen at the next claim. Nothing is run again by code: the site waits for a founder, and the user can start a new dream a day after the lost one began.
+- The app shows a connection as signing in until the sign-in is recorded, and as failed after a sign-in that kept no session. It does not ask for a second sign-in from the app.
+- The pickup's own lines name the kind of each piece and how its script ended. They name no user and no dream.
+
+On a host with no credential store the welcome takes the login from the host's secret store. `PERSONA_LOGINS_FROM=environment` switches it on, and the login of a site is four variables: `PERSONA_LOGIN_<SITE>_USERNAME`, `_PASSWORD`, `_SIGNIN_URL` and `_CHECK_URL`, with the site key in capitals and every other character as `_`. A person puts them there. The same checks apply as in `scripts/set_login.py`: every field is set, both addresses are https, and the check address is on the site's own host. The pickup hands these variables to the welcome of that site only. A dream's process is started without any of them, and the worker's environment never held them.
+
+Not checked: no pickup has run against Supabase yet, so a sign-in asked for from the app and a dream opened from the app have not been taken by one. The claim's rules are tested against a throwaway Postgres (`supabase/tests/test_pickup.py`), and the pickup with made-up scripts and a made-up endpoint (`tests/test_pickup.py`).
 
 The signed-in sessions kept at Kernel are outside the database. When a connection's row is deleted, the name of its Kernel profile is queued, and the runner deletes the queued profiles at Kernel:
 

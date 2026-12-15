@@ -1,8 +1,9 @@
 """Stores a dreaming phase through the dream endpoint: one function per op.
 
 The endpoint sits beside ingest: same host, same x-ingest-token header, same token. Every
-200 reply is the read-back of the dream, except the replies to clear_stop and to the two
-connection ops. The token is never printed or put in an error.
+200 reply is the read-back of the dream, except the replies to clear_stop, to claim, to
+the two connection ops and to the two kept-session ops. The token is never printed or put
+in an error.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import httpx
 
 FINISH_JOB_TRIES = 3
 FINISH_JOB_WAIT_SECONDS = 2.0
+# What a claim hands out, and the fields each kind comes with.
+WORK_FIELDS = {"welcome": ("user_id", "site"), "dream": ("dream_id", "user_id")}
 
 
 class DreamStoreError(Exception):
@@ -214,6 +217,21 @@ class DreamStore:
             {"op": "kept_session_done", "id": entry_id}, "done", tries=FINISH_JOB_TRIES
         )
         return reply["done"] is True
+
+    def claim(self) -> dict | None:
+        """Take one piece of work the app asked for, or None when nothing waits. The work
+        is a welcome (user_id, site) or a dream (dream_id, user_id), and the database has
+        marked it as taken. Sent once: a claim whose reply is lost is not asked for again,
+        because the work it took would be handed out to nobody a second time."""
+        work = self._object({"op": "claim"}, "work")["work"]
+        if work is None:
+            return None
+        if not isinstance(work, dict) or work.get("kind") not in WORK_FIELDS:
+            raise DreamStoreError(200, "the reply holds no work that can be used")
+        fields = WORK_FIELDS[work["kind"]]
+        if any(not isinstance(work.get(name), str) or not work[name] for name in fields):
+            raise DreamStoreError(200, "the reply holds no work that can be used")
+        return {"kind": work["kind"], **{name: work[name] for name in fields}}
 
     def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
         """Clear the stop on a site for a user. Returns the number of stops cleared."""

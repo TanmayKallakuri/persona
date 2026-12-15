@@ -22,7 +22,7 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 | `trace_steps` | Every agent step | That user only |
 | `dreams` | One dreaming phase for one user: its sites and its job ceiling | That user only |
 | `jobs` | One role on one site, one attempt, with its end state and counts | That user only |
-| `account_connections` | One user's link to one site: its status and the name of the Kernel profile that keeps its signed-in session | The backend only |
+| `account_connections` | One user's link to one site: its status, the name of the Kernel profile that keeps its signed-in session, and whether a sign-in was asked for and taken | The backend only |
 
 No signed-in user can write to any table. Anonymous callers can read nothing.
 
@@ -132,6 +132,9 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `clear_stop` | `user_id`, `site`, `cleared_by` | Clears the stop on a site for a user. Sent by a person only |
 | `connection_open` | `user_id`, `site` | Makes the user's connection to the site, or returns the one there is. Refused for a site that is not approved or is stopped |
 | `connection_signin` | `connection_id`, `run_id`, `outcome`, and optionally `trace_steps` | Records what a welcome sign-in ended with. Sent by the welcome only |
+| `kept_sessions_pending` | `after` | The Kernel profiles queued for deletion, 100 at a time |
+| `kept_session_done` | `id` | Marks one queued profile as deleted at Kernel |
+| `claim` | none | Hands out one piece of work the app asked for and marks it as taken: `{"work": {"kind": "welcome", "user_id", "site"}}`, `{"work": {"kind": "dream", "dream_id", "user_id"}}`, or `{"work": null}` when nothing waits. Sent by a pickup only |
 
 Every reply is the read-back, except the replies to `clear_stop` and the two connection ops: `{"dream_id", "status", "sites", "reader_sites", "waiting_sites", "stopped_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that hold both approvals a signed-in read needs, the addresses to read and the hosts the browser may reach, and that the dream's user has a signed-in connection to. `waiting_sites` lists the sites that hold both approvals and have no such connection. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` and `allowed_hosts` for an `account_reader` job, which is the one place an address or a host is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
 
@@ -304,6 +307,17 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 - A trigger on `account_connections` queues the row's Kernel profile name in `kept_session_deletions` whenever a row is deleted. The table holds profile names and times, and no user id. Nothing else adds to it: the service role may read it and set `done_at`, and may change no name and no time.
 - `kept_sessions_pending(after)` and `kept_session_done(id)` are for the runner, through the `dream` endpoint's ops of the same names. They run for the service role only. The read gives 100 entries at a time, oldest first, above the id it is given. An entry cannot be marked done in its first hour.
 - `supabase/tests/test_app_door.py` tests all of it against a throwaway Postgres built from `supabase/tests/bootstrap.sql` and the migration files. It is run by hand and is not one of the three suites.
+
+## Work that waits for a pickup (step V)
+
+Migration `PENDING_pickup.sql`. It is not applied to the project yet. When it is, the file takes its dated name and this section says what was checked.
+
+- `account_connections` gets `signin_asked_at` and `signin_claimed_at`, and `dreams` gets `runner_asked_at` and `runner_claimed_at`.
+- `app_connect` sets `signin_asked_at` once, on a connection that is new and has no sign-in asked for, taken or ended. `app_start_dream` sets `runner_asked_at` on the dream it opens. A connection or a dream made through the `dream` endpoint has neither mark.
+- `pickup_claim()` runs for the service role only, through the `dream` endpoint's op `claim`. One call hands out one piece: the oldest sign-in that was asked for on a site that is still approved and not stopped for the user, or else the oldest open dream that was asked for. It marks the piece as taken in the same transaction and skips a row another claim holds, so two pickups never get the same piece. What is taken is never handed out again.
+- Before it hands anything out, each call closes what was lost: a sign-in taken more than 15 minutes ago with no outcome gets the outcome `process_ended`, and a dream that was taken, is still open and has had no job start or end for an hour is set to `stopped` with its running job `abandoned` (`process_ended`). A dream nobody took is never stopped by it.
+- `app_state` reports one more status for a site, `signin_failed`: the connection is new and a sign-in ended without a kept session. A new connection that no sign-in was asked for is reported as `not_connected`, so the app offers Connect, and Connect asks for the sign-in. `new` now means that a sign-in was asked for and has not ended.
+- `supabase/tests/test_pickup.py` tests it against the throwaway Postgres, with the other two files in that folder.
 
 ## eBay (step M)
 
