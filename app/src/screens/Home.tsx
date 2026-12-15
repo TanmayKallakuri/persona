@@ -7,6 +7,7 @@ import { colors, space, type } from '../theme';
 import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
 import {
   canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine,
+  welcomeLines,
 } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
@@ -141,11 +142,26 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
       </ScrollView>
     );
   }
+  // After a finished dream the screen greets the user and says where things stand.
+  const welcome = welcomeLines(state.name, state.dream);
   return (
     <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
-      <Text accessibilityRole="header" style={styles.title}>Persona</Text>
+      <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
+
+        {welcome ? (
+          <Card>
+            <Text style={styles.dim}>{welcome.read}</Text>
+            <View accessible style={styles.pair}>
+              <Text style={styles.cardTitle}>What you can do now</Text>
+              {welcome.next.map((line) => (
+                <Text key={line} style={styles.dim}>{`\u2022 ${line}`}</Text>
+              ))}
+            </View>
+            <Text style={styles.dim}>{welcome.note}</Text>
+          </Card>
+        ) : null}
 
         <Card>
           <View accessible style={styles.pair}>

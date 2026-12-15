@@ -127,6 +127,9 @@ class WelcomeCase(unittest.TestCase):
         self.start_reply: tuple[int, dict] = (200, {"connection_id": CONNECTION, "started": True})
         self.claim: str | None = None  # the claim a pickup's welcome was started with
         self.echo = lambda claim: claim  # what the backend says of the claim it was sent
+        self.name: object = None  # what the page shows as the account's name
+        self.name_reads: list[tuple] = []
+        self.name_reply: tuple[int, dict] = (200, {"connection_id": CONNECTION, "stored": True})
         self.signin_status = 200
         self.restricted = True
         self.not_confirmed: str | None = None
@@ -171,6 +174,12 @@ class WelcomeCase(unittest.TestCase):
             if self.echo and reply.get("started") is True:
                 reply["claim"] = self.echo(body.get("claim"))  # the backend gives back the claim it checked
             return self.start_reply[0], json.dumps(reply)
+        if body["op"] == "connection_account_name":
+            # Only after the session is kept and recorded, and with the name the page showed.
+            self.assertEqual(self.events[-1], "result recorded")
+            self.assertEqual(body, {"op": "connection_account_name", "connection_id": CONNECTION, "name": self.name})
+            self.events.append("name stored" if self.name_reply[0] == 200 else "name refused")
+            return self.name_reply[0], json.dumps(self.name_reply[1])
         self.assertEqual(body["op"], "connection_signin")
         self.events.append("result recorded")
         if self.signin_status != 200:
@@ -242,11 +251,23 @@ class WelcomeCase(unittest.TestCase):
         self.events.append(f"waited {seconds:g}")
         self.on_wait()
 
+    def read_name(self, page, site: str, site_host: str):
+        # Read while the tab is still on the site: before it is sent to a blank page.
+        self.assertIs(page, self.tab)
+        self.assertEqual((site, site_host, page.url), (SITE, SITE_HOST, LOGIN.check_url))
+        self.name_reads.append((site, site_host))
+        if isinstance(self.name, Exception):
+            raise self.name
+        return self.name
+
+    def named(self) -> list[dict]:
+        return [body for body in self.calls if body["op"] == "connection_account_name"]
+
     def welcome(self, logins=None) -> int:
         return run_welcome(
             CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
-            out=self.printed.append, wait=self.wait, claim=self.claim,
+            out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -278,8 +299,57 @@ class WelcomeTest(WelcomeCase):
         )  # fmt: skip
         self.assertEqual(
             self.printed,
-            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in"],
+            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in", "Account name: not read"],
         )
+        self.assertEqual(self.name_reads, [(SITE, SITE_HOST)])  # asked once
+        self.assertEqual(self.named(), [])  # the page showed none: nothing is sent
+
+    def test_the_name_the_site_shows_is_stored_once_the_session_is_recorded_and_never_printed(self):
+        self.name = "Ada O'Neil-Lovelace"
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(self.events[-2:], ["result recorded", "name stored"])
+        self.assertEqual(self.named(), [{"op": "connection_account_name", "connection_id": CONNECTION, "name": self.name}])
+        self.assertEqual(self.printed[-1], "Account name: stored")
+        self.assertFalse(any("Ada" in line or "Lovelace" in line for line in self.printed))
+        self.assert_nothing_leaked()
+
+    def test_a_name_that_was_not_read_is_not_sent_and_the_welcome_is_as_good(self):
+        for name in (None, "", 7, RuntimeError(f"made-up failure with {MARKER}")):
+            with self.subTest(name=repr(name)):
+                self.setUp()
+                self.name = name
+                self.assertEqual(self.welcome(), 0)
+                self.assertEqual(self.kept, [PROFILE])
+                self.assertEqual(self.recorded()[0]["outcome"], "signed_in")
+                self.assertEqual(self.named(), [])
+                self.assertEqual(self.printed[-1], "Account name: not read")
+                self.assert_nothing_leaked()
+
+    def test_a_name_the_backend_does_not_take_changes_nothing_about_the_welcome(self):
+        for status, reply in ((400, {"error": "not a name"}), (503, {"error": f"made-up refusal with {TOKEN}"}), (0, {}),
+                              (200, {"connection_id": CONNECTION}), (200, {"connection_id": CONNECTION, "stored": False})):  # fmt: skip
+            with self.subTest(status=status, reply=reply):
+                self.setUp()
+                self.name, self.name_reply = "Ada Lovelace", (status, reply)
+                self.assertEqual(self.welcome(), 0)
+                self.assertEqual(len(self.named()), 1)  # sent once, not again
+                self.assertEqual(self.printed[-1], f"Account name: not stored (the dream endpoint replied {status})")
+                self.assertFalse(any("Ada" in line for line in self.printed))
+                self.assert_nothing_leaked()
+
+    def test_no_name_is_read_or_stored_for_a_sign_in_that_did_not_end_signed_in_or_was_not_kept(self):
+        self.name = "Ada Lovelace"
+        self.signed = SignInResult("signin_rejected", rows(3, "signin_rejected"))
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual((self.name_reads, self.named()), ([], []))
+        self.assertFalse(any(line.startswith("Account name") for line in self.printed))
+        # Signed in, and the session could not be kept: the name was on the page, and it is not stored.
+        self.setUp()
+        self.name, self.keeps = "Ada Lovelace", False
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept")
+        self.assertEqual(self.named(), [])
+        self.assertFalse(any(line.startswith("Account name") for line in self.printed))
 
     def test_a_sign_in_that_fails_keeps_nothing_and_is_recorded_once(self):
         for outcome in (*STOP_OUTCOMES, "signin_form_unclear", "signin_wrong_host",
@@ -585,10 +655,12 @@ class WelcomeTest(WelcomeCase):
                     run_welcome(
                         CONFIG, self.store, self.logins, USER, SITE, browser=browser, page=self.page,
                         signin=self.signin, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
+                        read_name=lambda page, site, site_host: "Ada Lovelace",
                     )  # fmt: skip
                 self.assertEqual(len(self.recorded()), 1)
                 self.assertEqual(self.recorded()[0]["outcome"], outcome)
                 self.assertEqual(self.events[-1], "result recorded")
+                self.assertEqual(self.named(), [])  # a welcome that is being stopped sends nothing more
                 self.assert_nothing_leaked()
 
     def test_a_welcome_stopped_while_it_signs_in_records_nothing_and_the_start_mark_stays(self):
@@ -685,7 +757,7 @@ class WelcomeTest(WelcomeCase):
 
         self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=post)
         self.assertEqual(self.welcome(), 0)
-        self.assertEqual(self.printed[-1], "Connection status: unknown")
+        self.assertEqual(self.printed[1], "Connection status: unknown")
 
 
 class ConnectionOpsTest(unittest.TestCase):
@@ -787,12 +859,13 @@ class WelcomeScriptTest(WelcomeCase):
         self.printed.append(printed.getvalue())
         return code, printed.getvalue()
 
-    def test_the_script_runs_one_welcome_and_prints_two_lines(self):
+    def test_the_script_runs_one_welcome_and_prints_counts_and_fixed_words_only(self):
         code, text = self.main("--user", USER, "--site", SITE)
         self.assertEqual(code, 0)
         self.assertEqual(
             text.splitlines(),
-            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in"],
+            # The made-up tab shows no name where the real reader looks for one.
+            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in", "Account name: not read"],
         )
         self.assertEqual(self.kept, [PROFILE])
 

@@ -241,6 +241,7 @@ class Door(unittest.TestCase):
                     {"site": "shop-b", "status": "not_connected", "paused": False},
                 ],
                 "dream": None,
+                "name": None,
             },
         )
 
@@ -263,10 +264,100 @@ class Door(unittest.TestCase):
                 {"site": "shop-b", "status": "needs_sign_in", "paused": True},
             ],
         )
-        self.assertEqual(set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read"})
+        self.assertEqual(set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read", "items_kept"})
         self.assertEqual((state["dream"]["status"], state["dream"]["sites"], state["dream"]["sites_read"]), ("finished", 1, 1))
         self.assertNotIn("persona-", json.dumps(state))
         self.assertNotIn(mine, json.dumps(state))
+
+    # -- the welcome: a name and a count ---------------------------------------------------
+
+    def name_of(self, user: str):
+        return self.call(user, "select public.app_state()")["name"]
+
+    def store_name(self, connection: str, name):
+        return self.one("select public.connection_account_name(%s, %s)", connection, name)
+
+    def name_refused(self, message: str, connection: str, name) -> None:
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.store_name(connection, name)
+        self.assertIn(message, str(caught.exception))
+
+    def test_state_gives_the_name_of_the_newest_signed_in_connection_and_no_one_elses(self):
+        user = self.new_user()
+        self.assertIsNone(self.name_of(user))
+        first, _ = self.connect_site(user, "shop-a")
+        self.assertIsNone(self.name_of(user))  # signed in, and no name was read
+        self.assertEqual(self.store_name(first, "  Ada \t  Lovelace\n"), {"connection_id": first, "stored": True})
+        self.assertEqual(self.name_of(user), "Ada Lovelace")
+        # A newer connection with no name does not hide the older one. With a name it wins.
+        second, _ = self.connect_site(user, "shop-b")
+        self.db.execute("update public.account_connections set created_at = now() + interval '1 minute' where id = %s", (second,))
+        self.assertEqual(self.name_of(user), "Ada Lovelace")
+        self.store_name(second, "Grace O'Neil-Hopper Jr.")
+        self.assertEqual(self.name_of(user), "Grace O'Neil-Hopper Jr.")
+        # A connection that is no longer signed in gives no name.
+        self.db.execute("update public.account_connections set status = 'needs_sign_in' where id = %s", (second,))
+        self.assertEqual(self.name_of(user), "Ada Lovelace")
+        # Nobody else is shown it, and it is nowhere else in the state.
+        other = self.new_user()
+        self.connect_site(other, "shop-a")
+        self.assertIsNone(self.name_of(other))
+        state = self.call(user, "select public.app_state()")
+        self.assertEqual(json.dumps(state).count("Lovelace"), 1)
+
+    def test_a_name_is_stored_only_when_it_looks_like_one_and_only_for_a_kept_session(self):
+        user = self.new_user()
+        connection, _ = self.connect_site(user, "shop-a")
+        for bad in ("", "   ", None, "x" * 61, "ada@example.com", "Ada 2", "Ada\x07Lovelace"):
+            with self.subTest(bad=bad):
+                self.name_refused("not a name", connection, bad)
+        self.assertIsNone(self.name_of(user))
+        self.assertEqual(self.store_name(connection, "x" * 60)["stored"], True)
+        # Not for a connection that is not signed in, and not for one that is not there.
+        waiting, _ = self.connect_site(user, "shop-b", "new")
+        self.name_refused("connection not found or not signed in", waiting, "Ada Lovelace")
+        self.name_refused("connection not found or not signed in", str(uuid.uuid4()), "Ada Lovelace")
+        self.assertIsNone(self.one("select account_name from public.account_connections where id = %s", waiting))
+
+    def test_the_name_goes_with_the_connection(self):
+        user = self.new_user()
+        connection, _ = self.connect_site(user, "shop-a")
+        self.store_name(connection, "Ada Lovelace")
+        self.assertEqual(self.call(user, "select public.app_delete_everything()"), {"deleted": True})
+        self.assertEqual(self.one("select count(*) from public.account_connections where account_name is not null"), 0)
+
+    def test_state_counts_what_the_dreams_reading_jobs_kept(self):
+        user = self.new_user()
+        connection, _ = self.connect_site(user, "shop-a")
+        dream = str(uuid.uuid4())
+        self.db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status) values (%s, %s, array['shop-a', 'shop-b'], 9, 'finished')",
+            (dream, user),
+        )
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["items_kept"], 0)
+        jobs = (  # role, site, attempt, state, counts
+            ("account_reader", "shop-a", 1, "done", {"items_kept": 12, "pages_read": 6}),
+            ("account_reader", "shop-b", 1, "failed", {"items_kept": 100}),  # a job that did not end well
+            ("account_reader", "shop-b", 2, "done", {"items_kept": 5}),
+            ("site_mapper", "shop-a", 1, "done", {"items_kept": 1000}),  # not a reading job
+            ("account_reader", "shop-a", 2, "done", {"items_kept": "many"}),  # not a number
+            ("site_mapper", "shop-b", 1, "done", {}),
+        )
+        for seq, (role, site, attempt, state, counts) in enumerate(jobs, start=1):
+            self.db.execute(
+                "insert into public.jobs (dream_id, seq, role, site, attempt, state, chosen_by, connection_id, counts, finished_at)"
+                " values (%s, %s, %s, %s, %s, %s, 'rule:test', %s, %s, now())",
+                (dream, seq, role, site, attempt, state, connection if role == "account_reader" else None, json.dumps(counts)),
+            )
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["items_kept"], 17)
+        # Another dream's jobs are not this dream's.
+        other = self.new_user()
+        self.connect_site(other, "shop-a")
+        self.db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status) values (gen_random_uuid(), %s, array['shop-a'], 2, 'finished')",
+            (other,),
+        )
+        self.assertEqual(self.call(other, "select public.app_state()")["dream"]["items_kept"], 0)
 
     # -- app_connect -------------------------------------------------------------------
 

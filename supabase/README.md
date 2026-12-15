@@ -133,6 +133,7 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `connection_open` | `user_id`, `site` | Makes the user's connection to the site, or returns the one there is. Refused for a site that is not approved or is stopped |
 | `connection_signin_started` | `connection_id`, and `claim` from a pickup's welcome | Marks that a welcome is about to type the login. Refused while the site is stopped or another welcome is at work on the connection, and for a claim that is no longer current or already had its pass. Sent by the welcome only, once |
 | `connection_signin` | `connection_id`, `run_id`, `outcome`, and optionally `trace_steps` | Records what a welcome sign-in ended with. Sent by the welcome only |
+| `connection_account_name` | `connection_id`, `name` | Stores the name the site shows for the signed-in account, for the app's greeting. Refused for a connection that is not signed in and for a text that is not a name. Sent by the welcome only, once, after the kept session is recorded |
 | `kept_sessions_pending` | `after` | The Kernel profiles queued for deletion, 100 at a time |
 | `kept_session_done` | `id` | Marks one queued profile as deleted at Kernel |
 | `claim` | `signin_sites`: the sites the caller holds a usable login for | Hands out one piece of work the app asked for and marks it as taken: `{"work": {"kind": "welcome", "user_id", "site", "claim"}}`, `{"work": {"kind": "dream", "dream_id", "user_id"}}`, or `{"work": null}` when nothing waits. A welcome is handed out only for a site in the list. Sent by a pickup only |
@@ -308,6 +309,15 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 - A trigger on `account_connections` queues the row's Kernel profile name in `kept_session_deletions` whenever a row is deleted. The table holds profile names and times, and no user id. Nothing else adds to it: the service role may read it and set `done_at`, and may change no name and no time.
 - `kept_sessions_pending(after)` and `kept_session_done(id)` are for the runner, through the `dream` endpoint's ops of the same names. They run for the service role only. The read gives 100 entries at a time, oldest first, above the id it is given. An entry cannot be marked done in its first hour.
 - `supabase/tests/test_app_door.py` tests all of it against a throwaway Postgres built from `supabase/tests/bootstrap.sql` and the migration files. It is run by hand and is not one of the three suites.
+
+## What the app's greeting needs (step X)
+
+Migration `PENDING_welcome.sql`. It is not applied to the project yet. When it is, the file takes its dated name and this section says what was checked.
+
+- `account_connections` gets `account_name`: the name the site shows for the signed-in account, at most 60 characters. It goes when the connection goes, and with everything else when the user deletes everything.
+- `connection_account_name(connection_id, name)` stores it, for the service role only, through the `dream` endpoint's op of the same name. Runs of blanks become one. It refuses a text that is empty, longer than 60, or holds a digit, an at sign or a control character (`not a name`), and a connection that is missing or not signed in. The welcome holds the name to letters and a few marks before it sends it.
+- `app_state` gives `name`: the account name of the caller's newest connection that is signed in and has one, or null. It is the first thing a signed-in user is shown that was read from a site, and it is their own. In `dream` it gives `items_kept`: the sum of what the dream's reading jobs that ended `done` counted as kept. A count that is not a number is passed over.
+- `supabase/tests/test_app_door.py` tests it.
 
 ## Work that waits for a pickup (step V)
 

@@ -90,6 +90,27 @@ export function dreamLines(dream: Dream | null): { title: string; detail: string
   return { title: 'Dream status not known', detail: 'Update the app.' };
 }
 
+export type Welcome = { title: string; read: string; next: string[]; note: string };
+
+/** The greeting a finished dream earns: who, what was read, and what there is to do now.
+ * Everything in it is true today. Nothing is promised, and nothing of what was read is
+ * shown. Null: there is nothing to greet for. */
+export function welcomeLines(name: string | null, dream: Dream | null): Welcome | null {
+  if (dream?.status !== 'finished' || dream.sitesRead === 0) return null;
+  const first = (name ?? '').trim().split(/\s+/)[0];
+  const sites = `${dream.sitesRead} ${dream.sitesRead === 1 ? 'site' : 'sites'}`;
+  const kept =
+    dream.itemsKept === 0
+      ? ''
+      : ` and noted ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought or looked for`;
+  return {
+    title: first ? `Welcome, ${first}` : 'Welcome',
+    read: `Persona finished a dream. It read ${sites}${kept}.`,
+    next: ['Dream again tomorrow. Each dream teaches Persona more.', 'Connect more sites as they are added.'],
+    note: 'Persona does not act for you yet.',
+  };
+}
+
 // "About a day" is the app's own estimate. The backend sets no end for a dream.
 const DREAM_MS = 24 * 60 * 60 * 1000;
 

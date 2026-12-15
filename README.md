@@ -75,7 +75,7 @@ The phone app holds an account made with Supabase Auth and calls the backend as 
 
 | Function | What it does |
 |---|---|
-| `app_state()` | Which sites can be connected, each connection's status, whether a site is paused, and whether a dream is running. Statuses and counts only |
+| `app_state()` | Which sites can be connected, each connection's status, whether a site is paused, whether a dream is running, and how many items the last dream kept. Statuses and counts, and one thing more: the name a signed-in site shows for the user's own account, for the greeting |
 | `app_connect(site)` | Makes the user's connection to a site. Refused for a site that is not approved or is stopped |
 | `app_start_dream()` | Opens a dream over the user's signed-in sites. One open dream at a time, and one start a day |
 | `app_delete_everything()` | Deletes the user's account, and every row of the user goes with it |
@@ -155,6 +155,7 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 2. Shows the sites that can be connected and the state of each, and connects one.
 3. Starts a dream. While it runs the home screen is the dream and nothing else: a moving light, "Dreaming", how long it still has, and how many sites were read.
 4. Deletes everything after the user types DELETE.
+5. Greets the user after a finished dream that read something: "Welcome, <first name>" as the screen's heading, with the name a signed-in site showed for the account, or "Welcome" when none is known. Under it, what is true today and nothing else: how many sites the dream read and how many things it noted, what the user can do now (dream again tomorrow, connect more sites as they are added), and that Persona does not act for them yet. Nothing of what was read is shown.
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
 
@@ -315,6 +316,8 @@ It makes the user's connection to the site, signs in once by code in a restricte
 The rule: sign-in is done only by the welcome, by code in the main process, with no worker, no gateway and no model. A password is typed only on the host of the sign-in address saved with the login. It is never printed, logged, stored, put in an error or passed to a model. Coding agents never run `scripts/set_login.py`, never pipe input into it, and never read a password from the login store. A kept session lives only in its connection's Kernel profile: it is loaded only into a restricted browser, it is written only by the welcome, and it is never downloaded or printed.
 
 The laptop's saved login is still found by its site key alone, so one laptop serves one user's logins. It is read only by the welcome script.
+
+After a sign-in the site confirmed, and while the tab is still on the site, the welcome reads the name the site shows for the account (`persona/account_name.py`). The app has no sign-up, so this is the only name it has for its greeting. It is read by code from one element, named for each site in `NAME_SELECTORS`, and only when exactly one such element is on a page of the site's own host. It is kept only if it looks like a name: letters first, then letters, blanks and `.`, `'`, `-`, at most 60. Once the kept session is recorded it is sent with the op `connection_account_name` and stored with the connection. It is never printed, logged or read from the login: the welcome prints `Account name: stored`, `not read` or `not stored`. A name that cannot be read or stored changes nothing about the sign-in, and a welcome that is being stopped sends none.
 
 `scripts/kept_tab_check.py` is a live check, signed out, that a kept session starts with no page open. It works on the front page of `lambdatest-playground`, a practice store nobody signs in to with Persona, and on one throwaway Kernel profile with a fixed name that no connection can have (`persona-` and 32 zeros). Each run saves over it, and it is never deleted: only `scripts/forget_kept_sessions.py` deletes a profile at Kernel. So it stays at Kernel, holding a signed-out visit to that store's front page. The script takes no arguments and never touches a connection's profile.
 
