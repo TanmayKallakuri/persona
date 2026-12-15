@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 1:59 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 2:10 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2198,6 +2198,53 @@ that code, never a model, can read there. Text-message codes stay a separate pro
 
 **Not decided, not built:** Google sign-in in the app, which scopes, and which publishing
 status. No Google Cloud project exists for Persona that I know of.
+
+### New site list, his logins are in Modal, Google waits for a client (2:10 pm, 15 December)
+
+**His words:** 2:00 pm "oh okayi like your list of websites more than mine, but in the
+script merge the google products into one". 2:04 pm "keep goin". 2:08 pm "i got done with
+the script but not a google login".
+
+**The script now** (`~/Developer/persona-modal/add_site_logins.py` on the Mac, sha256
+`48d219db09d26bc9…`, same bytes as `/home/claude/modal-setup/add_site_logins.py`; tested
+here against the stand-in, seven cases): asks for DoorDash, Uber (one account for rides
+and Uber Eats), Starbucks, Instacart, Netflix, Resy. Site keys: `doordash`, `uber`,
+`starbucks`, `instacart`, `netflix`, `resy`. Not asked for, and said so on screen: Google
+(Gmail, Calendar, YouTube, Fitbit in one), Spotify, Strava, Reddit, GitHub (each has its
+own sign-in page) and Lyft, OpenTable (code only). His first five (AMC, Best Buy,
+Walmart, Luma, LinkedIn) are out. No Google password is taken: Google stops sign-ins from
+automated browsers, so it could never be used.
+
+**He ran it.** `modal secret list` at 2:09 pm: `persona-logins` created 2:07 pm PST, never
+used. Which of the six he entered is not known to me (names only would need his screen).
+
+**Sign-in methods, read today (help pages and weaker sources):** Uber has a password and
+may ask a code, and rides and Uber Eats share the account; DoorDash has email and
+password plus 2-step codes by text or email; Instacart's default sign-on mails a one-time
+code, and a password exists; Resy has email and password; Lyft is a phone number and a
+texted code, with no password (weak sources agree); OpenTable not confirmed. Starbucks
+and Netflix passwords are from memory. No sign-in page has been opened in a browser.
+
+**Google, told him at 2:10 pm:** it needs a Google Cloud project "Persona", Google Auth
+Platform set up as External with him as a test user, Gmail API and Calendar API enabled,
+and a Web application client with the redirect
+`https://ruvbwscqoueqjmecnrmo.supabase.co/functions/v1/google/callback`. He puts
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in Supabase's Edge Function secrets himself
+(the secret is shown once). Offered: I click steps 1 to 5 in his Chrome and stop before
+Create. **Planned shape, not built:** an Edge Function `google` (start and callback, the
+code exchange on the server, the refresh token never on the phone), a fifth `app_`
+function that gives the app the address to open, a Connect Google button, then readers
+for Calendar and Gmail by API. Rules 16 and 17 name four `app_` functions and will need
+a word.
+
+**In work: step Y** (branch `step-y`, worktree `/tmp/y`, nothing committed yet): a real
+site can be connected by the one user whose login is saved. Plan: a table
+`site_login_owners (site, user_id, added_by, added_at)` written by a founder only;
+`connection_signin_started` refuses a start on a real site for any other user (the one
+place before anything is typed, pickup or by hand); `app_connect`, `pickup_claim` and
+`app_state` follow the same rule. After it, each real site still needs: its key and
+address in `SITES`, sign-in and check addresses, approved hosts and read addresses (his
+word), the second secret named in `deploy/modal_app.py`, and a deploy (his word).
 
 ## Roles
 
