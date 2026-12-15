@@ -120,7 +120,9 @@ modal deploy deploy/modal_app.py
 - The spend guard's total for the day is a file on the Modal Volume `persona-state`, named by `PERSONA_SPEND_FILE`. The container starts clean each time, and with the file in the repo folder the day's cap would never be reached there. If the folder named for the file is missing, no model call is made.
 - A start whose pickup ends with an error is shown as failed in Modal.
 
-Not checked: this has not been deployed. The image has never been built, so the Linux worker environment has never run a job, and nothing has run from Modal against Kernel, Tinfoil or Supabase. `tests/test_modal_host.py` reads the app file as text (Modal's client is not installed in the test environment) and runs the secret script with a made-up tool. The app file was loaded once by hand with Modal's client 1.7.0.
+Checked on Linux, outside Modal: the worker's environment was built with the image's own command. It holds 104 packages, each at the version in the lock, and the lock's two others are for Windows only (`colorama`, `pywin32`). `tests_bu` passes in it (71 tests).
+
+Not checked: this has not been deployed. The image has never been built, the worker has never run a real job on Linux, and nothing has run from Modal against Kernel, Tinfoil or Supabase. `tests/test_modal_host.py` reads the app file as text (Modal's client is not installed in the test environment) and runs the secret script with a made-up tool. The app file was loaded once by hand with Modal's client 1.7.0.
 
 The signed-in sessions kept at Kernel are outside the database. When a connection's row is deleted, the name of its Kernel profile is queued, and the runner deletes the queued profiles at Kernel:
 
