@@ -151,7 +151,19 @@ def interrupt_on_stop_signals() -> None:
         signal.signal(sign, stop)
 
 
+class StopFailed(RuntimeError):
+    """A script could not be stopped, so it may still be running with no deadline. The
+    pickup ends with this: it takes no more work beside a script it lost hold of."""
+
+
 def _stop_tree(process: subprocess.Popen, grace: float) -> None:
+    try:
+        _signal_tree(process, grace)
+    except OSError as error:
+        raise StopFailed(type(error).__name__) from None
+
+
+def _signal_tree(process: subprocess.Popen, grace: float) -> None:
     if os.name == "posix":
         # The script leads a process group of its own (see run_script), and its worker and
         # its browser driver are in it. An interrupt is what Ctrl+C sends: the script unwinds.

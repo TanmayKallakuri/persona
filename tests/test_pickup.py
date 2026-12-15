@@ -32,6 +32,7 @@ from persona.pickup import (
     GRACE_SECONDS,
     STOP_SIGNALS,
     WELCOME_SECONDS,
+    StopFailed,
     _Stop,
     child_environment,
     command_for,
@@ -667,6 +668,32 @@ class StopSignalTest(unittest.TestCase):
         self.assertEqual([type(process) for process in self.stopped], [script])
         self.assertTrue(self.waits and all(0 < wait <= pickup_module.LOOK_SECONDS for wait in self.waits))
         self.assertFalse(_Stop.holding)
+
+    def test_a_script_that_cannot_be_stopped_ends_the_pickup_and_no_more_work_is_taken(self):
+        """It may still be running with no deadline: the pickup does not go on beside it."""
+        with (
+            mock.patch.object(subprocess, "Popen", self.script()),
+            mock.patch.object(pickup_module, "_signal_tree", mock.Mock(side_effect=FileNotFoundError("made-up"))),
+            self.assertRaises(StopFailed) as caught,
+        ):
+            run_script(["made-up"], {}, 0)
+        self.assertEqual(str(caught.exception), "FileNotFoundError")  # the class only, nothing of the command
+        self.assertFalse(_Stop.holding)
+        self.assertFalse(issubclass(StopFailed, OSError))  # run_pickup takes an OSError as a script that did not start
+
+        claims = []
+
+        class Store:
+            def claim(self, signin_sites):
+                claims.append(signin_sites)
+                return dict(A_DREAM)
+
+        def run(command, env, seconds):
+            raise StopFailed("FileNotFoundError")
+
+        with self.assertRaises(StopFailed):
+            run_pickup(Store(), [SITE], run=run, environ={}, out=lambda line: None)
+        self.assertEqual(len(claims), 1)
 
     def test_an_error_while_waiting_stops_the_script_and_goes_on_up(self):
         def broken():
