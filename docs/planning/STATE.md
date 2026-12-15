@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 4:16 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 4:23 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1096,7 +1096,7 @@ from Apple through Xcode, size not confirmed), a clone of the repository, `npm c
 `npx expo start` and `i`. Nothing was downloaded, installed or written on the Mac. Asked
 him for his word before any of it.
 
-### Setting up the MacBook for the simulator (4:16 pm, 14 December)
+### Setting up the MacBook for the simulator (4:15 pm, 14 December)
 
 Phoenix, 4:11 pm: "can u install what all is needee". Read as a yes to the set-up I had
 listed for the MacBook (simulator runtime, clone, packages, start the app). NOT a yes to
@@ -1119,6 +1119,14 @@ in this session is set for about 4:48 pm to check the download and start the app
 
 His to do: paste the publishable key into `~/Developer/persona/app/.env`; in the Supabase
 dashboard both email templates showing `{{ .Token }}` and sign-up limited to him and Sidd.
+
+Phoenix, 4:22 pm: "i cant find publishable key can u use claude in chrome to get it". On
+his word I read the project's publishable key through the Supabase connection (not the
+browser) and wrote it into `~/Developer/persona/app/.env` on the Mac at 4:23 pm. It is the
+public key the app ships with (`app/.env.example` says both values are public by design).
+It is not in the repository and was not written into any reply. The file is git-ignored
+and the clone is clean. This changes what I said at 4:15 pm, that the line was his to
+paste. The legacy anon key is disabled in the project. Simulator download: 26% at 4:23 pm.
 
 ## Roles
 
