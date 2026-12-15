@@ -264,7 +264,9 @@ begin
   update public.account_connections
   set signin_started_at = now(), signin_outcome = null
   where id = p_connection_id;
-  return jsonb_build_object('connection_id', p_connection_id, 'started', true);
+  -- The claim that was checked goes back with the reply. A caller that named one and does
+  -- not get it back knows it was not looked at, and types nothing.
+  return jsonb_build_object('connection_id', p_connection_id, 'started', true, 'claim', p_claim);
 end;
 $$;
 

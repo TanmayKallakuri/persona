@@ -374,7 +374,7 @@ class Pickup(unittest.TestCase):
         self.call(user, "select public.app_connect('shop-a')")
         self.claim()
         self.assertFalse(self.started(user))
-        self.assertEqual(self.start(user), {"connection_id": self.connection_id(user), "started": True})
+        self.assertEqual(self.start(user), {"connection_id": self.connection_id(user), "started": True, "claim": None})
         self.assertTrue(self.started(user))
         with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
             self.start(user)
@@ -477,7 +477,8 @@ class Pickup(unittest.TestCase):
 
     def test_a_pickups_welcome_starts_once_on_its_own_claim(self):
         user, claim = self.claimed()
-        self.assertEqual(self.start(user, claim=claim)["started"], True)
+        # The reply gives the claim back: that is how the welcome knows it was checked.
+        self.assertEqual(self.start(user, claim=claim), {"connection_id": self.connection_id(user), "started": True, "claim": claim})
         self.assertTrue(self.started(user))
         self.start_refused("already running", user, claim=claim)
         self.age(user, 16)  # even when the first is long gone: one pass by code, ever

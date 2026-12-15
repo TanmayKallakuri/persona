@@ -25,6 +25,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import uuid
 from typing import Any, Callable, Mapping, Sequence
 
@@ -43,6 +44,7 @@ DREAM_SECONDS = 3 * 60 * 60
 MAX_PIECES = 50
 # How long a script that is being stopped has to close its browser before it is killed.
 GRACE_SECONDS = 30
+LOOK_SECONDS = 0.5  # how often a running script's pickup looks for a stop signal
 
 # CLAUDE.md rule 9: a command that runs Persona code connects directly.
 DIRECT_VARIABLES = (
@@ -114,7 +116,7 @@ class _Stop:
     """What interrupt_on_stop_signals keeps between two signals."""
 
     asked = False  # a stop signal has come: every later one is taken and does nothing
-    holding = False  # an interrupt now would lose track of a script: note it, raise it after
+    holding = False  # a script is being run: a signal is noted, and raised once it is stopped
     noted = False  # one came while holding
 
 
@@ -129,10 +131,10 @@ def interrupt_on_stop_signals() -> None:
 
     A script runs in a process group of its own and does not get the pickup's signals, so
     the pickup has to live long enough to stop it: a pickup that died at once would leave
-    its script running with no deadline. The first signal interrupts the pickup, which
-    stops its script on the way out. A second one does nothing, so that an impatient
-    Ctrl+C or a terminal that hangs up twice does not cut the stop short. While a script
-    is being started or stopped the interrupt is held back until that is done.
+    its script running with no deadline. The first signal interrupts the pickup. A second
+    one does nothing, so that an impatient Ctrl+C or a terminal that hangs up twice does
+    not cut the stop short. While a script is being run the signal is only noted: run_script
+    looks for it, stops the script, and raises the interrupt after.
 
     Called once, from the main thread, by scripts/pickup.py."""
 
@@ -147,17 +149,6 @@ def interrupt_on_stop_signals() -> None:
 
     for sign in (signal.SIGINT, *STOP_SIGNALS):
         signal.signal(sign, stop)
-
-
-def stop_tree(process: subprocess.Popen, grace: float) -> None:
-    """Stop a script and everything it started. It is asked first, so that it closes its
-    browser and stops its worker. Whatever is left after the grace period is killed."""
-    _Stop.holding = True
-    try:
-        _stop_tree(process, grace)
-    finally:
-        _Stop.holding = False
-    _raise_noted()  # a stop signal that came meanwhile: the script is stopped, now the pickup
 
 
 def _stop_tree(process: subprocess.Popen, grace: float) -> None:
@@ -184,10 +175,11 @@ def _stop_tree(process: subprocess.Popen, grace: float) -> None:
 
 def run_script(command: list[str], env: dict[str, str], seconds: float, grace: float = GRACE_SECONDS) -> int | None:
     """Run one script to its end and return its exit code. At its deadline it is stopped
-    with everything it started, and None is returned. The same when the pickup itself is
-    interrupted: the script does not run on without it."""
-    # Held from before the start until inside the try below: an interrupt in between would
-    # leave a script running that nobody stops.
+    with everything it started, and None is returned. When the pickup is told to end, the
+    script is stopped the same way and the interrupt is raised: the script does not run
+    on without it."""
+    # From before the start to the end a stop signal is noted and not raised. An interrupt
+    # raised between two lines here could leave a script running that nobody stops.
     _Stop.holding = True
     try:
         process = subprocess.Popen(
@@ -197,20 +189,31 @@ def run_script(command: list[str], env: dict[str, str], seconds: float, grace: f
             stdin=subprocess.DEVNULL,
             start_new_session=os.name == "posix",  # a process group of its own, to stop as one
         )
-    except BaseException:
+        try:
+            code = _wait(process, seconds)
+        except BaseException:
+            _stop_tree(process, grace)
+            raise
+        if code is None:
+            _stop_tree(process, grace)
+        return code
+    finally:
         _Stop.holding = False
-        _raise_noted()
-        raise
-    try:
-        _Stop.holding = False
-        _raise_noted()  # a stop signal that came while the script was being started
-        return process.wait(timeout=seconds)
-    except subprocess.TimeoutExpired:
-        stop_tree(process, grace)
-        return None
-    except BaseException:
-        stop_tree(process, grace)
-        raise
+        _raise_noted()  # told to end meanwhile: the script is dealt with, now the pickup
+
+
+def _wait(process: subprocess.Popen, seconds: float) -> int | None:
+    """The script's exit code, or None at its deadline or once a stop signal is noted."""
+    end = time.monotonic() + seconds
+    while not _Stop.noted:
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            return process.wait(timeout=min(LOOK_SECONDS, left))
+        except subprocess.TimeoutExpired:
+            pass
+    return None
 
 
 def run_pickup(
