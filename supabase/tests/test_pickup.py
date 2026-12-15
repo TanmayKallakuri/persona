@@ -172,6 +172,17 @@ class Pickup(unittest.TestCase):
             (user, site, profile()),
         )
 
+    def open_as_pipeline(self, user: str, site: str = "shop-d") -> dict:
+        """What a welcome sends first, and again before it saves a session."""
+        self.db.execute("set local role service_role")
+        try:
+            return self.one("select public.connection_open(%s, %s)", user, site)
+        finally:
+            self.back_to_owner()
+
+    def status_in_database(self, user: str, site: str = "shop-d") -> str:
+        return self.one("select status from public.account_connections where user_id = %s and site = %s", user, site)
+
     def connect_refused(self, user: str, site: str) -> None:
         with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
             self.call(user, "select public.app_connect(%s)", site)
@@ -455,6 +466,87 @@ class Pickup(unittest.TestCase):
         self.start_refused("not this user's", other, "shop-d")
         self.assertTrue(self.start(owner, "shop-d")["started"])
         self.assertEqual((self.started(owner, "shop-d"), self.started(other, "shop-d")), (True, False))
+
+    def test_a_welcome_opens_a_connection_on_a_real_site_for_the_named_user_only(self):
+        owner, other = self.new_user(), self.new_user()
+        self.owns(owner)
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.open_as_pipeline(other)
+        self.assertIn("not this user's", str(caught.exception))
+        self.assertEqual(self.one("select count(*) from public.account_connections where user_id = %s", other), 0)
+        self.assertEqual(self.open_as_pipeline(owner)["status"], "new")
+        # The row goes while a welcome is at work: its last look before it saves a session
+        # is refused, so no session is kept.
+        self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.open_as_pipeline(owner)
+        self.assertIn("not this user's", str(caught.exception))
+        # A practice site opens for anybody.
+        self.assertEqual(self.open_as_pipeline(other, "shop-a")["status"], "new")
+
+    def test_a_connection_of_a_user_the_row_does_not_name_is_no_longer_signed_in(self):
+        early, first, second = self.new_user(), self.new_user(), self.new_user()
+        self.signed_in(early, "shop-d")  # made before anybody was named
+        self.owns(first)  # writing the row cuts whoever else was signed in there
+        self.assertEqual(self.status_in_database(early), "needs_sign_in")
+        self.owns(first, "shop-c")
+        for site in ("shop-d", "shop-c", "shop-a"):
+            self.signed_in(first, site)
+        self.signed_in(second, "shop-a")
+        stray = self.new_user()
+        self.signed_in(stray, "shop-c")  # put there by hand: a write for another site leaves it
+        # The row is moved to another user.
+        self.db.execute("update public.site_login_owners set user_id = %s where site = 'shop-d'", (second,))
+        self.assertEqual(self.status_in_database(first), "needs_sign_in")
+        # Nothing else is touched: the same user's other real site, and a practice site.
+        self.assertEqual(
+            [self.status_in_database(first, "shop-c"), self.status_in_database(first, "shop-a"),
+             self.status_in_database(second, "shop-a"), self.status_in_database(stray, "shop-c")],
+            ["signed_in"] * 4,
+        )  # fmt: skip
+        # The named user stays signed in when the row is written again.
+        self.signed_in(second, "shop-d")
+        self.db.execute("update public.site_login_owners set added_by = 'again' where site = 'shop-d'")
+        self.assertEqual(self.status_in_database(second), "signed_in")
+        # The row is removed: nobody is named, so that one is cut too.
+        self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
+        self.assertEqual(self.status_in_database(second), "needs_sign_in")
+
+    def test_a_user_whose_only_site_was_cut_starts_no_dream(self):
+        user = self.new_user()
+        self.owns(user)
+        self.signed_in(user, "shop-d")
+        self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.call(user, "select public.app_start_dream()")
+        self.assertIn("no site is signed in", str(caught.exception))
+
+    def test_only_the_database_owner_says_which_sites_are_practice_sites(self):
+        for query in (
+            "update public.site_registry set practice = true where site = 'shop-d'",
+            "update public.site_registry set practice = false where site = 'shop-a'",
+            "insert into public.site_registry (site, practice) values ('shop-new', true)",
+        ):
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(query)
+            self.assertIn("only the database owner marks a practice site", str(caught.exception), query)
+        # The pipeline still writes the rest of a site's row.
+        self.db.execute("set local role service_role")
+        self.db.execute("insert into public.site_registry (site) values ('shop-new')")
+        self.db.execute("update public.site_registry set summary = 'x', practice = false where site = 'shop-new'")
+        self.back_to_owner()
+        self.assertEqual(self.one("select summary from public.site_registry where site = 'shop-new'"), "x")
+
+    def test_a_site_that_stops_being_a_practice_site_cuts_its_signed_in_connections(self):
+        user = self.new_user()
+        self.signed_in(user, "shop-b")
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("update public.site_registry set summary = 'still practice' where site = 'shop-b'")
+            self.assertEqual(self.status_in_database(user, "shop-b"), "signed_in")
+            self.db.execute("update public.site_registry set practice = false where site = 'shop-b'")
+            self.assertEqual(self.status_in_database(user, "shop-b"), "needs_sign_in")
+        self.assertEqual(self.status_in_database(user, "shop-b"), "signed_in")
 
     def test_a_practice_site_is_for_every_user_whoever_is_named_for_it(self):
         named, other = self.new_user(), self.new_user()

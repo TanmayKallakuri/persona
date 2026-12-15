@@ -17,12 +17,26 @@
 --    nothing without the mark, so this holds for a pickup's welcome and for one run by
 --    hand, and up to the moment before the login is typed: a row that was taken away
 --    stops a sign-in that was already asked for or handed out.
--- 4. app_connect, pickup_claim and app_state ask it too, so that nothing is asked for,
+-- 4. connection_open asks it as well. A welcome opens its connection first, before it
+--    reads the login, and again just before it saves the session, so a welcome for the
+--    wrong user stops with nothing read, and one whose row was taken away while it ran
+--    keeps no session.
+-- 5. app_connect, pickup_claim and app_state ask it too, so that nothing is asked for,
 --    handed out or shown that the start would refuse. A real site is shown in the app
 --    only to the user the row names.
+-- 6. Reading. A dream reads with the session a welcome kept. When the row for a site is
+--    written, changed or removed, a signed-in connection to that site of anybody the
+--    row does not name is set to needs_sign_in, so no dream reads with it again. Its
+--    kept session goes when a founder deletes the connection.
+-- 7. A practice site's login is for every user, so calling a real site a practice site
+--    would undo all of this. Only the database owner says which sites are practice
+--    sites: the pipeline's role is refused. When a site stops being one, its signed-in
+--    connections are cut in the same way.
 --
--- A practice site is as before. A row for one changes nothing. A site still has to be
--- approved, with its read addresses and its hosts, before anything is opened.
+-- What the database knows is the row, not which login a machine holds: the row has to
+-- name the person whose login was saved. A practice site is as before, and a row for one
+-- changes nothing. A site still has to be approved, with its read addresses and its
+-- hosts, before anything is opened.
 
 create table public.site_login_owners (
   site text primary key references public.site_registry (site) on delete cascade,
@@ -50,6 +64,123 @@ as $$
         select 1 from public.site_login_owners o
         where o.site = s.site and o.user_id = p_user_id))
   )
+$$;
+
+-- ---------------------------------------------------------------------------------------
+-- Reading. A connection to the site that belongs to anybody the row does not name is no
+-- longer signed in for the pipeline: no dream opens its kept session.
+
+create function public.site_login_cut(p_site text)
+returns void
+language sql security invoker set search_path = ''
+as $$
+  update public.account_connections c
+  set status = 'needs_sign_in', checked_at = now()
+  where c.site = p_site and c.status = 'signed_in'
+    and not public.site_login_is_for(c.site, c.user_id)
+$$;
+
+create function public.site_login_owners_cut()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  if tg_op <> 'INSERT' then
+    perform public.site_login_cut(old.site);
+  end if;
+  if tg_op <> 'DELETE' then
+    perform public.site_login_cut(new.site);
+  end if;
+  return null;
+end;
+$$;
+
+create trigger site_login_owners_cut
+  after insert or update or delete on public.site_login_owners
+  for each row execute function public.site_login_owners_cut();
+
+-- Which sites are practice sites is said by the database owner only, by hand.
+create function public.site_registry_practice_guard()
+returns trigger
+language plpgsql security invoker set search_path = ''
+as $$
+begin
+  if (tg_op = 'INSERT' and new.practice)
+     or (tg_op = 'UPDATE' and new.practice is distinct from old.practice) then
+    if current_user in ('service_role', 'authenticated', 'anon') then
+      raise exception 'only the database owner marks a practice site';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger site_registry_practice_guard
+  before insert or update on public.site_registry
+  for each row execute function public.site_registry_practice_guard();
+
+create function public.site_registry_practice_cut()
+returns trigger
+language plpgsql security definer set search_path = ''
+as $$
+begin
+  perform public.site_login_cut(new.site);
+  return null;
+end;
+$$;
+
+create trigger site_registry_practice_cut
+  after update of practice on public.site_registry
+  for each row when (old.practice and not new.practice)
+  execute function public.site_registry_practice_cut();
+
+-- ---------------------------------------------------------------------------------------
+-- The welcome's first call and its last look before it saves a session. As in step L,
+-- with the one question added.
+
+create or replace function public.connection_open(p_user_id uuid, p_site text)
+returns jsonb
+language plpgsql security invoker set search_path = ''
+as $$
+declare
+  v_site public.site_registry%rowtype;
+  v_connection public.account_connections%rowtype;
+  v_id uuid;
+begin
+  if p_user_id is null or p_site is null then
+    raise exception 'user_id and site are required';
+  end if;
+  select * into v_site from public.site_registry s where s.site = p_site;
+  if not found or v_site.approved_at is null or jsonb_array_length(v_site.read_addresses) = 0
+     or v_site.hosts_approved_at is null or jsonb_array_length(v_site.allowed_hosts) = 0 then
+    raise exception 'the site is not approved for a signed-in read';
+  end if;
+  -- On a real site the saved login, and the session kept from it, are one person's.
+  if not public.site_login_is_for(p_site, p_user_id) then
+    raise exception 'the login saved for this site is not this user''s';
+  end if;
+  if exists (
+    select 1 from public.site_stops s
+    where s.user_id = p_user_id and s.site = p_site and s.cleared_at is null
+  ) then
+    raise exception 'this site is stopped';
+  end if;
+
+  select * into v_connection from public.account_connections c
+  where c.user_id = p_user_id and c.site = p_site for update;
+  if not found then
+    v_id := gen_random_uuid();
+    insert into public.account_connections (id, user_id, site, profile_name)
+    values (v_id, p_user_id, p_site, 'persona-' || replace(v_id::text, '-', ''))
+    returning * into v_connection;
+  end if;
+
+  return jsonb_build_object(
+    'connection_id', v_connection.id, 'site', v_connection.site,
+    'profile_name', v_connection.profile_name, 'status', v_connection.status,
+    'allowed_hosts', v_site.allowed_hosts
+  );
+end;
 $$;
 
 -- ---------------------------------------------------------------------------------------
@@ -299,6 +430,12 @@ begin
 end;
 $$;
 
--- The four functions above keep the grants they had: create or replace does not change them.
+-- The five functions that were there before keep the grants they had: create or replace
+-- does not change them.
 revoke all on function public.site_login_is_for(text, uuid) from public, anon, authenticated;
 grant execute on function public.site_login_is_for(text, uuid) to service_role;
+-- Run by the triggers only.
+revoke all on function public.site_login_cut(text) from public, anon, authenticated, service_role;
+revoke all on function public.site_login_owners_cut() from public, anon, authenticated, service_role;
+revoke all on function public.site_registry_practice_guard() from public, anon, authenticated, service_role;
+revoke all on function public.site_registry_practice_cut() from public, anon, authenticated, service_role;
