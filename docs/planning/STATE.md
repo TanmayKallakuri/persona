@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 2:58 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 3:04 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2340,7 +2340,7 @@ power). Until it is back: no Claude Code review, no simulator, no pull on the Ma
   in the lines that ask the question. **`57a447f` has not been seen by the second
   reviewer.**
 
-**Step Z, pull request 45 (draft, base `step-y`), head `d6c962c`.** Worktree `/tmp/z`.
+**Step Z, pull request 45 (draft, base `step-y`), head `df5b77a`.** Worktree `/tmp/z`.
 - SQL `PENDING_step_z_google.sql`: `google_signins`, `google_connections`,
   `app_google_begin(return_to)`, `app_google_finish(code)`, `google_signin_peek`,
   `google_signin_answer`, `google_signin_refused`, `google_refresh_token`,
@@ -2356,8 +2356,16 @@ power). Until it is back: no Claude Code review, no simulator, no pull on the Ma
   rule 18 is new (Google). A rule change: needs his eye.
 - Checks at `d6c962c`: `test_google.py` 23, door 32, pickup 59, purchases 23, `tests`
   736, `deno test` 18 (Deno 2.9.9 at `/tmp/deno-bin/deno`), app type check clean and 204
-  tests. A workflow job `functions` runs the Deno tests on GitHub. The planted-fault run
-  (`/tmp/faults_z.py`, output `/tmp/faults_z.out`) was started at 2:58 pm.
+  tests. A workflow job `functions` runs the Deno tests on GitHub.
+- Planted faults (`/tmp/faults_z.py`): 87 of 87 caught. The first run caught 84; the
+  three misses (a user entering `google_refresh_token` or `google_signin_answer` and
+  failing only on a table inside, and a return from another host of the same length)
+  got two tightened tests, commit `df5b77a`. Same counts after it: `test_google.py` 23,
+  app 204.
+- GitHub at `df5b77a` (3:04 pm): all four jobs green, the Deno job included. Step Y's
+  `57a447f`: all three green.
+- The Mac was still off the bridge at 3:04 pm (`get_device_info`: not connected), so
+  neither `57a447f` nor step Z has had its Claude Code review.
 - Known limits: `exp://` return addresses are for Expo Go and must come out before the
   app ships; deleting a connection does not revoke at Google; the client is in Testing
   (7-day consents, test users only); not known until the first live run: whether the
