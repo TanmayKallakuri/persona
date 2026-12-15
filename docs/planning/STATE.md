@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 6:14 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 8:31 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1368,9 +1368,37 @@ from now until 2026-12-17", run `claude auth login`.
 empty Gmail user from 5:18 pm (`35cee84c-...`); the app's anonymous user (`fcac293c-...`,
 no data). The app in the simulator shows the anonymous user's empty account.
 
-**Waiting on Phoenix:** his yes to merge pull request 38 by name (and 37, still open);
-whether to move the founder's data onto the app's account; whether to delete the empty
-Gmail user.
+**Waiting on Phoenix (as of 6:14 pm):** his yes to merge pull request 38 by name (and
+37, still open); whether to move the founder's data onto the app's account; whether to
+delete the empty Gmail user.
+
+### Pull request 38 MERGED, app shown in the simulator (8:31 pm, 14 December)
+
+Phoenix, 8:28 pm, to "Want me to merge pull request 38 (the no-sign-up start) into
+main?": "merge and fire up the emulator to show me". A yes to merging 38. NOT a yes for
+pull request 37.
+
+- Checked first: PR 38 open, head `8df0de8`, mergeable, all three jobs green. Merged at
+  8:28 pm with the head sha pinned. **Main is now `818264c`** (merge commit), green on
+  all three jobs at 8:31 pm. Pull request 37 (`step-r`, `425a683`) is still open and
+  still mergeable. Pull request 3 is the planning branch.
+- Mac clone: now on `main` at `818264c`, clean, same files as the reviewed `8df0de8`.
+  While the clone passed through the old `main` on its way there, Expo logged one
+  "Unable to resolve ./src/screens/Start" and then bundled again without error.
+- Simulator: iPhone 18 Pro still booted, Expo still pid 49657, Device Hub brought to the
+  front. App closed and opened: Home, same account. `auth.users` unchanged: 3 rows, 1
+  anonymous, newest still the 5:45 pm one.
+- **Account tab seen live for the first time.** He granted computer use for Device Hub
+  (asked for, to tap the tab). One tap on "Account": "Your account lives on this phone",
+  the delete card with its DELETE field, and no sign-out. Then one tap back to "Home".
+  Nothing was typed and Delete was not pressed.
+- The Mac is on battery. A 15-minute keep-awake of mine ends about 8:44 pm.
+- NOT done: the Windows laptop is not linked to this chat, so it has not pulled `main`.
+  Still not tried live: delete everything, connecting a site, starting a dream, a lost
+  session, no connection.
+
+**Waiting on Phoenix:** pull request 37 (his yes by name); whether to move the founder's
+data onto the app's account; whether to delete the empty Gmail user.
 
 ## Roles
 
