@@ -32,22 +32,22 @@ test('the backend is called in one place, and that place is the door', () => {
   expect(found(/\.rpc\s*\(|\[\s*['"`]rpc['"`]\s*\]/)).toEqual(['App.tsx']);
   const app = read(join(ROOT, 'App.tsx'));
   expect(app.match(/\brpc\b/g)).toHaveLength(1);
-  expect(app).toContain('door: makeDoor((name, args) => client.rpc(name, args))');
+  expect(app).toContain('const door = makeDoor((name, args) => client.rpc(name, args));');
 });
 
-test('the door knows the four functions and no other', () => {
+test('the door knows the six functions and no other', () => {
   const allowed = /export type DoorFunction = ([^;]+);/.exec(read(join(ROOT, 'src', 'door.ts')))?.[1] ?? '';
   expect(allowed.split('|').map((part) => part.trim()).sort()).toEqual(
-    ["'app_connect'", "'app_delete_everything'", "'app_start_dream'", "'app_state'"],
+    ["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_start_dream'", "'app_state'"],
   );
 });
 
-test('inside the door, every call names one of the four functions outright', () => {
+test('inside the door, every call names one of the six functions outright', () => {
   const door = read(join(ROOT, 'src', 'door.ts'));
   const named = [...door.matchAll(/\bcall\(\s*([^,)]*)/g)].map((match) => match[1].trim());
   // The first is the function's own definition.
   expect(named[0]).toBe('name: DoorFunction');
-  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_start_dream'", "'app_state'"]);
+  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_start_dream'", "'app_state'"]);
   expect(door.match(/\brpc\(/g)).toHaveLength(1);
   // No cast that would let another name through the type.
   expect(door).not.toMatch(/\bas\s+(DoorFunction|never|any)\b/);
@@ -59,9 +59,20 @@ test('there is no other way to the backend in the app', () => {
     /\[\s*['"`](from|storage|functions|realtime|channel|schema)['"`]\s*\]/,
     /\.storage\s*\.\s*from|\.functions\b|\.channel\s*\(|\.realtime\b|\.schema\s*\(/,
     /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/,
-    /\/rest\/v1|\/auth\/v1|\/functions\/v1|\/storage\/v1/,
+    /\/rest\/v1|\/auth\/v1|\/storage\/v1/,
   ];
   for (const way of ways) expect([String(way), found(way)]).toEqual([String(way), []]);
+});
+
+test('the one backend address the app opens is the start of Google sign-in, in the system browser', () => {
+  expect(found(/\/functions\/v1/)).toEqual(['src/google.ts']);
+  const google = read(join(ROOT, 'src', 'google.ts'));
+  expect(google.match(/\/functions\/v1[^`'"]*/g)).toEqual(['/functions/v1/google/start?state=${state}']);
+  // It is handed to the browser that was passed in, and that is opened in one place.
+  expect(found(/openAuthSessionAsync|openBrowserAsync|Linking\.openURL|openURL\s*\(/)).toEqual(['App.tsx']);
+  expect(read(join(ROOT, 'App.tsx')).match(/openAuthSessionAsync|openBrowserAsync|openURL/g)).toEqual(['openAuthSessionAsync']);
+  // No Google token, client secret or scope is in the app: the backend holds them.
+  expect(found(/access_token|refresh_token|client_secret|id_token|googleapis|GOCSPX/i)).toEqual([]);
 });
 
 test('of Supabase Auth, the app uses an account with no sign-up, the session and signing out', () => {

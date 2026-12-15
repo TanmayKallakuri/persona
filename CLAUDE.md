@@ -52,11 +52,21 @@
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code.
-16. The phone app reaches the backend only as the signed-in user, through the four `app_`
+16. The phone app reaches the backend only as the signed-in user, through the six `app_`
     functions. It never holds the ingest token, and no `app_` function takes a user id
     from its caller. A signed-in user is given no direct read of any table.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    four `app_` functions and Supabase Auth are used. No key, token, password, user id or
+    six `app_` functions and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
-    to the user. New libraries have to be ones Expo Go includes.
+    to the user. New libraries have to be ones Expo Go includes. The one backend address
+    the app opens outside the door is the start of Google sign-in (`src/google.ts`), in
+    the system browser and never in a view of its own.
+18. Google is connected only on Google's own sign-in page. Persona never sees or types a
+    Google password, and no browser of the pipeline signs in to Google. The code is
+    traded for tokens in the `google` function. The refresh token is kept only in the
+    Vault: in no table of ours, no log, no reply to the app or the browser, and never
+    passed to a model. The pipeline gets a short-lived access token from the `google`
+    function and never the refresh token, and it never prints, logs or stores one. Every
+    scope asked for is read only. An account is connected only when the app, signed in
+    as the user who began the sign-in, hands back the link code.

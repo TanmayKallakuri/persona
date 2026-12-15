@@ -2,20 +2,26 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { DoorError, type Door, type Site, type State } from '../door';
+import type { GoogleOutcome } from '../google';
 import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
 import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
 import {
-  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine,
-  welcomeLines,
+  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
+  siteName, statusLine, welcomeLines,
 } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
 
-export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () => void }) {
+export function Home({ door, onSessionEnded, connectGoogle }: {
+  door: Door;
+  onSessionEnded: () => void;
+  /** One Google sign-in in the system browser, from the tap to its end. */
+  connectGoogle: () => Promise<GoogleOutcome>;
+}) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  // What is being done: a site key, 'dream' or 'refresh'. The first read starts with the screen.
+  // What is being done: a site key, 'dream', 'google' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
   const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
   const alive = useRef(true);
@@ -106,6 +112,13 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
       return door.state();
     });
   const startDream = () => void run('dream', () => door.startDream());
+  const google = () =>
+    void run('google', async () => {
+      // A user who closed the browser is told nothing: they know. A sign-in that did not
+      // go through is said in one line.
+      if ((await connectGoogle()) === 'failed') throw new DoorError('google_failed');
+      return door.state();
+    });
 
   const dream = dreamLines(state?.dream ?? null);
   // The first read shows its own spinner, so the pull's spinner stays away until there is a state.
@@ -176,6 +189,23 @@ export function Home({ door, onSessionEnded }: { door: Door; onSessionEnded: () 
           />
           {!canStartDream(state.sites, state.dream) ? (
             <Text style={styles.dim}>Dreaming needs a site you are signed in to.</Text>
+          ) : null}
+        </Card>
+
+        <Text accessibilityRole="header" style={styles.section}>Your accounts</Text>
+        <Card>
+          <View accessible style={styles.pair}>
+            <Text style={styles.cardTitle}>Google</Text>
+            <Text style={[styles.dim, state.google.status === 'connected' && styles.good]}>{googleLine(state.google)}</Text>
+          </View>
+          {googleLabel(state.google) ? (
+            <Button
+              label={googleLabel(state.google)!}
+              onPress={google}
+              busy={busy === 'google'}
+              disabled={busy !== null}
+              kind="quiet"
+            />
           ) : null}
         </Card>
 

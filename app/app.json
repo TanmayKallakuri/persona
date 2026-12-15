@@ -2,6 +2,7 @@
   "expo": {
     "name": "Persona",
     "slug": "persona",
+    "scheme": "persona",
     "version": "0.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

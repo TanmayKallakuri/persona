@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { AccessibilityInfo, Animated } from 'react-native';
 
 import { DoorError, type Door, type State } from '../src/door';
+import type { GoogleOutcome } from '../src/google';
 import { Home } from '../src/screens/Home';
 import * as ui from '../src/ui';
 
@@ -12,6 +13,10 @@ jest.mock('../src/Orb', () => ({
   },
 }));
 
+const NO_GOOGLE = { status: 'not_connected', email: null } as const;
+/** What the screen is handed for Google's sign-in. Each test that taps the button sets what it gives. */
+const google = jest.fn(async (): Promise<GoogleOutcome> => 'cancelled');
+
 const RESTING: State = {
   sites: [
     { site: 'amazon', status: 'signed_in', paused: false },
@@ -20,7 +25,7 @@ const RESTING: State = {
     { site: 'fandango', status: 'signed_in', paused: true },
   ],
   dream: null,
-  name: null,
+  name: null, google: NO_GOOGLE,
 };
 /** The same with nothing on its way: no sign-in is being made for any site. */
 const SETTLED: State = {
@@ -46,6 +51,8 @@ function setUp(first: State | DoorError = RESTING) {
     connect: jest.fn(async (_site: string) => undefined),
     startDream: jest.fn(async () => DREAMING),
     deleteEverything: jest.fn(async () => undefined),
+    googleBegin: jest.fn(async (_returnTo: string) => 'a'.repeat(64)),
+    googleFinish: jest.fn(async (_code: string) => true),
   };
   const ended = jest.fn();
   return { door, ended };
@@ -83,7 +90,7 @@ afterEach(() => {
 
 test('after a finished dream the screen greets the user by name and says what is true today', async () => {
   const { door, ended } = setUp(FINISHED);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   // The greeting is the screen's heading, with the first name the site showed.
   expect(screen.getByRole('header', { name: 'Welcome, Jane' })).toBeOnTheScreen();
   expect(screen.queryByText('Persona')).toBeNull();
@@ -100,14 +107,14 @@ test('after a finished dream the screen greets the user by name and says what is
 });
 
 test('with no name the greeting has none, and with no finished dream there is no greeting', async () => {
-  const { door, ended } = setUp({ ...FINISHED, name: null });
-  const view = await render(<Home door={door} onSessionEnded={ended} />);
+  const { door, ended } = setUp({ ...FINISHED, name: null, google: NO_GOOGLE });
+  const view = await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByRole('header', { name: 'Welcome' })).toBeOnTheScreen();
   await view.unmount();
 
   for (const dream of [null, { ...FINISHED.dream!, status: 'stopped' as const }, { ...FINISHED.dream!, sitesRead: 0, itemsKept: 0 }]) {
     const other = setUp({ ...FINISHED, dream });
-    const shown = await render(<Home door={other.door} onSessionEnded={other.ended} />);
+    const shown = await render(<Home door={other.door} onSessionEnded={other.ended} connectGoogle={google} />);
     expect(screen.getByRole('header', { name: 'Persona' })).toBeOnTheScreen();
     expect(screen.queryByText('What you can do now')).toBeNull();
     expect(screen.queryByText(/Welcome/)).toBeNull();
@@ -117,21 +124,21 @@ test('with no name the greeting has none, and with no finished dream there is no
 
 test('the sites are shown with what each needs', async () => {
   const { door, ended } = setUp();
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
   expect(screen.getByText('Signed in')).toBeOnTheScreen();
   expect(screen.getByText('Not connected')).toBeOnTheScreen();
   expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
   expect(screen.getByText('Paused. Persona hit a problem on this site and stopped reading it.')).toBeOnTheScreen();
-  // Only the site that is not connected has a connect button.
-  expect(screen.getAllByRole('button', { name: /^Connect / })).toHaveLength(1);
+  // Only the site that is not connected has a connect button. Google has its own.
+  expect(screen.getAllByRole('button', { name: /^Connect (?!Google)/ })).toHaveLength(1);
   expect(screen.getByText('No dream yet')).toBeOnTheScreen();
   expect(door.state).toHaveBeenCalledTimes(1);
 });
 
 test('connecting a site calls the door and reads the state again', async () => {
   const { door, ended } = setUp();
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
   expect(door.connect).toHaveBeenCalledWith('ebay');
   expect(door.state).toHaveBeenCalledTimes(2);
@@ -139,7 +146,7 @@ test('connecting a site calls the door and reads the state again', async () => {
 
 test('starting a dream shows it running and takes the start button away', async () => {
   const { door, ended } = setUp();
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(door.startDream).toHaveBeenCalledTimes(1);
   expect(screen.getByText('Dreaming')).toBeOnTheScreen();
@@ -150,7 +157,7 @@ test('while a dream runs the screen is the dream: the light, the time left, and 
   jest.useFakeTimers();
   jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
   const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T19:00:00Z' } });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByTestId('orb')).toBeOnTheScreen();
   expect(screen.getByText('Dreaming')).toBeOnTheScreen();
   expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
@@ -164,7 +171,7 @@ test('the time left moves on while the dream runs, also when a look at the backe
   jest.useFakeTimers();
   jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
   const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T20:00:00Z' } });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('Ends in about 24 h')).toBeOnTheScreen();
   await act(async () => {
     jest.advanceTimersByTime(30_000);
@@ -182,7 +189,7 @@ test('a dream that starts while the screen has been open counts from now, not fr
   jest.useFakeTimers();
   jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
   const { door, ended } = setUp();
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   // The user looks at the screen for two hours, then starts a dream.
   jest.setSystemTime(new Date('2026-12-14T22:00:00Z'));
   door.startDream.mockResolvedValueOnce({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T21:00:00Z' } });
@@ -192,14 +199,14 @@ test('a dream that starts while the screen has been open counts from now, not fr
 
 test('a dream whose start is not known says how long one takes', async () => {
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('This takes about a day.')).toBeOnTheScreen();
 });
 
 test('a refusal is said in plain words and the screen stays', async () => {
   const { door, ended } = setUp();
   door.startDream.mockRejectedValueOnce(new DoorError('one_dream_a_day'));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(screen.getByRole('alert')).toHaveTextContent('One dream a day. The next can start 24 hours after the last one began.');
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
@@ -207,24 +214,24 @@ test('a refusal is said in plain words and the screen stays', async () => {
 });
 
 test('with no site signed in the start button is off and says why', async () => {
-  const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null, name: null });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null, name: null, google: NO_GOOGLE });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
   expect(screen.getByText('Dreaming needs a site you are signed in to.')).toBeOnTheScreen();
 });
 
 test('a call the backend did not take as signed in asks the app to look at the session', async () => {
   const { door, ended } = setUp(new DoorError('sign_in_first'));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(ended).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('alert')).toHaveTextContent('Persona could not confirm your account. Try again.');
 });
 
 test('a parent that hands over a new function does not start a new read', async () => {
   const { door } = setUp();
-  await render(<Home door={door} onSessionEnded={() => undefined} />);
-  await screen.rerender(<Home door={door} onSessionEnded={() => undefined} />);
-  await screen.rerender(<Home door={door} onSessionEnded={() => undefined} />);
+  await render(<Home door={door} onSessionEnded={() => undefined} connectGoogle={google} />);
+  await screen.rerender(<Home door={door} onSessionEnded={() => undefined} connectGoogle={google} />);
+  await screen.rerender(<Home door={door} onSessionEnded={() => undefined} connectGoogle={google} />);
   expect(door.state).toHaveBeenCalledTimes(1);
 });
 
@@ -232,7 +239,7 @@ test('a second tap while a site is being connected does nothing', async () => {
   const { door, ended } = setUp();
   let finish: () => void = () => undefined;
   door.connect.mockImplementationOnce(() => new Promise<undefined>((resolve) => (finish = () => resolve(undefined))));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
   await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
@@ -248,7 +255,7 @@ test('a second tap while a site is being connected does nothing', async () => {
 test('no quiet look goes out while a pull is running, so its reply is the one shown', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   let finish: (state: State) => void = () => undefined;
   door.state.mockImplementationOnce(() => new Promise<State>((resolve) => (finish = resolve)));
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
@@ -270,7 +277,7 @@ test('no quiet look goes out while a pull is running, so its reply is the one sh
 test('a quiet look does not take away what the user was told about their own pull', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   door.state.mockRejectedValueOnce(new DoorError('offline'));
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
@@ -287,7 +294,7 @@ test('a quiet look does not take away what the user was told about their own pul
 test('an older reply that comes late does not replace a newer one', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   // The half-minute look goes out and stays unanswered.
   let late: (state: State) => void = () => undefined;
   door.state.mockImplementationOnce(() => new Promise<State>((resolve) => (late = resolve)));
@@ -306,7 +313,7 @@ test('an older reply that comes late does not replace a newer one', async () => 
 
 test('no connection is said, and nothing made up is shown', async () => {
   const { door, ended } = setUp(new DoorError('offline'));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
   // The screen does not know the dream or the sites, so it says nothing about either.
   expect(screen.queryByRole('button', { name: 'Start dreaming' })).toBeNull();
@@ -321,7 +328,7 @@ test('no connection is said, and nothing made up is shown', async () => {
 test('while a dream runs the state is read again every half minute, and not otherwise', async () => {
   jest.useFakeTimers();
   const running = setUp(DREAMING);
-  await render(<Home door={running.door} onSessionEnded={running.ended} />);
+  await render(<Home door={running.door} onSessionEnded={running.ended} connectGoogle={google} />);
   expect(running.door.state).toHaveBeenCalledTimes(1);
   await act(async () => {
     jest.advanceTimersByTime(61_000);
@@ -348,7 +355,7 @@ test('while a dream runs the state is read again every half minute, and not othe
 
   // With no dream and no sign-in on its way, nobody is at work and nothing is asked again.
   const resting = setUp(SETTLED);
-  await render(<Home door={resting.door} onSessionEnded={resting.ended} />);
+  await render(<Home door={resting.door} onSessionEnded={resting.ended} connectGoogle={google} />);
   await act(async () => {
     jest.advanceTimersByTime(120_000);
   });
@@ -358,7 +365,7 @@ test('while a dream runs the state is read again every half minute, and not othe
 test('while a sign-in is on its way the state is read again, and the site changes without a pull', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(RESTING); // walmart is being signed in
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
   await act(async () => {
     jest.advanceTimersByTime(61_000);
@@ -389,7 +396,7 @@ test('connecting a site shows the sign-in as on its way and starts the watching'
       sites: SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const } : site)),
     }));
   });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
   expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
   expect(screen.queryByRole('button', { name: /eBay/ })).toBeNull(); // nothing more to ask for
@@ -409,17 +416,17 @@ test('a sign-in that did not finish can be asked for again, and one that failed 
       { site: 'bestbuy', status: 'signin_retry', paused: true },
     ],
     dream: null,
-    name: null,
+    name: null, google: NO_GOOGLE,
   });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('The sign-in did not finish. You can try again.')).toBeOnTheScreen();
   expect(screen.getByText('Persona could not sign in to this site.')).toBeOnTheScreen();
   expect(screen.getByText('Persona was signed out of this site.')).toBeOnTheScreen();
   expect(screen.getByText('Signing in again from the app is not built yet.')).toBeOnTheScreen();
-  // One button besides the dream's: the retry of the one site that may be retried.
-  expect(screen.getAllByRole('button')).toHaveLength(2);
+  // Two buttons besides the dream's: Google's, and the retry of the one site that may be retried.
+  expect(screen.getAllByRole('button')).toHaveLength(3);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
-  expect(screen.queryByRole('button', { name: /Walmart|Target|Best Buy|^Connect / })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Walmart|Target|Best Buy|^Connect (?!Google)/ })).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
   expect(door.connect).toHaveBeenCalledWith('ebay');
   expect(door.state).toHaveBeenCalledTimes(2);
@@ -428,7 +435,7 @@ test('a sign-in that did not finish can be asked for again, and one that failed 
 test('before the first reply the screen only waits: it does not say there is no dream, and offers nothing to tap', async () => {
   const { door, ended } = setUp();
   const first = held(door);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('Persona')).toBeOnTheScreen();
   expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
   expect(screen.queryByText('No dream yet')).toBeNull();
@@ -448,7 +455,7 @@ test('the screen waits from its very first frame: no button is drawn before the 
   const drawn = jest.spyOn(ui, 'Button');
   const { door, ended } = setUp();
   const first = held(door);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
   expect(drawn).not.toHaveBeenCalled();
   await first.answer(RESTING);
@@ -458,7 +465,7 @@ test('the screen waits from its very first frame: no button is drawn before the 
 test('a screen opened while a dream runs goes from waiting to the light, with no dream card between', async () => {
   const { door, ended } = setUp();
   const first = held(door);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
   expect(screen.queryByText('No dream yet')).toBeNull();
   await first.answer(DREAMING);
@@ -468,7 +475,7 @@ test('a screen opened while a dream runs goes from waiting to the light, with no
 
 test('a first read that failed shows the error and a way to try again, which reads again and shows the sites', async () => {
   const { door, ended } = setUp(new DoorError('offline'));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
   expect(door.state).toHaveBeenCalledTimes(1);
   // While the second read runs the screen waits again, and the old error is gone.
@@ -489,7 +496,7 @@ test('a first read that failed shows the error and a way to try again, which rea
 
 test('a second read that fails too leaves the error and the way to try again', async () => {
   const { door, ended } = setUp(new DoorError('offline'));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
   expect(door.state).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
@@ -498,8 +505,8 @@ test('a second read that fails too leaves the error and the way to try again', a
 });
 
 test('with no site to connect the screen says so', async () => {
-  const { door, ended } = setUp({ sites: [], dream: null, name: null });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  const { door, ended } = setUp({ sites: [], dream: null, name: null, google: NO_GOOGLE });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('No sites are available yet.')).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
 });
@@ -508,7 +515,7 @@ test('the time left is shown short and said to a screen reader in whole words', 
   jest.useFakeTimers();
   jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
   const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T19:59:00Z' } });
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(screen.getByText('Ends in about 23 h 59 min').props.accessibilityLabel).toBe('Ends in about 23 hours 59 minutes');
   expect(screen.getByLabelText('Ends in about 23 hours 59 minutes')).toBeOnTheScreen();
   // The spoken line moves on with the one shown.
@@ -520,7 +527,7 @@ test('the time left is shown short and said to a screen reader in whole words', 
 
 test('the lines under the light are centred, so that one that wraps does not sit to the left', async () => {
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   for (const line of ['Dreaming', 'This takes about a day.', '0 of 1 site read. You can close the app.']) {
     expect(screen.getByText(line)).toHaveStyle({ textAlign: 'center' });
   }
@@ -528,7 +535,7 @@ test('the lines under the light are centred, so that one that wraps does not sit
 
 test('an error while a dream runs is shown under what was read, and the light stays', async () => {
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   door.state.mockRejectedValueOnce(new DoorError('offline'));
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
@@ -548,7 +555,7 @@ test('an error while a dream runs is shown under what was read, and the light st
 test('a screen reader is told once when a dream starts, and not again at every look', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp();
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(said).not.toHaveBeenCalled();
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(screen.getByTestId('orb')).toBeOnTheScreen();
@@ -567,7 +574,7 @@ test('a screen reader is told once when a dream starts, and not again at every l
 test('a screen opened while a dream runs tells a screen reader so, once', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await act(async () => {
     jest.advanceTimersByTime(61_000);
   });
@@ -577,7 +584,7 @@ test('a screen opened while a dream runs tells a screen reader so, once', async 
 test('an error is said to a screen reader, on the resting screen and on the dreaming one', async () => {
   const { door, ended } = setUp();
   door.startDream.mockRejectedValueOnce(new DoorError('one_dream_a_day'));
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(said.mock.calls).toEqual([['One dream a day. The next can start 24 hours after the last one began.']]);
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
@@ -592,8 +599,8 @@ test('an error is said to a screen reader, on the resting screen and on the drea
 
 test('the titles are headings, and a site is read with its status as one thing', async () => {
   const { door, ended } = setUp();
-  await render(<Home door={door} onSessionEnded={ended} />);
-  expect(screen.getAllByRole('header').map((heading) => heading.props.children)).toEqual(['Persona', 'Your sites']);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
+  expect(screen.getAllByRole('header').map((heading) => heading.props.children)).toEqual(['Persona', 'Your accounts', 'Your sites']);
   // Name and status share one stop. The card itself is not one, or its button could not be reached.
   const pairs = [
     ['No dream yet', 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.'],
@@ -616,7 +623,7 @@ test('the cards come in softly when the first state arrives, and the light more 
   const fades = () => timing.mock.calls.map(([, config]) => config.duration);
   const { door, ended } = setUp();
   const first = held(door);
-  await render(<Home door={door} onSessionEnded={ended} />);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
   expect(fades()).toEqual([]);
   await first.answer(RESTING);
   expect(fades()).toEqual([250]);
@@ -631,4 +638,58 @@ test('the cards come in softly when the first state arrives, and the light more 
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
   expect(fades()).toEqual([250, 600, 250]);
+});
+
+// -- Google (step Z) ---------------------------------------------------------------------
+
+describe('Google', () => {
+  beforeEach(() => google.mockReset());
+
+  test('an account that is not connected has its own card and button', async () => {
+    const { door, ended } = setUp();
+    await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
+    expect(screen.getByText('Google')).toBeOnTheScreen();
+    expect(screen.getByText('Not connected. Google will ask to let Persona read your calendar and your mail.')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeEnabled();
+  });
+
+  test('a tap runs one sign-in and then reads the state again', async () => {
+    const { door, ended } = setUp();
+    google.mockResolvedValueOnce('connected');
+    await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
+    door.state.mockResolvedValueOnce({ ...RESTING, google: { status: 'connected', email: 'ada@example.com' } });
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
+    expect(google).toHaveBeenCalledTimes(1);
+    expect(door.state).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Connected as ada@example.com. Reading it is not built yet.')).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: /Google/ })).toBeNull();
+  });
+
+  test('a user who closed the browser is told nothing, and one whose sign-in failed is told once', async () => {
+    const { door, ended } = setUp();
+    google.mockResolvedValueOnce('cancelled');
+    await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
+    expect(screen.queryByText('Google did not connect. Try again.')).toBeNull();
+    expect(door.state).toHaveBeenCalledTimes(2);
+
+    google.mockResolvedValueOnce('failed');
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
+    expect(screen.getByText('Google did not connect. Try again.')).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: 'Connect Google' })).toBeEnabled();
+  });
+
+  test('an account Google no longer takes asks to be connected again', async () => {
+    const { door, ended } = setUp({ ...RESTING, google: { status: 'needs_sign_in', email: 'ada@example.com' } });
+    await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
+    expect(screen.getByRole('button', { name: 'Connect Google again' })).toBeEnabled();
+  });
+
+  test('what the door refuses during a sign-in is said in the app\u2019s own words', async () => {
+    const { door, ended } = setUp();
+    google.mockRejectedValueOnce(new DoorError('offline'));
+    await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
+    expect(screen.getByText('No connection. Check the internet and try again.')).toBeOnTheScreen();
+  });
 });
