@@ -106,6 +106,26 @@ On a host with no credential store the welcome takes the login from the host's s
 
 Not checked: no pickup has run against Supabase yet, so a sign-in asked for from the app and a dream opened from the app have not been taken by one. The claim's rules are tested against a throwaway Postgres (`supabase/tests/test_pickup.py`). The pickup is tested with made-up scripts and a made-up endpoint. Its deadline and the signals that end it are tested with real processes on Linux (`tests/test_pickup.py`). The Windows way of stopping a script has run only where GitHub runs the tests. A laptop that sleeps while a welcome runs can pass the 15 minutes with the welcome still alive: its result, when it comes, replaces `process_ended`.
 
+### The pickup on Modal
+
+`deploy/modal_app.py` runs the pickup on Modal, so that no laptop has to stay on.
+
+```
+python3 deploy/make_modal_secret.py /path/to/.env    # once, by a person, in their own terminal
+modal deploy deploy/modal_app.py
+```
+
+- Modal starts the function every two minutes. Each start takes one piece of work at most (`scripts/pickup.py --max 1`) and ends. Only one container runs at a time, so a start that comes while a dream is being run waits for it. A start is never retried.
+- The image holds `persona/`, `scripts/`, `worker/` and five files, each named in `deploy/modal_app.py`. Nothing else from the folder it is deployed from is sent: no `.env`, no app, no tests, no docs.
+- The worker's environment is built from `requirements-bu.txt` with `requirements-bu.lock` as constraints. The lock is the Windows worker's frozen list, so every package the two environments share has the same version. A package only Linux needs is not pinned.
+- The four keys and the practice store's test login are in the Modal secret `persona`. `deploy/make_modal_secret.py` puts them there: a person gives it the path of the pipeline's `.env` and types the practice store's username and password when asked. The values go to Modal through a file only that user can read, which is deleted before the script ends. It prints the names of the entries and never a value. `--replace` overwrites the secret.
+- The spend guard's total for the day is a file on the Modal Volume `persona-state`, named by `PERSONA_SPEND_FILE`. The container starts clean each time, and with the file in the repo folder the day's cap would never be reached there. If the folder named for the file is missing, no model call is made.
+- A start whose pickup ends with an error is shown as failed in Modal.
+
+Checked on Linux, outside Modal: the worker's environment was built with the image's own command. It holds 104 packages, each at the version in the lock, and the lock's two others are for Windows only (`colorama`, `pywin32`). `tests_bu` passes in it (71 tests).
+
+Not checked: this has not been deployed. The image has never been built, the worker has never run a real job on Linux, and nothing has run from Modal against Kernel, Tinfoil or Supabase. `tests/test_modal_host.py` reads the app file as text (Modal's client is not installed in the test environment) and runs the secret script with a made-up tool. The app file was loaded once by hand with Modal's client 1.7.0.
+
 The signed-in sessions kept at Kernel are outside the database. When a connection's row is deleted, the name of its Kernel profile is queued, and the runner deletes the queued profiles at Kernel:
 
 ```
@@ -241,7 +261,7 @@ The script stores nothing and reads no user's data. Every call goes through the 
 
 What it does not tell: how a model does on a real site or on a real person's data, and a handful of calls is a small sample, so a close result is not a result.
 
-Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored.
+Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored. `PERSONA_SPEND_FILE` names another file for it, for a host whose machine starts clean each time.
 
 ## Dreaming phase
 

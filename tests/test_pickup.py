@@ -945,7 +945,7 @@ class PickupScriptTest(unittest.TestCase):
     def test_it_makes_stop_signals_interrupt_it_before_it_takes_any_work(self):
         order: list[str] = []
 
-        def pickup(store, signin_sites):
+        def pickup(store, signin_sites, max_pieces):
             order.append("pickup" if self.signals.called else "pickup before the signals were set")
             return 0
 
@@ -954,7 +954,7 @@ class PickupScriptTest(unittest.TestCase):
         self.signals.assert_called_once_with()
 
     def test_a_single_look_that_is_interrupted_ends_with_an_error_and_no_traceback(self):
-        def pickup(store, signin_sites):
+        def pickup(store, signin_sites, max_pieces):
             raise KeyboardInterrupt
 
         self.assertEqual(self.main([], pickup), 1)
@@ -962,21 +962,37 @@ class PickupScriptTest(unittest.TestCase):
     def test_it_runs_once_by_default_with_the_sites_this_machine_can_sign_in_to(self):
         calls: list = []
 
-        def pickup(store, signin_sites):
-            calls.append((store, signin_sites))
+        def pickup(store, signin_sites, max_pieces):
+            calls.append((store, signin_sites, max_pieces))
             return 1
 
         self.assertEqual(self.main([], pickup), 1)
         self.assertEqual(len(calls), 1)
         self.assertIsInstance(calls[0][0], DreamStore)
-        self.assertEqual(calls[0][1], [SITE])
+        self.assertEqual(calls[0][1:], ([SITE], pickup_module.MAX_PIECES))
+
+    def test_max_limits_what_one_look_takes(self):
+        limits: list[int] = []
+
+        def pickup(store, signin_sites, max_pieces):
+            limits.append(max_pieces)
+            if len(limits) == 3:
+                raise KeyboardInterrupt
+            return 0
+
+        self.assertEqual(self.main(["--max", "1"], pickup), 0)
+        self.assertEqual(self.main(["--max", "3", "--every", "30"], pickup, lambda seconds: None), 0)
+        self.assertEqual(limits, [1, 3, 3])
+        for value in ("0", "-1", "many", "1.5", str(pickup_module.MAX_PIECES + 1)):
+            with self.subTest(value=value), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                self.main(["--max", value], self.fail)
 
     def test_every_keeps_looking_until_it_is_stopped_by_hand_and_asks_for_the_sites_each_time(self):
         looks: list[list[str]] = []
         waits: list[float] = []
         ready = [[], [SITE], [SITE, "other-shop"]]
 
-        def pickup(store, signin_sites):
+        def pickup(store, signin_sites, max_pieces):
             looks.append(signin_sites)
             return 1  # a look that went badly does not end the watch
 
