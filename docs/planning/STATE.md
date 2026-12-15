@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 4:36 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 4:52 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1150,6 +1150,39 @@ was changed in Supabase.
 - Asked him to choose: a mail service for custom SMTP (he makes the account and types its
   password himself), or changing the app to sign in from the link (a new build step).
 - The Chrome tab used for this is closed.
+
+### Starting the app in the simulator: result NOT KNOWN, Mac dropped off (4:52 pm, 14 December)
+
+The 4:49 pm follow-up ran. Read at 4:49 pm on the Mac:
+- `xcrun simctl runtime list`: iOS 27.2 (24B8117) Ready, 1 disk image, 7.7G. Five iPhone
+  simulators available (iPhone 18 Pro `5215F598-1794-416D-97E6-5E2D68138DBD` and others),
+  none booted. Expo not running. Mac on power.
+- The log of my `xcodebuild -downloadPlatform iOS` (pid 37551) showed the first runtime
+  "Done." and then a SECOND download I did not ask for: iOS 27.2 Simulator (24B91016s),
+  62.3% (5.18 GB of 8.32 GB). The simulator SDK in Xcode reads 27.2, build 24B8118.
+
+Then I sent ONE command that (a) sent `kill -INT` to pid 37551, my own download process,
+to stop the second download, and (b) started the app with `npx expo start --ios` under
+`nohup` from `~/Developer/persona/app`, log `/tmp/persona-setup/expo.log`, and waited 75 s
+to read the log. The call got no reply within 123 s. Two status reads after it both came
+back "The device this session is bound to is not connected to the bridge", and the
+session's tools for the Mac are gone.
+
+NOT KNOWN, none of it read back: whether the second download stopped; whether Expo
+started; whether the simulator booted, Expo Go installed and the app's first screen
+showed; why the Mac dropped off. One thing that follows from what I ran: the
+`caffeinate` keep-awake was tied to pid 37551, so if that process ended, the keep-awake
+ended with it. Whether the Mac then slept is not confirmed.
+
+Do NOT send the start command again blind. When the Mac is back, read first:
+`pgrep -fl 'expo start'`, `xcrun simctl list devices booted`,
+`pgrep -f 'xcodebuild -downloadPlatform iOS'`, and the tail of
+`/tmp/persona-setup/expo.log`. Start Expo only if it is not already running. To start it
+by hand: `cd ~/Developer/persona/app && npx expo start --ios`.
+
+Unchanged: the app, once open, stops at its sign-in screen until the email question above
+is settled. Pull request 37 still waits for his yes by name. Nothing was changed in
+Supabase and nothing was merged.
 
 ## Roles
 
