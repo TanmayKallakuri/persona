@@ -12,10 +12,14 @@
 --    out again: a welcome sign-in is one pass (CLAUDE.md rule 15) and a dream the app
 --    opened is run once.
 -- 3. Started. A welcome marks the connection before it types anything (signin_started_at,
---    through connection_signin_started). The mark does two things. While it is there with
---    no outcome, a second welcome for the connection is refused, so a pickup's welcome
---    and one a founder runs by hand never sign in at once. And it tells a sign-in that
---    never reached the site from one that may have typed the login.
+--    through connection_signin_started), and types nothing without the mark. The mark is
+--    refused while the site is stopped for the user, and while another welcome is at work
+--    on the connection. A pickup's welcome also names the claim it was handed
+--    (signin_claim, a new one each time a sign-in is handed out), and gets the mark only
+--    while that claim is the current one and no welcome has started or ended on it: once any pass was made, by a pickup or by hand, code never makes
+--    another. A founder's welcome names no claim: a second pass is a founder's to make.
+--    The mark also tells a sign-in that never reached the site from one that may have
+--    typed the login.
 -- 4. Lost. A pickup can die with its work claimed. A sign-in that was claimed or started
 --    and has no outcome after 15 minutes is closed as process_ended. A claimed dream that
 --    is still open and has had no job start or end for an hour is stopped and its running
@@ -41,6 +45,7 @@
 alter table public.account_connections
   add column signin_asked_at timestamptz,
   add column signin_claimed_at timestamptz,
+  add column signin_claim uuid,
   add column signin_started_at timestamptz;
 
 alter table public.dreams
@@ -106,7 +111,7 @@ begin
   -- sign-in that was closed as process_ended with no welcome ever started: nothing was
   -- typed, so it is asked for again.
   update public.account_connections
-  set signin_asked_at = now(), signin_claimed_at = null, signin_outcome = null
+  set signin_asked_at = now(), signin_claimed_at = null, signin_claim = null, signin_outcome = null
   where id = (v_opened->>'connection_id')::uuid and status = 'new'
     and signin_started_at is null
     and ((signin_asked_at is null and signin_outcome is null) or signin_outcome = 'process_ended');
@@ -216,23 +221,44 @@ $$;
 -- ---------------------------------------------------------------------------------------
 -- The welcome's side: mark the start before anything is typed.
 
-create or replace function public.connection_signin_started(p_connection_id uuid)
+create or replace function public.connection_signin_started(
+  p_connection_id uuid, p_claim uuid default null
+)
 returns jsonb
 language plpgsql security invoker set search_path = ''
 as $$
 declare
   v_connection public.account_connections%rowtype;
 begin
+  -- The row is locked to the end of the transaction: two starts are decided one by one.
   select * into v_connection from public.account_connections c
   where c.id = p_connection_id for update;
   if not found then
     raise exception 'connection not found';
+  end if;
+  -- A stop may have been opened since the welcome opened its connection.
+  if exists (
+    select 1 from public.site_stops s
+    where s.user_id = v_connection.user_id and s.site = v_connection.site and s.cleared_at is null
+  ) then
+    raise exception 'this site is stopped';
   end if;
   -- One welcome at a time for a connection. A start with no outcome is a welcome at work,
   -- for as long as a welcome can take.
   if v_connection.signin_started_at is not null and v_connection.signin_outcome is null
      and v_connection.signin_started_at > now() - interval '15 minutes' then
     raise exception 'a sign-in is already running for this connection';
+  end if;
+  -- A pickup's welcome names the claim it was handed. It starts only while that claim is
+  -- the current one and nothing has started or ended on it. A welcome that was held up
+  -- while its sign-in was closed, asked for again or run by hand is refused here.
+  if p_claim is not null and (
+    v_connection.status <> 'new'
+    or v_connection.signin_claim is distinct from p_claim
+    or v_connection.signin_started_at is not null
+    or v_connection.signin_outcome is not null
+  ) then
+    raise exception 'this sign-in is no longer the one that was handed out';
   end if;
   -- The outcome is the latest pass's: a new pass starts with none.
   update public.account_connections
@@ -300,9 +326,14 @@ begin
   limit 1
   for update of c skip locked;
   if found then
-    update public.account_connections set signin_claimed_at = now() where id = v_connection.id;
+    update public.account_connections
+    set signin_claimed_at = now(), signin_claim = gen_random_uuid()
+    where id = v_connection.id
+    returning * into v_connection;
+    -- claim names this handing-out: the welcome gives it back when it marks its start.
     return jsonb_build_object('work', jsonb_build_object(
-      'kind', 'welcome', 'user_id', v_connection.user_id, 'site', v_connection.site));
+      'kind', 'welcome', 'user_id', v_connection.user_id, 'site', v_connection.site,
+      'claim', v_connection.signin_claim));
   end if;
 
   -- A dream the app opened, oldest first.
@@ -325,7 +356,7 @@ $$;
 -- The app's functions keep the grants they had: create or replace does not change them.
 revoke all on function public.pickup_claim(text[]) from public, anon, authenticated;
 grant execute on function public.pickup_claim(text[]) to service_role;
-revoke all on function public.connection_signin_started(uuid) from public, anon, authenticated;
-grant execute on function public.connection_signin_started(uuid) to service_role;
+revoke all on function public.connection_signin_started(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.connection_signin_started(uuid, uuid) to service_role;
 revoke all on function public.app_site_status(text, timestamptz, timestamptz, text)
   from public, anon, authenticated;

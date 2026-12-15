@@ -69,7 +69,12 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
     if work["kind"] == "welcome":
         if not _SITE.fullmatch(work["site"]):
             return None
-        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"]]
+        claim = _uuid(work["claim"])
+        if claim is None:
+            return None
+        # The claim binds the welcome to this handing-out: the backend refuses its start
+        # once the sign-in was closed, asked for again or run by hand.
+        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claim", claim]
     dream = _uuid(work["dream_id"])
     if dream is None:
         return None
@@ -99,38 +104,60 @@ def _signal_group(group: int, sign: int) -> None:
         pass  # nothing of the group is left
 
 
-# What ends a process from outside. Ctrl+C is SIGINT and raises KeyboardInterrupt by itself.
+# What ends a process from outside, besides Ctrl+C (SIGINT).
 STOP_SIGNALS = tuple(
     getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)
 )
 
 
-def interrupt_on_stop_signals() -> None:
-    """Make every signal that ends this process do what Ctrl+C does. A script runs in a
-    process group of its own and does not get the pickup's signals, so the pickup has to
-    live long enough to stop it: a pickup that died at once would leave its script running
-    with no deadline. Called once, from the main thread."""
+class _Stop:
+    """What interrupt_on_stop_signals keeps between two signals."""
 
-    def stop(signum, frame):
+    asked = False  # a stop signal has come: every later one is taken and does nothing
+    holding = False  # an interrupt now would lose track of a script: note it, raise it after
+    noted = False  # one came while holding
+
+
+def _raise_noted() -> None:
+    if _Stop.noted:
+        _Stop.noted = False
         raise KeyboardInterrupt
 
-    for sign in STOP_SIGNALS:
+
+def interrupt_on_stop_signals() -> None:
+    """Make every signal that ends this process do what Ctrl+C does, once.
+
+    A script runs in a process group of its own and does not get the pickup's signals, so
+    the pickup has to live long enough to stop it: a pickup that died at once would leave
+    its script running with no deadline. The first signal interrupts the pickup, which
+    stops its script on the way out. A second one does nothing, so that an impatient
+    Ctrl+C or a terminal that hangs up twice does not cut the stop short. While a script
+    is being started or stopped the interrupt is held back until that is done.
+
+    Called once, from the main thread, by scripts/pickup.py."""
+
+    def stop(signum, frame):
+        if _Stop.asked:
+            return
+        _Stop.asked = True
+        if _Stop.holding:
+            _Stop.noted = True
+        else:
+            raise KeyboardInterrupt
+
+    for sign in (signal.SIGINT, *STOP_SIGNALS):
         signal.signal(sign, stop)
 
 
 def stop_tree(process: subprocess.Popen, grace: float) -> None:
     """Stop a script and everything it started. It is asked first, so that it closes its
-    browser and stops its worker. Whatever is left after the grace period is killed. A
-    signal that arrives meanwhile waits until this is done: a second Ctrl+C does not leave
-    the script behind."""
-    held = None
-    if hasattr(signal, "pthread_sigmask"):
-        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *STOP_SIGNALS})
+    browser and stops its worker. Whatever is left after the grace period is killed."""
+    _Stop.holding = True
     try:
         _stop_tree(process, grace)
     finally:
-        if held is not None:
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        _Stop.holding = False
+    _raise_noted()  # a stop signal that came meanwhile: the script is stopped, now the pickup
 
 
 def _stop_tree(process: subprocess.Popen, grace: float) -> None:
@@ -159,14 +186,24 @@ def run_script(command: list[str], env: dict[str, str], seconds: float, grace: f
     """Run one script to its end and return its exit code. At its deadline it is stopped
     with everything it started, and None is returned. The same when the pickup itself is
     interrupted: the script does not run on without it."""
-    process = subprocess.Popen(
-        command,
-        env=env,
-        cwd=str(REPO_ROOT),
-        stdin=subprocess.DEVNULL,
-        start_new_session=os.name == "posix",  # a process group of its own, to stop as one
-    )
+    # Held from before the start until inside the try below: an interrupt in between would
+    # leave a script running that nobody stops.
+    _Stop.holding = True
     try:
+        process = subprocess.Popen(
+            command,
+            env=env,
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            start_new_session=os.name == "posix",  # a process group of its own, to stop as one
+        )
+    except BaseException:
+        _Stop.holding = False
+        _raise_noted()
+        raise
+    try:
+        _Stop.holding = False
+        _raise_noted()  # a stop signal that came while the script was being started
         return process.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
         stop_tree(process, grace)

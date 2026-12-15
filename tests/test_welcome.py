@@ -125,6 +125,7 @@ class WelcomeCase(unittest.TestCase):
         })  # fmt: skip
         self.check_reply: tuple[int, dict] | None = None  # the answer to the check before the save
         self.start_reply: tuple[int, dict] = (200, {"connection_id": CONNECTION, "started": True})
+        self.claim: str | None = None  # the claim a pickup's welcome was started with
         self.signin_status = 200
         self.restricted = True
         self.not_confirmed: str | None = None
@@ -159,7 +160,11 @@ class WelcomeCase(unittest.TestCase):
             status, reply = self.check_reply or self.open_reply
             return status, json.dumps(reply)
         if body["op"] == "connection_signin_started":
-            self.assertEqual(body, {"op": "connection_signin_started", "connection_id": CONNECTION})
+            # A founder's welcome names no claim. A pickup's names the one it was handed.
+            expected = {"op": "connection_signin_started", "connection_id": CONNECTION}
+            if self.claim is not None:
+                expected["claim"] = self.claim
+            self.assertEqual(body, expected)
             self.events.append("start marked" if self.start_reply[0] == 200 else "start refused")
             return self.start_reply[0], json.dumps(self.start_reply[1])
         self.assertEqual(body["op"], "connection_signin")
@@ -237,7 +242,7 @@ class WelcomeCase(unittest.TestCase):
         return run_welcome(
             CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
-            out=self.printed.append, wait=self.wait,
+            out=self.printed.append, wait=self.wait, claim=self.claim,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -468,6 +473,25 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(self.events, ["connection opened", "browser started", "browser deleted"])
         self.assertEqual((self.kept, self.recorded()), ([], []))
         self.assertEqual(self.printed, ["Stopped. Nothing was typed."])
+
+    def test_a_pickups_welcome_names_its_claim_when_it_marks_the_start_and_a_founders_names_none(self):
+        self.claim = "99999999-8888-4777-8666-555555555555"
+        self.assertEqual(self.welcome(), 0)  # the made-up backend checks the body it gets
+        self.assertIn({"op": "connection_signin_started", "connection_id": CONNECTION, "claim": self.claim}, self.calls)
+        self.setUp()
+        self.assertEqual(self.welcome(), 0)
+        self.assertIn({"op": "connection_signin_started", "connection_id": CONNECTION}, self.calls)
+
+    def test_a_pickups_welcome_whose_claim_is_no_longer_current_types_nothing(self):
+        self.claim = "99999999-8888-4777-8666-555555555555"
+        self.start_reply = (400, {"error": "this sign-in is no longer the one that was handed out"})
+        self.assertEqual(self.welcome(), 1)
+        self.assertNotIn("sign-in", self.events)
+        self.assertEqual(self.recorded(), [])
+        self.assertEqual(
+            self.printed,
+            ["The dream endpoint replied 400: this sign-in is no longer the one that was handed out", "Stopped. Nothing was typed."],
+        )
 
     def test_a_start_the_backend_refuses_types_nothing_and_records_nothing(self):
         """Another welcome is at work on the connection, or the mark could not be made."""
@@ -725,9 +749,9 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site: run_welcome(
+                lambda config, store, logins, user, site, claim=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
-                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait,
+                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim,
                 ),
             ),
             contextlib.redirect_stdout(printed),

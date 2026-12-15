@@ -16,9 +16,12 @@ It never prints a login value, a key, a token or a connection URL.
 One pass. When the site blocks the sign-in or rejects the login, the site is stopped for
 the user and this script is refused until a founder clears the stop.
 
-A pickup (scripts/pickup.py) runs this script too, for a sign-in the app asked for. The
-backend lets one welcome at a time work on a connection, so a run by hand and a pickup's
-never type at once: the second one stops before it types.
+A pickup (scripts/pickup.py) runs this script too, for a sign-in the app asked for, and
+names its claim with --claim. The backend lets one welcome at a time work on a connection,
+and lets a pickup's welcome start only while its claim is the current one and no pass was
+made. So a run by hand and a pickup's never type at once, and a pickup never makes a
+second pass. Run by hand, with no --claim, it is a founder's pass: a founder may make one
+after another has ended.
 """
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--user", required=True, type=uuid_text, help="owner of the connection")
     parser.add_argument("--site", required=True, choices=sorted(SITES), help="site key")
+    parser.add_argument("--claim", type=uuid_text, help="given by a pickup: the claim this sign-in was handed out with")
     args = parser.parse_args(argv)
 
     try:
@@ -57,7 +61,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
     # The login leaves this process's environment here, before a browser driver is started.
-    return run_welcome(config, store, machine_logins(os.environ, take=True), args.user, args.site)
+    return run_welcome(
+        config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim
+    )
 
 
 if __name__ == "__main__":

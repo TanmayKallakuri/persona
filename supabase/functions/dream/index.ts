@@ -124,10 +124,11 @@ Deno.serve(async (req: Request) => {
       args = { p_user_id: value('user_id'), p_site: value('site') }
       break
     case 'connection_signin_started':
-      // Sent by the welcome only, before it types anything. Refused while another welcome
-      // is at work on the connection.
+      // Sent by the welcome only, before it types anything. Refused while the site is
+      // stopped or another welcome is at work on the connection. A pickup's welcome names
+      // the claim it was handed, and is refused when that is no longer the current one.
       fn = 'connection_signin_started'
-      args = { p_connection_id: value('connection_id') }
+      args = { p_connection_id: value('connection_id'), p_claim: value('claim') }
       break
     case 'connection_signin':
       // Sent by the welcome only, after its one sign-in pass.
