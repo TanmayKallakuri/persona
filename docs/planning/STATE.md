@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 8:31 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 8:47 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1397,8 +1397,65 @@ pull request 37.
   Still not tried live: delete everything, connecting a site, starting a dream, a lost
   session, no connection.
 
-**Waiting on Phoenix:** pull request 37 (his yes by name); whether to move the founder's
-data onto the app's account; whether to delete the empty Gmail user.
+**Waiting on Phoenix (as of 8:31 pm):** pull request 37 (his yes by name); whether to
+move the founder's data onto the app's account; whether to delete the empty Gmail user.
+
+### Step T: the dreaming screen with a wavy light. Built, shown live, PR 39 (8:47 pm, 14 December)
+
+Phoenix, 8:32 pm: "why can' i see the dreaming process". Answered: the app is on the new
+empty account with no site signed in, the app cannot do the site sign-in, and the runner
+is the Windows laptop, which is not linked. Asked whether to merge 37 and run a welcome
+and a dream there. He did not answer that. At some point before 8:32 pm he tapped
+"Connect Practice store" in the simulator: the app account now has one connection,
+`practicesoftwaretesting`, status `new`.
+
+Phoenix, 8:35 pm: "can u run the dreaming for demo and have a cool scifi like wavy round
+cirle in the middle of the screenin and it shows dreaming ends in [time left]". Read as:
+build that screen, and show a dream running on it tonight. A real run is not possible
+from here (see above), so the dream on show is STAGED, and he was told so at 8:42 pm.
+
+Phoenix, 8:37 pm: asked whether `aiuxplayground.com/prompts/design-apple-style-ui` is
+good for UI. Fetched once. It is a free copy-paste prompt for a coding agent about
+motion, gestures and translucent materials, aimed at the web (CSS, Pointer Events, React
+with Motion). No typography, spacing or colour rules, nothing for React Native. Carries
+affiliate links and a newsletter. One thing taken from that kind of advice on my own
+judgment: the light stands still for reduce motion.
+
+**Staged dream (live database, written by me):** one row in `public.dreams` for the
+app's anonymous account `fcac293c-...`: id `86afd045-5b0f-469a-b7cb-423bfc65cc82`,
+status `open`, sites `{practicesoftwaretesting}`, `max_jobs` 2, created 8:40:27 pm. No
+jobs, no runner, no site read. It stays open until removed. While it is there the
+one-dream-a-day rule would refuse a real start for that account. To remove:
+`delete from public.dreams where id = '86afd045-5b0f-469a-b7cb-423bfc65cc82'` (a
+deletion of a row I made: still say so to him first).
+
+**Code: branch `step-t`, pull request 39 (draft), head `ab3334a`** (two commits:
+`f3df2d6`, `ab3334a`). Worktree `/tmp/t` with its own `npm ci`. Faults:
+`/tmp/faults_t.py`, 19 of 19 caught.
+- `app/src/Orb.tsx`: four wavy SVG rings (`wavyPath`) turning against each other round a
+  glowing core; one 120 s lap and a 6.4 s breath, both on the native driver. Stands
+  still for reduce motion and until the phone has answered.
+- `app/src/words.ts`: `dreamEnds(dream, now)` = a day from the start: "Ends in about
+  23 h 12 min", "Taking longer than a day. Still dreaming.", "This takes about a day."
+  when the start is not known. `dreamProgress`.
+- `app/src/screens/Home.tsx`: while a dream is open the screen shows only the light,
+  "Dreaming", the time left and what was read. The sites list is hidden then. `now` is
+  set when the dream opens and every 30 s.
+- New library: `react-native-svg` 15.16.0, read from Expo 58's
+  `bundledNativeModules.json` because `npx expo install` cannot reach `api.expo.dev`
+  from the cloud workspace (not on the allowlist). Installed by number.
+- Checks: `tsc` clean, `npm test` 121 pass (12 suites). GitHub at 8:46 pm: app job green,
+  the two Python jobs running. Claude Code review on the Mac started 8:45 pm
+  (`out/review-step-t.txt`), not back yet.
+
+**Live on the Mac:** clone on `step-t` at `ab3334a`, `npm ci` done there (it installed
+`react-native-svg`). Expo restarted: pid 57852, log `/tmp/persona-setup/expo3.log`. The
+simulator shows the dreaming screen: 8:41 pm "Ends in about 24 h", 8:46 pm "Ends in
+about 23 h 55 min" (start 8:40:27 pm, so correct). Stills 19 s apart show the rings
+moved and the glow changed size. Screenshot sent to him: "Persona dreaming screen.png".
+
+**Waiting on Phoenix:** his yes to merge pull request 39 by name; pull request 37; when
+to remove the staged dream; the founder's data; the empty Gmail user.
 
 ## Roles
 
