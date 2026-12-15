@@ -544,14 +544,17 @@ class Pickup(unittest.TestCase):
         self.claim(sites=["shop-d"])
         self.start(user, "shop-d", self.claim_name)
         self.db.execute("update public.site_login_owners set user_id = %s where site = 'shop-d'", (other,))
-        self.assertEqual(self.record(user, "signed_in")["status"], "new")
+        reply = self.record(user, "signed_in")
+        # The reply says what was recorded, so the welcome does not call it signed in.
+        self.assertEqual((reply["status"], reply["outcome"]), ("new", "login_not_this_users"))
         self.assertEqual(self.connection(user, "shop-d")[:2], ("new", "login_not_this_users"))
         self.assertFalse(self.one("select signed_in_at is not null from public.account_connections where user_id = %s", user))
         # Any other outcome is recorded as it came, and the named user's sign-in counts.
         self.call(other, "select public.app_connect('shop-d')")
         self.claim(sites=["shop-d"])
         self.start(other, "shop-d", self.claim_name)
-        self.assertEqual(self.record(other, "signed_in")["status"], "signed_in")
+        reply = self.record(other, "signed_in")
+        self.assertEqual((reply["status"], reply["outcome"]), ("signed_in", "signed_in"))
         self.assertEqual(self.connection(other, "shop-d")[:2], ("signed_in", "signed_in"))
         third = self.asked("shop-a")
         self.assertEqual(self.record(third, "signed_in", "shop-a")["status"], "signed_in")
@@ -567,6 +570,94 @@ class Pickup(unittest.TestCase):
         self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
         self.assertTrue(self.record(fifth, "signin_rejected")["stopped"])
         self.assertEqual(self.connection(fifth, "shop-d")[:2], ("new", "signin_rejected"))
+
+    def reader_job(self, dream: str, site: str) -> dict:
+        """What a dream sends to start a signed-in read, as the pipeline's own role. The
+        reply names the profile whose kept session the reader loads."""
+        self.db.execute("set local role service_role")
+        try:
+            return self.one("select public.job_start(%s::uuid, 'account_reader', %s, 'rule:test')", dream, site)
+        finally:
+            self.back_to_owner()
+
+    def dream_of(self, user: str) -> str:
+        self.call(user, "select public.app_start_dream()")
+        return self.one("select id::text from public.dreams where user_id = %s", user)
+
+    def profile_of(self, user: str, site: str) -> str:
+        return self.one("select profile_name from public.account_connections where user_id = %s and site = %s", user, site)
+
+    def test_a_reader_is_handed_a_kept_session_on_a_real_site_for_the_named_user_only(self):
+        named, other = self.new_user(), self.new_user()
+        self.owns(named)
+        self.signed_in(named, "shop-d")
+        # A status written by hand, past every door: the other user's connection says signed in.
+        self.signed_in(other, "shop-d")
+        self.signed_in(other, "shop-a")
+        theirs = self.dream_of(other)
+        self.assertEqual(self.one("select sites from public.dreams where id = %s", theirs), ["shop-a", "shop-d"])
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.reader_job(theirs, "shop-d")
+        self.assertIn("the login saved for this site is not this user's", str(caught.exception))
+        self.assertEqual(self.one("select count(*) from public.jobs where dream_id = %s", theirs), 0)
+        # Their practice site is read as before, and the real site by the user the row names.
+        # Each reader is handed its own user's profile and nobody else's.
+        third = self.new_user()
+        self.signed_in(third, "shop-a")
+        self.assertEqual(self.reader_job(theirs, "shop-a")["profile_name"], self.profile_of(other, "shop-a"))
+        self.assertEqual(self.reader_job(self.dream_of(third), "shop-a")["profile_name"], self.profile_of(third, "shop-a"))
+        self.assertEqual(self.reader_job(self.dream_of(named), "shop-d")["profile_name"], self.profile_of(named, "shop-d"))
+
+    def test_a_connection_keeps_its_user_its_site_and_its_profile(self):
+        first, second = self.new_user(), self.new_user()
+        self.owns(first)
+        connection = self.signed_in(first, "shop-d")
+        before = self.one("select to_jsonb(c) from public.account_connections c where id = %s", connection)
+        changes = (("user_id", second), ("site", "shop-a"), ("profile_name", profile()), ("id", str(uuid.uuid4())))
+        for role in ("service_role", None):  # the pipeline's own role, and the owner too
+            for column, value in changes:
+                with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                    if role:
+                        self.db.execute(f"set local role {role}")
+                    self.db.execute(f"update public.account_connections set {column} = %s where id = %s", (value, connection))
+                self.assertIn("a connection keeps its user, its site and its profile", str(caught.exception), (role, column))
+        self.assertEqual(self.one("select to_jsonb(c) from public.account_connections c where id = %s", connection), before)
+        # The rest of the row is written as before, also when the same values are named again.
+        self.db.execute("set local role service_role")
+        self.db.execute(
+            "update public.account_connections set status = 'needs_sign_in', user_id = user_id, site = site,"
+            " profile_name = profile_name where id = %s",
+            (connection,),
+        )
+        self.back_to_owner()
+        self.assertEqual(self.status_in_database(first), "needs_sign_in")
+
+    def test_the_owner_of_the_table_is_let_through_without_being_a_superuser(self):
+        """On Supabase the owner of the tables, postgres, is not a superuser. Here the role
+        the tests connect as is one, so the table is handed to an owner that is not."""
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("create role persona_test_owner nologin nosuperuser bypassrls")
+            self.db.execute("grant usage on schema public to persona_test_owner")
+            self.db.execute("alter table public.site_registry owner to persona_test_owner")
+            self.assertFalse(self.one("select rolsuper from pg_roles where rolname = 'persona_test_owner'"))
+            self.db.execute("set local role persona_test_owner")
+            self.db.execute("insert into public.site_registry (site, practice) values ('shop-owned', true)")
+            self.db.execute("update public.site_registry set practice = false where site = 'shop-owned'")
+            self.db.execute("update public.site_registry set site = 'shop-owned-2' where site = 'shop-owned'")
+            self.db.execute("reset role")
+            self.assertEqual(self.one("select practice from public.site_registry where site = 'shop-owned-2'"), False)
+            # A superuser that does not own the table is let through as well (Supabase's own admin role).
+            self.db.execute("update public.site_registry set summary = 'x', practice = true where site = 'shop-owned-2'")
+            self.db.execute("update public.site_registry set practice = false where site = 'shop-owned-2'")
+            # The pipeline's role is refused as before, whoever owns the table.
+            for query in (
+                "update public.site_registry set practice = true where site = 'shop-owned-2'",
+                "update public.site_registry set site = 'shop-owned-3' where site = 'shop-owned-2'",
+            ):
+                with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                    self.db.execute("set local role service_role")
+                    self.db.execute(query)
+                self.assertIn("only the database owner", str(caught.exception), query)
 
     def test_a_user_whose_only_site_was_cut_starts_no_dream(self):
         user = self.new_user()

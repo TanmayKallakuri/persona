@@ -21,14 +21,20 @@
 --    reads the login, and again just before it saves the session, so a welcome for the
 --    wrong user stops with nothing read, and one whose row was taken away while it ran
 --    keeps no session. connection_signin asks it last: a sign-in the site confirmed is
---    recorded as login_not_this_users, and the connection does not become signed in.
+--    recorded as login_not_this_users, the connection does not become signed in, and
+--    the reply says what was recorded. A session that welcome had already kept stays in
+--    the connection's profile at Kernel. Nothing loads it (6).
 -- 5. app_connect, pickup_claim and app_state ask it too, so that nothing is asked for,
 --    handed out or shown that the start would refuse. A real site is shown in the app
 --    only to the user the row names.
 -- 6. Reading. A dream reads with the session a welcome kept. When the row for a site is
 --    written, changed or removed, a signed-in connection to that site of anybody the
 --    row does not name is set to needs_sign_in, so no dream reads with it again. Its
---    kept session goes when a founder deletes the connection.
+--    kept session goes when a founder deletes the connection. job_start asks the
+--    question as well, where the profile is handed to a reader: a status written by
+--    hand does not get a kept session loaded for a user the row does not name. And a
+--    connection keeps its user, its site and its profile for good, so a kept session is
+--    never moved to another user by changing its row.
 -- 7. A practice site's login is for every user, so calling a real site a practice site
 --    would undo all of this. Only the database owner says which sites are practice
 --    sites, and only the owner renames a site: every other role is refused. When a site
@@ -107,19 +113,17 @@ create function public.site_registry_practice_guard()
 returns trigger
 language plpgsql security invoker set search_path = ''
 as $$
-declare
-  -- The caller owns the table, or is a superuser. Every other role is refused, the
-  -- pipeline's and any that is added later.
-  v_owner boolean := coalesce((
-    select r.rolsuper or exists (
-      select 1 from pg_catalog.pg_class c
-      where c.oid = 'public.site_registry'::pg_catalog.regclass and c.relowner = r.oid)
-    from pg_catalog.pg_roles r where r.rolname = current_user), false);
 begin
   if (tg_op = 'INSERT' and new.practice)
      or (tg_op = 'UPDATE' and (new.practice is distinct from old.practice
                                or new.site is distinct from old.site)) then
-    if not v_owner then
+    -- The caller owns the table, or is a superuser. Every other role is refused, the
+    -- pipeline's and any that is added later.
+    if not coalesce((
+      select r.rolsuper or exists (
+        select 1 from pg_catalog.pg_class c
+        where c.oid = 'public.site_registry'::pg_catalog.regclass and c.relowner = r.oid)
+      from pg_catalog.pg_roles r where r.rolname = current_user), false) then
       raise exception 'only the database owner marks a practice site or renames a site';
     end if;
   end if;
@@ -145,6 +149,27 @@ create trigger site_registry_practice_cut
   after update of practice on public.site_registry
   for each row when (old.practice and not new.practice)
   execute function public.site_registry_practice_cut();
+
+-- A connection is one user's link to one site, and its profile holds that user's kept
+-- session. None of these changes after the row is made, for any role: a row moved to
+-- another user would take the kept session with it. Nothing in the pipeline changes them.
+create function public.account_connections_identity_guard()
+returns trigger
+language plpgsql security invoker set search_path = ''
+as $$
+begin
+  if new.id is distinct from old.id or new.user_id is distinct from old.user_id
+     or new.site is distinct from old.site
+     or new.profile_name is distinct from old.profile_name then
+    raise exception 'a connection keeps its user, its site and its profile';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger account_connections_identity_guard
+  before update on public.account_connections
+  for each row execute function public.account_connections_identity_guard();
 
 -- ---------------------------------------------------------------------------------------
 -- The welcome's first call and its last look before it saves a session. As in step L,
@@ -414,12 +439,100 @@ begin
   where id = p_connection_id
   returning * into v_connection;
 
+  -- The outcome goes back as it was recorded, so a welcome does not call a sign-in kept
+  -- that was not.
   return jsonb_build_object(
     'connection_id', v_connection.id, 'status', v_connection.status,
-    'stopped', v_stopped, 'stored', v_stored
+    'outcome', v_connection.signin_outcome, 'stopped', v_stopped, 'stored', v_stored
   );
 end;
 $$;
+
+-- ---------------------------------------------------------------------------------------
+-- Where a reader is handed a kept session. As in step L, with the one question added.
+
+create or replace function public.job_start(p_dream_id uuid, p_role text, p_site text, p_chosen_by text, p_fallback boolean default false)
+returns jsonb
+language plpgsql
+set search_path to ''
+as $fn$
+declare
+  v_dream public.dreams%rowtype;
+  v_jobs int;
+  v_attempts int;
+  v_job uuid;
+  v_read jsonb;
+  v_hosts jsonb;
+  v_connection uuid;
+  v_profile text;
+begin
+  select * into v_dream from public.dreams where id = p_dream_id for update;
+  if not found then
+    raise exception 'dream not found';
+  end if;
+  if v_dream.status <> 'open' then
+    raise exception 'the dream is %', v_dream.status;
+  end if;
+  if p_site is null or not (p_site = any (v_dream.sites)) then
+    raise exception 'the site is not in this dream';
+  end if;
+  if exists (select 1 from public.jobs where dream_id = p_dream_id and state = 'running') then
+    raise exception 'a job is still running in this dream';
+  end if;
+  select count(*) into v_jobs from public.jobs where dream_id = p_dream_id;
+  if v_jobs >= v_dream.max_jobs then
+    raise exception 'the job limit of this dream is reached';
+  end if;
+  if exists (
+    select 1 from public.jobs
+    where dream_id = p_dream_id and role = p_role and site = p_site
+      and state in ('done', 'blocked')
+  ) then
+    raise exception 'this site is already done or blocked in this dream';
+  end if;
+  select count(*) into v_attempts from public.jobs
+  where dream_id = p_dream_id and role = p_role and site = p_site;
+  if v_attempts >= 2 then
+    raise exception 'this site has had its two attempts';
+  end if;
+
+  if p_role = 'account_reader' then
+    select s.read_addresses into v_read from public.site_registry s
+    where s.site = p_site and s.approved_at is not null
+      and jsonb_array_length(s.read_addresses) > 0;
+    if v_read is null then
+      raise exception 'the site is not approved for a signed-in read';
+    end if;
+    select s.allowed_hosts into v_hosts from public.site_registry s
+    where s.site = p_site and s.hosts_approved_at is not null
+      and jsonb_array_length(s.allowed_hosts) > 0;
+    if v_hosts is null then
+      raise exception 'the site has no approved hosts for a signed-in browser';
+    end if;
+    -- A kept session on a real site is one person's account, whatever a status says.
+    if not public.site_login_is_for(p_site, v_dream.user_id) then
+      raise exception 'the login saved for this site is not this user''s';
+    end if;
+    select c.id, c.profile_name into v_connection, v_profile
+    from public.account_connections c
+    where c.user_id = v_dream.user_id and c.site = p_site and c.status = 'signed_in';
+    if v_connection is null then
+      raise exception 'the user has no signed-in connection to this site';
+    end if;
+  end if;
+
+  insert into public.jobs (dream_id, seq, role, site, attempt, chosen_by, fallback, connection_id)
+  values (p_dream_id, v_jobs + 1, p_role, p_site, v_attempts + 1, p_chosen_by,
+          coalesce(p_fallback, false), v_connection)
+  returning id into v_job;
+
+  return public.dream_state(p_dream_id)
+    || jsonb_build_object('job_id', v_job)
+    || case when v_read is null then '{}'::jsonb
+            else jsonb_build_object('read_addresses', v_read, 'allowed_hosts', v_hosts,
+              'connection_id', v_connection, 'profile_name', v_profile) end;
+end;
+$fn$;
 
 -- ---------------------------------------------------------------------------------------
 -- The pickup's side. As in step V, with the one question in place of "a practice site".
@@ -515,3 +628,4 @@ revoke all on function public.site_login_cut(text) from public, anon, authentica
 revoke all on function public.site_login_owners_cut() from public, anon, authenticated, service_role;
 revoke all on function public.site_registry_practice_guard() from public, anon, authenticated, service_role;
 revoke all on function public.site_registry_practice_cut() from public, anon, authenticated, service_role;
+revoke all on function public.account_connections_identity_guard() from public, anon, authenticated, service_role;

@@ -131,6 +131,9 @@ class WelcomeCase(unittest.TestCase):
         self.name_reads: list[tuple] = []
         self.name_reply: tuple[int, dict] = (200, {"connection_id": CONNECTION, "stored": True})
         self.signin_status = 200
+        # What the backend says of a sign-in the site confirmed, when it does not record it
+        # as signed in: the fields it puts in place of its usual reply.
+        self.not_taken: dict | None = None
         self.restricted = True
         self.not_confirmed: str | None = None
         self.connects = True
@@ -185,10 +188,14 @@ class WelcomeCase(unittest.TestCase):
         if self.signin_status != 200:
             return self.signin_status, json.dumps({"error": f"made-up refusal with {TOKEN}"})
         signed_in = body["outcome"] == "signed_in"
-        return 200, json.dumps({
+        reply = {
             "connection_id": body["connection_id"], "status": "signed_in" if signed_in else "new",
-            "stopped": body["outcome"] in STOP_OUTCOMES, "stored": {},
-        })  # fmt: skip
+            "outcome": body["outcome"], "stopped": body["outcome"] in STOP_OUTCOMES, "stored": {},
+        }  # fmt: skip
+        if signed_in and self.not_taken is not None:
+            del reply["outcome"]
+            reply.update({"status": "new", **self.not_taken})
+        return 200, json.dumps(reply)
 
     @contextlib.contextmanager
     def browser(self, *arguments):
@@ -316,6 +323,29 @@ class WelcomeTest(WelcomeCase):
             if body["op"] != "connection_account_name":
                 self.assertNotIn("Lovelace", json.dumps(body))
         self.assert_nothing_leaked()
+
+    def test_a_sign_in_the_backend_did_not_record_as_signed_in_is_not_called_one(self):
+        """The backend asks last whose login this is. Its record is what happened."""
+        for not_taken, said in (
+            ({"outcome": "login_not_this_users"}, "login_not_this_users"),
+            ({"outcome": "login_not_this_users", "status": "needs_sign_in"}, "login_not_this_users"),
+            ({}, "unknown"),  # a backend that does not say what it recorded
+            ({"outcome": "signed_in"}, "unknown"),  # one that says both things
+            ({"outcome": f"Not Taken {MARKER}"}, "unknown"),  # not a code: never printed
+        ):
+            with self.subTest(not_taken=not_taken):
+                self.setUp()
+                self.not_taken = not_taken
+                self.name = "Ada Lovelace"
+                self.assertEqual(self.welcome(), 1)
+                # What the welcome saw is what it sent. What it says is what was recorded.
+                self.assertEqual([body["outcome"] for body in self.recorded()], ["signed_in"])
+                self.assertEqual(
+                    self.printed,
+                    [f"Welcome sign-in: {SITE}, {said}, steps 5", f"Connection status: {not_taken.get('status', 'new')}"],
+                )
+                self.assertEqual(self.named(), [])  # no name is stored for a connection that is not signed in
+                self.assert_nothing_leaked()
 
     def test_a_value_of_the_login_is_never_kept_as_a_name(self):
         """A site that shows the username where a name is expected."""
@@ -771,8 +801,9 @@ class WelcomeTest(WelcomeCase):
             return 200, json.dumps({"status": f"Signed In {MARKER}", "stopped": "yes"})
 
         self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=post)
-        self.assertEqual(self.welcome(), 0)
-        self.assertEqual(self.printed[1], "Connection status: unknown")
+        # A status that is not "signed_in" is not taken for one: the welcome goes by the reply.
+        self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.printed, [f"Welcome sign-in: {SITE}, unknown, steps 5", "Connection status: unknown"])
 
 
 class ConnectionOpsTest(unittest.TestCase):
