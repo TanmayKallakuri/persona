@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { Session } from '@supabase/supabase-js';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { makeAuth } from './src/auth';
@@ -12,7 +12,7 @@ import { Account } from './src/screens/Account';
 import { Home } from './src/screens/Home';
 import { Start } from './src/screens/Start';
 import { makeClient } from './src/supabase';
-import { colors, space } from './src/theme';
+import { colors, CONTROL_HEIGHT, space, type } from './src/theme';
 import { Button } from './src/ui';
 
 const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
@@ -21,9 +21,25 @@ const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
   secret_key: 'The key in app/.env is not a publishable key. Only a publishable key may be in the app.',
 };
 
-const DELETED = 'Everything is deleted.';
-const OUT_OF_REACH = 'The account on this phone can no longer be reached. You can start a new one.';
+const DELETED = 'Your account is deleted.';
+const OUT_OF_REACH = 'This phone lost its account and cannot get it back. You can start a new one.';
 const NOT_READ = 'Persona could not open your account just now. Check the internet and try again.';
+
+/** Drawn while the phone is asked what it holds. It comes in late, so a quick start shows
+ * nothing at all. */
+function Waiting() {
+  const shown = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const coming = Animated.timing(shown, { toValue: 1, duration: 200, delay: 400, useNativeDriver: true });
+    coming.start();
+    return () => coming.stop();
+  }, [shown]);
+  return (
+    <Animated.View style={[styles.waiting, { opacity: shown }]}>
+      <ActivityIndicator accessibilityLabel="Opening Persona" color={colors.dim} />
+    </Animated.View>
+  );
+}
 
 export default function App() {
   const built = useMemo(() => {
@@ -37,6 +53,10 @@ export default function App() {
   const [had, setHad] = useState<boolean | undefined>(undefined);
   const [deleted, setDeleted] = useState(false);
   const [unread, setUnread] = useState(false);
+  // Only for what is drawn. "Try again" sets it, so that the "could not open" sentence stays
+  // up while the phone is asked again. The read is as it was: until a session is seen, it
+  // is running for as long as `unread` is off.
+  const [again, setAgain] = useState(false);
   const [tab, setTab] = useState<'home' | 'account'>('home');
 
   // The id of the account that was deleted from this phone. Its session can still be
@@ -135,14 +155,25 @@ export default function App() {
   if ('problem' in built) {
     body = <Text style={styles.notice}>{built.problem}</Text>;
   } else if (session === undefined) {
-    body = unread ? (
-      <View style={styles.unread}>
-        <Text style={styles.unreadText}>{NOT_READ}</Text>
-        <Button label="Try again" onPress={read} />
-      </View>
-    ) : null;
+    // It scrolls, so that large text cannot push the button off the screen.
+    body =
+      unread || again ? (
+        <ScrollView contentContainerStyle={styles.unread}>
+          <Text style={styles.unreadText}>{NOT_READ}</Text>
+          <Button
+            label="Try again"
+            onPress={() => {
+              setAgain(true);
+              read();
+            }}
+            busy={!unread}
+          />
+        </ScrollView>
+      ) : (
+        <Waiting />
+      );
   } else if (session === null && had === undefined) {
-    body = null;
+    body = <Waiting />;
   } else if (session === null) {
     // No account on this phone yet: the app makes one by itself. An account that was here
     // and is gone is said so first, and a new one waits for a tap.
@@ -166,16 +197,18 @@ export default function App() {
             />
           )}
         </View>
-        <View style={styles.tabs}>
+        <View accessibilityRole="tablist" style={styles.tabs}>
           {(['home', 'account'] as const).map((name) => (
             <Pressable
               key={name}
               accessibilityRole="tab"
               accessibilityState={{ selected: tab === name }}
               onPress={() => setTab(name)}
-              style={styles.tab}
+              style={({ pressed }) => [styles.tab, tab === name && styles.tabOn, pressed && styles.tabPressed]}
             >
-              <Text style={[styles.tabLabel, tab === name && styles.tabOn]}>{name === 'home' ? 'Home' : 'Account'}</Text>
+              <Text maxFontSizeMultiplier={3} style={[styles.tabLabel, tab === name && styles.tabLabelOn]}>
+                {name === 'home' ? 'Home' : 'Account'}
+              </Text>
             </Pressable>
           ))}
         </View>
@@ -196,11 +229,18 @@ export default function App() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   grow: { flex: 1 },
-  notice: { color: colors.text, fontSize: 17, lineHeight: 24, padding: space.l },
-  unread: { flex: 1, padding: space.l, justifyContent: 'center', gap: space.m },
-  unreadText: { color: colors.text, fontSize: 17, lineHeight: 24 },
+  waiting: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  notice: { ...type.lead, color: colors.text, padding: space.l },
+  unread: { flexGrow: 1, padding: space.l, justifyContent: 'center', gap: space.m },
+  unreadText: { ...type.lead, color: colors.text },
   tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line },
-  tab: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center' },
-  tabLabel: { color: colors.dim, fontSize: 15, fontWeight: '600' },
-  tabOn: { color: colors.text },
+  // Every tab has the line above it, clear until the tab is the open one, so nothing shifts.
+  tab: {
+    flex: 1, minHeight: CONTROL_HEIGHT, alignItems: 'center', justifyContent: 'center',
+    borderTopWidth: 2, borderTopColor: 'transparent',
+  },
+  tabOn: { borderTopColor: colors.accent },
+  tabPressed: { opacity: 0.6 },
+  tabLabel: { ...type.body, color: colors.dim, fontWeight: '600' },
+  tabLabelOn: { color: colors.accent },
 });
