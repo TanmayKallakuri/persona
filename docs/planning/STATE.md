@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 9:58 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 10:43 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1626,6 +1626,90 @@ Volume. Deploying from the Mac needs his yes. Then: remove the staged dream
   already spied is the same spy. `mockClear()` in `beforeEach`.
 - `getpass` turns the echo off with a flush, so input typed ahead is thrown away. A test
   that drives it has to type after the prompt.
+
+### Step V after three reviews, step W in pull request 42, the secret moving on Windows (10:43 pm, 14 December)
+
+**Asked of Phoenix, still open:** "Want me to merge pull request 40 (the interface fixes)
+into main?" (asked 10:05 pm and again 10:28 pm; no answer yet). Pull request 40: head
+`4a07654`, three jobs green, Claude Code said merge.
+
+**The secret.** 10:36 pm he moved to the Windows laptop. Claude Code there wrote
+`C:\Users\ktanm\persona\.env.handoff` (git-ignored by `.env.*`): the four keys and the two
+addresses, and a script for him to run that adds the practice store's username and
+password from Credential Manager (names printed, no values). I gave him a scoped prompt
+to paste to that Claude: a separate environment `C:\Users\ktanm\modal-cli` with
+`modal==1.7.0`, `modal setup` run by him, then a script that reads `.env.handoff` with
+`persona.config.read_env_file`, checks the eight names, and creates the secret `persona`
+with `--from-json` through a temp file, printing names only; no overwrite; ask before
+deleting `.env.handoff`. The eight names: the four keys and
+`PERSONA_LOGIN_PRACTICESOFTWARETESTING_USERNAME`, `_PASSWORD`, `_SIGNIN_URL`, `_CHECK_URL`.
+The script I put on the Mac (`~/Developer/persona-modal/make_modal_secret.py`) is not
+needed for this. Check from the Mac with `modal secret list` (same workspace). As of
+10:41 pm no secret was listed.
+
+**Step V, pull request 41, head `ffbe0f1`, still a draft.** Claude Code reviewed it three
+times in a worktree on the Mac (`~/Developer/persona-review-v`, mine to remove;
+`out/review-step-v.txt`, `-v2.txt`, `-v3.txt`). The first two said do not merge.
+
+- Round 1 found: a script killed at its deadline left its worker running; a host with a
+  login missing used up every waiting Connect. Round 2 found: asking again after
+  `process_ended` could type the login again on a site whose block was lost; a pickup
+  stopped by SIGTERM or SIGHUP left its script running.
+- What the code is now. `pickup_claim(p_signin_sites)` hands out a sign-in only for a
+  site in the list, only for a practice site, and never one a welcome has started on.
+  `connection_signin_started(connection_id)` is called by `run_welcome` with the page
+  ready and nothing typed: it sets `signin_started_at`, clears the outcome, and is
+  refused while a start under 15 minutes old has no outcome. Without the mark nothing is
+  typed. `app_connect` refuses a site that is not a practice site, and asks again only
+  for `process_ended` with no start marked. `app_site_status(status, asked, started,
+  outcome)` gives `signin_retry` (never started, may be asked again) and `signin_failed`
+  (started, final). The lost rule closes a new connection claimed or started more than
+  15 minutes ago. `run_welcome` records a known outcome also on an interrupt and then
+  re-raises; a browser it cannot reach before the start records nothing.
+  `persona/pickup.py`: `run_script` (own process group, SIGINT, 30 seconds, group
+  SIGKILL; `taskkill /T /F` on Windows), `interrupt_on_stop_signals`, `stop_tree` blocks
+  signals while it works. `persona/logins.py`: `machine_logins(environ, take)` and
+  `ready_sites`. No `--claimed` flag and no change to `connection_open`: the start mark
+  replaced both.
+- Here: `tests` 686, `tests_browser` 51, `supabase/tests` 35 + 28 + 23. 128 of 128 planted
+  faults caught (`/tmp/faults_v.py`). GitHub on `ffbe0f1`: app and worker green, main
+  running at 10:43 pm.
+- The third review started at 10:41 pm. Read `out/review-step-v3.txt` before asking him
+  for anything on this pull request.
+- **The app's side** is commit `da3e30b` on the local branch `step-v-app` (`/tmp/va`, on
+  top of `step-u`): `door.ts` knows `signin_retry` and `signin_failed`; `words.ts` has
+  the lines, `connectLabel` and `signingIn`; `Home.tsx` looks again every 30 seconds
+  while a sign-in is on its way and offers "Try X again" for `signin_retry`. `tsc` clean,
+  jest 176. Not pushed. After pull request 40 is merged: merge main into `step-v`,
+  cherry-pick it, push.
+
+**Step W, pull request 42, head `3011d4d`, a draft, on top of step V.**
+`deploy/modal_app.py` (app `persona-pickup`, function `pickup`, every 2 minutes, one
+piece for each start with `scripts/pickup.py --max 1`, `max_containers=1`, `retries=0`,
+4 hours, 1 GiB, secret `persona`, Volume `persona-state` at `/state`,
+`PERSONA_LOGINS_FROM=environment`, `PERSONA_SPEND_FILE=/state/spend.json`; the image holds
+`persona/`, `scripts/`, `worker/` and five named files), `deploy/make_modal_secret.py`,
+`PERSONA_SPEND_FILE` in `persona/spend.py`, `--max` in `scripts/pickup.py`. `tests` 704,
+37 of 37 planted faults (`/tmp/faults_w.py`). The app file loads with Modal's client 1.7.0
+(`/tmp/venv-modal`). The worker's environment was built here on Linux with the image's
+own command: 104 packages, all at the lock's versions, the lock's two others are
+Windows-only; `tests_bu` 71 pass in it (`/tmp/venv-bu-linux`). Not deployed.
+
+**Order for the first real run, each step on his word by name:** merge 40; app commit
+onto step V; apply the migration (then rename `PENDING_pickup.sql` to its dated name and
+say what was checked in `supabase/README.md`); deploy the `dream` function; merge 41;
+merge 42; `modal deploy deploy/modal_app.py` from the Mac clone on main; delete the staged
+dream `86afd045-5b0f-469a-b7cb-423bfc65cc82` and tell him (while it is open the app shows
+only the dreaming screen, so he cannot reach Connect); then he taps Connect in the
+simulator. Before the migration: count the live connections that are `new` with no
+outcome (one was expected at 9 pm: the app's anonymous user on the practice store, which
+the app will then show as not connected until he taps Connect).
+
+**Learned tonight:** `subprocess.run(timeout=...)` kills only the direct child. A child
+started with `start_new_session` does not get the parent's signals, so the parent has to
+handle SIGTERM and SIGHUP itself. `signal.pthread_sigmask` blocks a second Ctrl+C while a
+stop is in progress. A test that sets a role and expects a refusal must not `reset role`
+on the aborted transaction: the savepoint's rollback takes the role back.
 
 ## Roles
 
