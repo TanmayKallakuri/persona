@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 14 December 2026, 4:52 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 14 December 2026, 5:10 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1183,6 +1183,42 @@ by hand: `cd ~/Developer/persona/app && npx expo start --ios`.
 Unchanged: the app, once open, stops at its sign-in screen until the email question above
 is settled. Pull request 37 still waits for his yes by name. Nothing was changed in
 Supabase and nothing was merged.
+
+### The app OPENS in the simulator on the MacBook (5:10 pm, 14 December)
+
+Phoenix, 4:57 pm: "continue". The Mac was back on the bridge. Read first, then acted.
+
+What the 4:50 pm command turned out to have done (read back at 4:57 pm):
+- The second runtime download stopped: its log ends "Download was cancelled.", pid 37551
+  is gone, no `xcodebuild` is running. Runtime list unchanged: iOS 27.2 (24B8117) Ready.
+- Expo did start (`node .../expo start --ios`, pid 42580, port 8081) and booted iPhone 18
+  Pro. Its cache files are all stamped 4:57 pm and my 80-second command was still alive
+  after 7 min 42 s, which fits the Mac having slept from about 4:50 to 4:57 pm. Not
+  confirmed as the cause of the drop.
+- A `caffeinate -d` whose parent is a login shell is running: his, not mine. Left alone.
+
+Then, watched only (one more keep-awake of mine, 20 minutes, ends about 5:18 pm, and a
+watcher script `/tmp/persona-setup/watch.sh` that has ended):
+- Expo Go 58.0.9 (156,799,100 bytes from GitHub releases) finished downloading at 5:07 pm
+  and installed in the simulator. Expo log: "iOS Bundled 2289ms index.ts (804 modules)".
+- Screenshot of the simulated iPhone at 5:08 pm (`xcrun simctl io booted screenshot`,
+  looked at): the app's first screen. "Persona", "It learns how you do things, so it can
+  do them for you.", a "Your email" field, a "Send me a code" button, "No password. We
+  email you a code each time you sign in." CONFIRMED: the app opens and its sign-in
+  screen renders. NOT tested: anything past this screen (no code can arrive, see above).
+- Xcode 27 has no Simulator.app: `open -a Simulator` fails "Unable to find application
+  named 'Simulator'". It is replaced by Device Hub (`DeviceHub.app`, `com.apple.dt.Devices`,
+  in `Xcode.app/Contents/Applications`). Expo's docs say so and say `open -a DeviceHub`.
+  Device Hub is running on the Mac (Expo opened it). I did not look at the Mac's screen,
+  so that its window shows the phone is NOT confirmed by me.
+- Clone still `main` at `2554b90`, 0 changed files. 738 GB free on the Mac.
+
+Left running on the Mac: Expo (pid 42580, started by me under `nohup`, not in a Terminal
+window of his). To stop it: `pkill -f 'expo start'`. To start it again:
+`cd ~/Developer/persona/app && npx expo start --ios`, then Device Hub shows the phone.
+
+Still blocked, unchanged: app sign-in (the email question), pull request 37 (his yes by
+name), and this chat is linked to the Mac, not the Windows laptop.
 
 ## Roles
 
