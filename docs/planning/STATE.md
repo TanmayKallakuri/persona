@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 1:50 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 1:59 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2060,6 +2060,48 @@ hands-off way to catch a code.
 as the pattern step over the tables, logins from a CSV) against what is built, no
 decision yet; the practice-site rule and the persona step in a dream; whether to look
 into Apple's SMS filter extension for codes.
+
+### He wants the code feature, five more sites, and asked about real sites (1:59 am, 15 December)
+
+**His words.** 1:55 am: "but we need the feature and lets add atleast 5 more websites to
+stress test the pipeline". 1:58 am: "can we use real websites ?". Nothing built for
+either yet. The pickup on Modal ran the redeployed code at 1:50:31 am ("Nothing waits.").
+
+**The code feature, from Apple's own documentation (read tonight):**
+- IdentityLookup's Message Filter extension works only with SMS and MMS from senders
+  not in the contacts, and with no iMessage from any source.
+- The extension cannot use the network and cannot write to a container shared with its
+  app. When it defers, iOS posts JSON to the URL in the extension's Info.plist:
+  `_version`, `query.sender`, `query.message.text`, `app.version`. Nothing names the
+  user or the device, so a server cannot tell whose text it got.
+- So a hands-off capture is one test phone at best (matched by time), not a product,
+  and it needs a real build, an Apple developer account and a real iPhone.
+- What fits the design: a code is needed only during the welcome, when the user is in
+  the app. The welcome would pause, the app would ask for the code (iOS offers it from
+  Messages above the keyboard for a field of the one-time-code kind), and the code
+  would go to the welcome and to no model. Not built: it needs a fifth `app_` function
+  (rule 16 says four), a place the code waits for seconds, and a sign-in that can stop
+  and go on. Today a sign-in that meets a code ends `unexpected_mfa`.
+
+**Real sites.** What stands in the way today: `app_connect` refuses a site that is not
+a practice site, `pickup_claim` hands out practice sign-ins only, and the login store
+finds a login by site alone (one login for a site, shared). A real site's login is one
+person's. My proposal to him, not built: a real site can be connected from the app only
+by the one user its saved login belongs to (a user id on the site's registry row, set
+on a founder's word). Rule 3 stays: a CAPTCHA or a block ends the run, and code never
+signs in twice. The big retailers will mostly stop a cloud browser at sign-in.
+
+**Practice stores looked at tonight (signed out, one page each):**
+`ecommerce-playground.lambdatest.io` (already in the registry as `lambdatest-playground`)
+and `tutorialsninja.com/demo`: email and password form, registration open, an Order
+History page, no captcha on the page. `automationteststore.com`: login name and
+password, registration open, "Check Your Order" in the account menu.
+`demowebshop.tricentis.com` and `petstore.octoperf.com` do not let the fetch tool read
+them (robots), and `practice.automationtesting.in` gave a server error. Each would need
+a test account holding a few orders, made by a person.
+
+**Waiting on him:** which real sites (his own accounts with order history), and whether
+the one-tap code step is the feature he wants.
 
 ## Roles
 
