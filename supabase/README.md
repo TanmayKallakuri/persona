@@ -22,7 +22,7 @@ This folder is maintained from the planning chat. Coding agents working elsewher
 | `trace_steps` | Every agent step | That user only |
 | `dreams` | One dreaming phase for one user: its sites and its job ceiling | That user only |
 | `jobs` | One role on one site, one attempt, with its end state and counts | That user only |
-| `account_connections` | One user's link to one site: its status and the name of the Kernel profile that keeps its signed-in session | The backend only |
+| `account_connections` | One user's link to one site: its status, the name of the Kernel profile that keeps its signed-in session, and whether a sign-in was asked for and taken | The backend only |
 
 No signed-in user can write to any table. Anonymous callers can read nothing.
 
@@ -131,7 +131,11 @@ Reply: one entry per part sent, for example `{"site_record": "proposed", "trace_
 | `state` | `dream_id` | Returns the read-back and changes nothing |
 | `clear_stop` | `user_id`, `site`, `cleared_by` | Clears the stop on a site for a user. Sent by a person only |
 | `connection_open` | `user_id`, `site` | Makes the user's connection to the site, or returns the one there is. Refused for a site that is not approved or is stopped |
+| `connection_signin_started` | `connection_id`, and `claim` from a pickup's welcome | Marks that a welcome is about to type the login. Refused while the site is stopped or another welcome is at work on the connection, and for a claim that is no longer current or already had its pass. Sent by the welcome only, once |
 | `connection_signin` | `connection_id`, `run_id`, `outcome`, and optionally `trace_steps` | Records what a welcome sign-in ended with. Sent by the welcome only |
+| `kept_sessions_pending` | `after` | The Kernel profiles queued for deletion, 100 at a time |
+| `kept_session_done` | `id` | Marks one queued profile as deleted at Kernel |
+| `claim` | `signin_sites`: the sites the caller holds a usable login for | Hands out one piece of work the app asked for and marks it as taken: `{"work": {"kind": "welcome", "user_id", "site", "claim"}}`, `{"work": {"kind": "dream", "dream_id", "user_id"}}`, or `{"work": null}` when nothing waits. A welcome is handed out only for a site in the list. Sent by a pickup only |
 
 Every reply is the read-back, except the replies to `clear_stop` and the two connection ops: `{"dream_id", "status", "sites", "reader_sites", "waiting_sites", "stopped_sites", "max_jobs", "jobs": [...]}`. `reader_sites` lists the dream's sites that hold both approvals a signed-in read needs, the addresses to read and the hosts the browser may reach, and that the dream's user has a signed-in connection to. `waiting_sites` lists the sites that hold both approvals and have no such connection. Each job holds `job_id`, `seq`, `role`, `site`, `attempt`, `state`, `reason_code`, `chosen_by`, `fallback` and `counts`. It holds site keys, counts, states and codes only: no address, no page text, no payload. `open` adds `abandoned_now`, `start_job` adds `job_id` (and `read_addresses` and `allowed_hosts` for an `account_reader` job, which is the one place an address or a host is returned), and `finish_job` adds `job_id` and `stored` (what ingest would have replied), or `repeat: true`.
 
@@ -305,6 +309,18 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 - `kept_sessions_pending(after)` and `kept_session_done(id)` are for the runner, through the `dream` endpoint's ops of the same names. They run for the service role only. The read gives 100 entries at a time, oldest first, above the id it is given. An entry cannot be marked done in its first hour.
 - `supabase/tests/test_app_door.py` tests all of it against a throwaway Postgres built from `supabase/tests/bootstrap.sql` and the migration files. It is run by hand and is not one of the three suites.
 
+## Work that waits for a pickup (step V)
+
+Migration `20261215081824_pickup`, applied on 15 December 2026. Checked after: the six function bodies in the project have the same md5 as the ones in the file; the six columns and the two indexes are there; `anon` can run none of the six functions, `authenticated` can run the three `app_` ones and no other, and the service role can run `pickup_claim` and `connection_signin_started`. Before it, the project held one connection that was new with no outcome: the app shows it as not connected until Connect is tapped. No pickup had taken work when this was written.
+
+- `account_connections` gets `signin_asked_at`, `signin_claimed_at`, `signin_claim` and `signin_started_at`, and `dreams` gets `runner_asked_at` and `runner_claimed_at`.
+- `app_connect` refuses a site that is not a practice site: the sign-in a pickup makes uses a login that is one for the site, not the user's own. Otherwise it asks for the sign-in: it sets `signin_asked_at` on a connection that is new and has no sign-in asked for, started or ended. One exception: a sign-in closed as `process_ended` with no start ever marked is asked for again, with the claim and the outcome cleared. `app_start_dream` sets `runner_asked_at` on the dream it opens. A connection or a dream made through the `dream` endpoint has neither mark.
+- `connection_signin_started(connection_id, claim)` is what a welcome sends before it types, through the op of the same name. It sets `signin_started_at` and clears the outcome of the pass before. It is refused while the site is stopped for the user, and while a start less than 15 minutes old has no outcome: one welcome at a time for a connection. With a `claim` (a pickup's welcome) it is also refused unless the connection is new, the claim is the current `signin_claim`, and no welcome has started or ended on it: code makes one pass and never a second. With no claim (a founder's welcome) a start after an ended pass is allowed. The reply gives back the claim that was checked (`claim`, null when none was named), and the welcome requires its own. Service role only.
+- `pickup_claim(signin_sites)` runs for the service role only, through the op `claim`. One call hands out one piece: the oldest sign-in that was asked for, or else the oldest open dream that was asked for. A sign-in is handed out only when its site is in `signin_sites` (with no list, none is), is a practice site, is still approved and is not stopped for the user, and when no welcome has started on it. The piece is marked as taken in the same transaction, and a row another claim holds is skipped, so two pickups never get the same piece. A sign-in is handed out with a new `signin_claim`, which the welcome gives back when it marks its start. What is taken is never handed out again.
+- Before it hands anything out, each call closes what was lost: a new connection whose sign-in was taken or started more than 15 minutes ago with no outcome gets the outcome `process_ended`, and a dream that was taken, is still open and has had no job start or end for an hour is set to `stopped` with its running job `abandoned` (`process_ended`). A dream nobody took is never stopped by it. A `connection_signin` that arrives after `process_ended` replaces it, and still opens its stop.
+- `app_site_status` is the one place that says what the app is told about a connection, and `app_state` and `app_connect` both use it. Two statuses are new. `signin_failed`: a sign-in started and kept no session, recorded or not. `signin_retry`: the sign-in was closed as `process_ended` with no start marked, and can be asked for again. A new connection that no sign-in was asked for and no welcome started is `not_connected`, so the app offers Connect. `new` now means that a sign-in was asked for or started and has not ended.
+- `supabase/tests/test_pickup.py` tests it against the throwaway Postgres, with the other two files in that folder.
+
 ## eBay (step M)
 
 Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.
@@ -449,6 +465,7 @@ After the migration was applied: the six function bodies in the database match t
 - The legacy keys were turned off in the dashboard on 12 December 2026, under Settings, API Keys, where they can be turned back on. The dashboard's list of connected apps held one app, the Claude connector, and it works with them off. After the switch all three functions answered as before. The dashboard says a disabled key is refused in the `apikey` header and stays valid as a JWT, so retiring the old tokens fully means rotating the JWT secret. That is not done.
 - One secret key for each function was considered and left out. Every function is handed every key in `SUPABASE_SECRET_KEYS`, so a key of its own would not keep one function's key from another.
 - The functions are deployed from the repo's files with the Supabase CLI, not pasted: `supabase functions deploy <name> --project-ref <ref> --no-verify-jwt --use-api`.
+- One exception: version 6 of `dream` (15 December 2026, the ops `claim` and `connection_signin_started`) was deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
 
 ## Deployment notes
 

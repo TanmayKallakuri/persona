@@ -7,8 +7,8 @@
 // this function.
 //
 // The rules live in the database functions (dream_open, job_start, job_finish,
-// dream_finish, dream_state, connection_open, connection_signin). This file only checks
-// the token and passes the call on.
+// dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
+// pickup_claim). This file only checks the token and passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -123,6 +123,13 @@ Deno.serve(async (req: Request) => {
       fn = 'connection_open'
       args = { p_user_id: value('user_id'), p_site: value('site') }
       break
+    case 'connection_signin_started':
+      // Sent by the welcome only, before it types anything. Refused while the site is
+      // stopped or another welcome is at work on the connection. A pickup's welcome names
+      // the claim it was handed, and is refused when that is no longer the current one.
+      fn = 'connection_signin_started'
+      args = { p_connection_id: value('connection_id'), p_claim: value('claim') }
+      break
     case 'connection_signin':
       // Sent by the welcome only, after its one sign-in pass.
       fn = 'connection_signin'
@@ -142,11 +149,18 @@ Deno.serve(async (req: Request) => {
       fn = 'kept_session_done'
       args = { p_id: value('id') }
       break
+    case 'claim':
+      // Sent by a pickup: one piece of work the app asked for, marked as taken. A sign-in
+      // is handed out only for a site the pickup names.
+      fn = 'pickup_claim'
+      args = { p_signin_sites: value('signin_sites') }
+      break
     default:
       return reply(400, {
         error:
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
-          'connection_open, connection_signin, kept_sessions_pending, kept_session_done',
+          'connection_open, connection_signin_started, connection_signin, kept_sessions_pending, ' +
+          'kept_session_done, claim',
       })
   }
 

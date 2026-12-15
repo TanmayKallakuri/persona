@@ -64,6 +64,12 @@ describe('parseState', () => {
     });
   });
 
+  test('every status the backend reports is known, and any other is read as unknown', () => {
+    const known = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
+    const state = parseState({ sites: [...known, 'signing_in', '', 7].map((status, at) => ({ site: `shop${at}`, status })) });
+    expect(state.sites.map((entry) => entry.status)).toEqual([...known, 'unknown', 'unknown', 'unknown']);
+  });
+
   test('an entry that is no site is left out', () => {
     const state = parseState({
       sites: [null, 'amazon', { status: 'signed_in' }, { site: 'Bad Key!' }, { site: '<b>x</b>' }, { site: 'ebay', status: 'new' }],

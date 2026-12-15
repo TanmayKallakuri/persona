@@ -1,8 +1,9 @@
 """Stores a dreaming phase through the dream endpoint: one function per op.
 
 The endpoint sits beside ingest: same host, same x-ingest-token header, same token. Every
-200 reply is the read-back of the dream, except the replies to clear_stop and to the two
-connection ops. The token is never printed or put in an error.
+200 reply is the read-back of the dream, except the replies to clear_stop, to claim, to
+the two connection ops and to the two kept-session ops. The token is never printed or put
+in an error.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import httpx
 
 FINISH_JOB_TRIES = 3
 FINISH_JOB_WAIT_SECONDS = 2.0
+# What a claim hands out, and the fields each kind comes with.
+WORK_FIELDS = {"welcome": ("user_id", "site", "claim"), "dream": ("dream_id", "user_id")}
 
 
 class DreamStoreError(Exception):
@@ -181,6 +184,24 @@ class DreamStore:
             {"op": "connection_open", "user_id": user_id, "site": site}, "connection_id"
         )
 
+    def connection_signin_started(self, connection_id: str, claim: str | None = None) -> dict:
+        """Mark that a welcome is about to type the login for this connection. The backend
+        refuses while the site is stopped or another welcome is at work on the connection.
+        claim is what a pickup's welcome was handed: with it the mark is given only while
+        that claim is the current one and no pass was made on it. Sent once: a mark that
+        may or may not have landed is not sent again, and the welcome stops without typing."""
+        body = {"op": "connection_signin_started", "connection_id": connection_id}
+        if claim is not None:
+            body["claim"] = claim
+        reply = self._object(body, "started")
+        if reply["started"] is not True:
+            raise DreamStoreError(200, "the reply does not say the start was marked")
+        # The backend gives back the claim it checked. One that never saw the claim (an
+        # endpoint that does not pass it on) would have marked this as a founder's pass.
+        if claim is not None and reply.get("claim") != claim:
+            raise DreamStoreError(200, "the reply does not say the claim was checked")
+        return reply
+
     def connection_signin(
         self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None
     ) -> dict:
@@ -214,6 +235,23 @@ class DreamStore:
             {"op": "kept_session_done", "id": entry_id}, "done", tries=FINISH_JOB_TRIES
         )
         return reply["done"] is True
+
+    def claim(self, signin_sites: list[str]) -> dict | None:
+        """Take one piece of work the app asked for, or None when nothing waits. The work
+        is a welcome (user_id, site, and the claim that names this handing-out) or a dream
+        (dream_id, user_id), and the database has marked it as taken. signin_sites are the sites the caller can sign in to: a
+        welcome is handed out for those only. Sent once: a claim whose reply is lost is not
+        asked for again, because the work it took would be handed out to nobody a second
+        time."""
+        work = self._object({"op": "claim", "signin_sites": list(signin_sites)}, "work")["work"]
+        if work is None:
+            return None
+        if not isinstance(work, dict) or work.get("kind") not in WORK_FIELDS:
+            raise DreamStoreError(200, "the reply holds no work that can be used")
+        fields = WORK_FIELDS[work["kind"]]
+        if any(not isinstance(work.get(name), str) or not work[name] for name in fields):
+            raise DreamStoreError(200, "the reply holds no work that can be used")
+        return {"kind": work["kind"], **{name: work[name] for name in fields}}
 
     def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
         """Clear the stop on a site for a user. Returns the number of stops cleared."""

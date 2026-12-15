@@ -1,0 +1,283 @@
+"""Takes the work the app asked for and runs it.
+
+A pickup asks the dream endpoint for one piece of work at a time. The database marks a
+piece as taken when it hands it out and never hands it out again. For each piece the
+pickup runs the script a founder would run by hand, in a process of its own:
+scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
+
+A pickup is handed sign-ins only for the sites it names: the ones this machine holds a
+usable login for. A machine with a login missing takes nothing it cannot do.
+
+Nothing is tried twice here. When a script fails or is stopped at its deadline, the pickup
+goes on to the next piece, and the database closes what was left open (see pickup_claim in
+supabase/migrations). A script is stopped together with everything it started: its worker
+and its browser do not outlive it.
+
+The pickup's own lines name the kind of each piece and how its script ended, and never a
+user, a dream, a login value, a key or a token. The scripts print below them what they
+print when a founder runs them: the dream script names its dream id, as always.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from typing import Any, Callable, Mapping, Sequence
+
+from persona.config import REPO_ROOT
+from persona.dream_store import DreamStore, DreamStoreError
+from persona.login_store import LOGIN_PREFIX, login_variables
+
+SCRIPTS = REPO_ROOT / "scripts"
+
+# A sign-in is a few page loads. The database closes a claimed sign-in with no outcome
+# after 15 minutes, so this stays below that.
+WELCOME_SECONDS = 10 * 60
+# A job runs for 20 minutes at most and a dream has 50 jobs at most.
+DREAM_SECONDS = 3 * 60 * 60
+# One run takes this many pieces at most, so a run always ends.
+MAX_PIECES = 50
+# How long a script that is being stopped has to close its browser before it is killed.
+GRACE_SECONDS = 30
+LOOK_SECONDS = 0.5  # how often a running script's pickup looks for a stop signal
+
+# CLAUDE.md rule 9: a command that runs Persona code connects directly.
+DIRECT_VARIABLES = (
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+    "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+)  # fmt: skip
+
+_SITE = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
+
+
+def _uuid(value: str) -> str | None:
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        return None
+
+
+def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
+    """The script for a piece of work and its arguments, or None when the piece holds a
+    value no script takes."""
+    user = _uuid(work["user_id"])
+    if user is None:
+        return None
+    if work["kind"] == "welcome":
+        if not _SITE.fullmatch(work["site"]):
+            return None
+        claim = _uuid(work["claim"])
+        if claim is None:
+            return None
+        # The claim binds the welcome to this handing-out: the backend refuses its start
+        # once the sign-in was closed, asked for again or run by hand.
+        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claim", claim]
+    dream = _uuid(work["dream_id"])
+    if dream is None:
+        return None
+    return [python, str(SCRIPTS / "dream.py"), "--user", user, "--dream", dream]
+
+
+def child_environment(environ: Mapping[str, str], work: dict) -> dict[str, str]:
+    """What a script's process starts with: this process's variables without the proxy and
+    certificate variables of rule 9 and without any part of a login. A welcome is given
+    the login of its own site, and nothing else is given one."""
+    own = set(login_variables(work["site"]).values()) if work["kind"] == "welcome" else set()
+    kept = {}
+    for name, value in environ.items():
+        upper = name.upper()
+        if upper in DIRECT_VARIABLES:
+            continue
+        if upper.startswith(LOGIN_PREFIX) and name not in own:
+            continue
+        kept[name] = value
+    return kept
+
+
+def _signal_group(group: int, sign: int) -> None:
+    try:
+        os.killpg(group, sign)
+    except (ProcessLookupError, PermissionError):
+        pass  # nothing of the group is left
+
+
+# What ends a process from outside, besides Ctrl+C (SIGINT).
+STOP_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)
+)
+
+
+class _Stop:
+    """What interrupt_on_stop_signals keeps between two signals."""
+
+    asked = False  # a stop signal has come: every later one is taken and does nothing
+    holding = False  # a script is being run: a signal is noted, and raised once it is stopped
+    noted = False  # one came while holding
+
+
+def _raise_noted() -> None:
+    if _Stop.noted:
+        _Stop.noted = False
+        raise KeyboardInterrupt
+
+
+def interrupt_on_stop_signals() -> None:
+    """Make every signal that ends this process do what Ctrl+C does, once.
+
+    A script runs in a process group of its own and does not get the pickup's signals, so
+    the pickup has to live long enough to stop it: a pickup that died at once would leave
+    its script running with no deadline. The first signal interrupts the pickup. A second
+    one does nothing, so that an impatient Ctrl+C or a terminal that hangs up twice does
+    not cut the stop short. While a script is being run the signal is only noted: run_script
+    looks for it, stops the script, and raises the interrupt after.
+
+    Called once, from the main thread, by scripts/pickup.py."""
+
+    def stop(signum, frame):
+        if _Stop.asked:
+            return
+        _Stop.asked = True
+        if _Stop.holding:
+            _Stop.noted = True
+        else:
+            raise KeyboardInterrupt
+
+    for sign in (signal.SIGINT, *STOP_SIGNALS):
+        signal.signal(sign, stop)
+
+
+class StopFailed(RuntimeError):
+    """A script could not be stopped, so it may still be running with no deadline. The
+    pickup ends with this: it takes no more work beside a script it lost hold of."""
+
+
+def _stop_tree(process: subprocess.Popen, grace: float) -> None:
+    try:
+        _signal_tree(process, grace)
+    except OSError as error:
+        raise StopFailed(type(error).__name__) from None
+
+
+def _signal_tree(process: subprocess.Popen, grace: float) -> None:
+    if os.name == "posix":
+        # The script leads a process group of its own (see run_script), and its worker and
+        # its browser driver are in it. An interrupt is what Ctrl+C sends: the script unwinds.
+        _signal_group(process.pid, signal.SIGINT)
+        try:
+            process.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            pass
+        _signal_group(process.pid, signal.SIGKILL)
+    else:
+        # Windows has no signal that a script in the background turns into a clean exit.
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )  # fmt: skip
+    try:
+        process.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_script(command: list[str], env: dict[str, str], seconds: float, grace: float = GRACE_SECONDS) -> int | None:
+    """Run one script to its end and return its exit code. At its deadline it is stopped
+    with everything it started, and None is returned. When the pickup is told to end, the
+    script is stopped the same way and the interrupt is raised: the script does not run
+    on without it."""
+    # From before the start to the end a stop signal is noted and not raised. An interrupt
+    # raised between two lines here could leave a script running that nobody stops.
+    _Stop.holding = True
+    try:
+        process = subprocess.Popen(
+            command,
+            env=env,
+            cwd=str(REPO_ROOT),
+            stdin=subprocess.DEVNULL,
+            start_new_session=os.name == "posix",  # a process group of its own, to stop as one
+        )
+        try:
+            code = _wait(process, seconds)
+        except BaseException:
+            _stop_tree(process, grace)
+            raise
+        if code is None:
+            _stop_tree(process, grace)
+        return code
+    finally:
+        _Stop.holding = False
+        _raise_noted()  # told to end meanwhile: the script is dealt with, now the pickup
+
+
+def _wait(process: subprocess.Popen, seconds: float) -> int | None:
+    """The script's exit code, or None at its deadline or once a stop signal is noted."""
+    end = time.monotonic() + seconds
+    while not _Stop.noted:
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            return process.wait(timeout=min(LOOK_SECONDS, left))
+        except subprocess.TimeoutExpired:
+            pass
+    return None
+
+
+def run_pickup(
+    store: DreamStore,
+    signin_sites: Sequence[str],
+    run: Callable[[list[str], dict[str, str], float], int | None] = run_script,
+    environ: Mapping[str, str] | None = None,
+    out: Callable[[str], Any] = print,
+    max_pieces: int = MAX_PIECES,
+) -> int:
+    """Take and run the waiting work until none is left. signin_sites are the sites this
+    machine can sign in to. Returns the exit code: 0 when every piece that was taken ran
+    and its script ended with 0."""
+    environ = os.environ if environ is None else environ
+    taken = 0
+    not_well = 0
+    while taken < max_pieces:
+        try:
+            work = store.claim(list(signin_sites))
+        except DreamStoreError as error:
+            out(f"The dream endpoint replied {error.status}: {error.text}")
+            out("Stopped. The claim is not sent again.")
+            return 1
+        if work is None:
+            break
+        taken += 1
+        kind = work["kind"]
+        command = command_for(work)
+        if command is None:
+            out(f"Took a {kind} that holds a value no script takes. It is not run.")
+            not_well += 1
+            continue
+        seconds = WELCOME_SECONDS if kind == "welcome" else DREAM_SECONDS
+        out(f"Took a {kind}.")
+        try:
+            code = run(command, child_environment(environ, work), seconds)
+        except OSError as error:
+            out(f"The {kind} could not be started ({type(error).__name__}). It is not run again.")
+            not_well += 1
+            continue
+        if code is None:
+            out(
+                f"The {kind} was stopped at its deadline of {seconds // 60} minutes,"
+                " with everything it started. It is not run again."
+            )
+            not_well += 1
+            continue
+        out(f"The {kind} ended with exit code {code}.")
+        if code != 0:
+            not_well += 1
+    if taken == 0:
+        out("Nothing waits.")
+    else:
+        out(f"Pieces of work taken: {taken}. Not ended well: {not_well}.")
+    return 1 if not_well else 0

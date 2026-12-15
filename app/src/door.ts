@@ -1,7 +1,17 @@
 /** The app's door: the four backend functions a signed-in user may call. The app calls
  * nothing else and reads no table. */
 
-export type SiteStatus = 'not_connected' | 'new' | 'signed_in' | 'needs_sign_in' | 'unknown';
+/** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
+ * `signin_retry`: it never reported an end, and the user may ask again. `signin_failed`: it
+ * ended and kept no session, and the app cannot ask again. */
+export type SiteStatus =
+  | 'not_connected'
+  | 'new'
+  | 'signin_retry'
+  | 'signin_failed'
+  | 'signed_in'
+  | 'needs_sign_in'
+  | 'unknown';
 export type Site = { site: string; status: SiteStatus; paused: boolean };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 export type Dream = {
@@ -36,7 +46,7 @@ export type RpcError = { message?: string; code?: string };
 export type RpcReply = { data: unknown; error: RpcError | null; status?: number };
 export type Rpc = (name: DoorFunction, args?: Record<string, string>) => PromiseLike<RpcReply>;
 
-const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signed_in', 'needs_sign_in'];
+const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
