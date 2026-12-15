@@ -11,13 +11,13 @@ test('a finished dream earns a greeting that says only what is true today', () =
   const finished = dream({ status: 'finished', sites: 3, sitesRead: 2, itemsKept: 12 });
   expect(welcomeLines('Jane Doe', finished)).toEqual({
     title: 'Welcome, Jane',
-    read: 'Persona finished a dream. It read 2 sites and noted 12 things you bought or looked for.',
-    next: ['Dream again tomorrow. Each dream teaches Persona more.', 'Connect more sites as they are added.'],
+    read: 'Persona finished a dream. It read 2 sites and noted 12 things you bought.',
+    next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
     note: 'Persona does not act for you yet.',
   });
   // One of each is said as one.
   expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 1 }))?.read).toBe(
-    'Persona finished a dream. It read 1 site and noted 1 thing you bought or looked for.',
+    'Persona finished a dream. It read 1 site and noted 1 thing you bought.',
   );
   // Nothing kept: nothing is said about it.
   expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 0 }))?.read).toBe('Persona finished a dream. It read 1 site.');
@@ -27,6 +27,9 @@ test('the greeting uses the first name, and none when none is known', () => {
   const finished = dream({ status: 'finished' });
   expect(welcomeLines('  Mary   Ann  Smith ', finished)?.title).toBe('Welcome, Mary');
   for (const name of [null, '', '   ']) expect(welcomeLines(name, finished)?.title).toBe('Welcome');
+  // A title is not a first name. A name that is only a title is used as it is.
+  expect(welcomeLines('Dr. Jane Doe', finished)?.title).toBe('Welcome, Jane');
+  expect(welcomeLines('Dr.', finished)?.title).toBe('Welcome, Dr.');
 });
 
 test('there is no greeting without a finished dream that read something', () => {

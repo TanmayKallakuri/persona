@@ -12,6 +12,12 @@ HOST = "practicesoftwaretesting.com"
 class Found:
     def __init__(self, page) -> None:
         self.page = page
+        self.first = self
+
+    def wait_for(self, state=None, timeout=None) -> None:
+        self.page.waits.append((state, timeout))
+        if self.page.matches == 0:
+            raise TimeoutError("made-up: nothing showed")
 
     def count(self) -> int:
         return self.page.matches
@@ -28,6 +34,7 @@ class Page:
         self.text, self.url, self.matches = text, url, matches
         self.selectors: list[str] = []
         self.timeouts: list = []
+        self.waits: list = []
 
     def locator(self, selector: str) -> Found:
         self.selectors.append(selector)
@@ -67,6 +74,7 @@ class ReadAccountNameTest(unittest.TestCase):
         self.assertEqual(read_account_name(page, SITE, HOST), "Jane Doe")
         self.assertEqual(page.selectors, [NAME_SELECTORS[SITE]])
         self.assertEqual(page.timeouts, [READ_MS])  # it does not wait for long
+        self.assertEqual(page.waits, [("visible", READ_MS)])  # a page may draw the name a moment late
         self.assertLessEqual(READ_MS, 5000)
 
     def test_every_site_with_a_selector_is_a_site_the_pipeline_knows(self):

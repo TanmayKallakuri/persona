@@ -87,9 +87,9 @@ test('after a finished dream the screen greets the user by name and says what is
   // The greeting is the screen's heading, with the first name the site showed.
   expect(screen.getByRole('header', { name: 'Welcome, Jane' })).toBeOnTheScreen();
   expect(screen.queryByText('Persona')).toBeNull();
-  expect(screen.getByText('Persona finished a dream. It read 1 site and noted 12 things you bought or looked for.')).toBeOnTheScreen();
+  expect(screen.getByText('Persona finished a dream. It read 1 site and noted 12 things you bought.')).toBeOnTheScreen();
   expect(screen.getByText('What you can do now')).toBeOnTheScreen();
-  expect(screen.getByText('\u2022 Dream again tomorrow. Each dream teaches Persona more.')).toBeOnTheScreen();
+  expect(screen.getByText('\u2022 Start another dream 24 hours after the last one began. It keeps what is new.')).toBeOnTheScreen();
   expect(screen.getByText('\u2022 Connect more sites as they are added.')).toBeOnTheScreen();
   expect(screen.getByText('Persona does not act for you yet.')).toBeOnTheScreen();
   // The rest of the screen is as it was: the last dream, and the sites.

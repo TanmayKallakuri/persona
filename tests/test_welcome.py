@@ -311,7 +311,22 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual(self.named(), [{"op": "connection_account_name", "connection_id": CONNECTION, "name": self.name}])
         self.assertEqual(self.printed[-1], "Account name: stored")
         self.assertFalse(any("Ada" in line or "Lovelace" in line for line in self.printed))
+        # It goes to the backend in that one call and in no other: not with the result, not in the trace.
+        for body in self.calls:
+            if body["op"] != "connection_account_name":
+                self.assertNotIn("Lovelace", json.dumps(body))
         self.assert_nothing_leaked()
+
+    def test_a_value_of_the_login_is_never_kept_as_a_name(self):
+        """A site that shows the username where a name is expected."""
+        for shown in (LOGIN.username, LOGIN.username.upper(), LOGIN.password, LOGIN.password.swapcase()):
+            with self.subTest(shown=shown):
+                self.setUp()
+                self.name = shown
+                self.assertEqual(self.welcome(), 0)
+                self.assertEqual(self.named(), [])
+                self.assertEqual(self.printed[-1], "Account name: not read")
+                self.assert_nothing_leaked()
 
     def test_a_name_that_was_not_read_is_not_sent_and_the_welcome_is_as_good(self):
         for name in (None, "", 7, RuntimeError(f"made-up failure with {MARKER}")):

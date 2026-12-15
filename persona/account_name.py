@@ -37,7 +37,8 @@ def clean_name(text: object) -> str | None:
 def read_account_name(page, site: str, site_host: str) -> str | None:
     """The account's name as the page shows it, or None. It never raises: a name that
     cannot be read changes nothing about the sign-in. Read only from a page on the site's
-    own host, and only when exactly one element is where the name is expected."""
+    own host, and only when exactly one element is where the name is expected. It waits
+    two seconds at most for that element to show."""
     selector = NAME_SELECTORS.get(site)
     if selector is None:
         return None
@@ -45,6 +46,8 @@ def read_account_name(page, site: str, site_host: str) -> str | None:
         if not on_site(page.url, site_host):
             return None
         found = page.locator(selector)
+        # A page may draw the name a moment after it has loaded.
+        found.first.wait_for(state="visible", timeout=READ_MS)
         if found.count() != 1:
             return None
         return clean_name(found.inner_text(timeout=READ_MS))

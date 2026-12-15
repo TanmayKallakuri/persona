@@ -20,6 +20,9 @@
     printed, logged, stored, put in an error or passed to a model. Coding agents never run
     `scripts/set_login.py`, never pipe input into it, and never read a password from the
     login store.
+    After a sign-in the site confirmed, the welcome may read the name the site shows for
+    the account from the page it is on, by code and with no request sent. The name is
+    never printed or logged, and a value of the login is never kept as one.
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.

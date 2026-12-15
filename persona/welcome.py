@@ -193,6 +193,12 @@ def run_welcome(
                                 name = read_name(signin_page, site, host_of(SITES[site]))
                             except Exception:
                                 name = None
+                            # A site that shows the username where a name is expected:
+                            # a value of the login is never kept as a name.
+                            if isinstance(name, str) and name.casefold() in (
+                                login.username.casefold(), login.password.casefold()
+                            ):  # fmt: skip
+                                name = None
                         left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.

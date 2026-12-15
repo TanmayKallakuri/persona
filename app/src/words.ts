@@ -97,16 +97,19 @@ export type Welcome = { title: string; read: string; next: string[]; note: strin
  * shown. Null: there is nothing to greet for. */
 export function welcomeLines(name: string | null, dream: Dream | null): Welcome | null {
   if (dream?.status !== 'finished' || dream.sitesRead === 0) return null;
-  const first = (name ?? '').trim().split(/\s+/)[0];
+  // The first word that is not a title such as "Dr.".
+  const words = (name ?? '').trim().split(/\s+/).filter((word) => word.length > 0);
+  const first = words.find((word) => !word.endsWith('.')) ?? words[0];
   const sites = `${dream.sitesRead} ${dream.sitesRead === 1 ? 'site' : 'sites'}`;
   const kept =
     dream.itemsKept === 0
       ? ''
-      : ` and noted ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought or looked for`;
+      : ` and noted ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought`;
   return {
     title: first ? `Welcome, ${first}` : 'Welcome',
     read: `Persona finished a dream. It read ${sites}${kept}.`,
-    next: ['Dream again tomorrow. Each dream teaches Persona more.', 'Connect more sites as they are added.'],
+    // A dream reads the same sites again and keeps only what it has not kept before.
+    next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
     note: 'Persona does not act for you yet.',
   };
 }
