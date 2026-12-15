@@ -6,6 +6,7 @@ import { configFromBuild } from '../src/config';
 import { makeClient } from '../src/supabase';
 
 jest.mock('../src/Pulse', () => ({ Pulse: () => null }));
+jest.mock('../src/Orb', () => ({ Orb: () => null }));
 jest.mock('../src/supabase', () => ({ makeClient: jest.fn() }));
 jest.mock('../src/config', () => ({ configFromBuild: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);

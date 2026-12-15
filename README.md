@@ -111,7 +111,7 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 
 1. Makes the user's account by itself the first time it opens. There is no sign-up: no email, no code, no password.
 2. Shows the sites that can be connected and the state of each, and connects one.
-3. Starts a dream and shows that it is running.
+3. Starts a dream. While it runs the home screen is the dream and nothing else: a moving light, "Dreaming", how long it still has, and how many sites were read.
 4. Deletes everything after the user types DELETE.
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
@@ -119,6 +119,8 @@ What it does not do yet: sign the user in to a site. The welcome still runs from
 What the app holds: the backend's address, the publishable key, and the user's own session. The app calls the four `app_` functions and Supabase Auth and nothing else: it reads no table, and it never holds a secret key, the pipeline's token, a site password or a Kernel profile name. A build whose key is not a publishable key shows a notice and does nothing. Every refusal is shown as a plain sentence, never as the backend's own text.
 
 The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked. The key is set not to move to another phone, not even through a backup. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
+
+The time left on the dreaming screen is the app's own estimate: a day from the dream's start, the same "about a day" the app says before one is started. The backend sets no end for a dream, so the screen says "Ends in about 23 h 12 min" and never promises a time. Past the day it says "Taking longer than a day. Still dreaming." The sites are not listed while a dream runs, so a site cannot be connected then. The light (`src/Orb.tsx`) is drawn with `react-native-svg` 15.16.0, the version Expo 58 ships with and Expo Go carries. It stands still on a phone set to reduce motion.
 
 The account lives on the phone and nowhere else: the session the phone keeps is the only way in. Signing out is not offered, because nothing could sign back in. If the app is deleted or the phone is changed, the account cannot be reached again, and its rows stay in the database until a founder removes them. The Account tab says so. Keeping an account across phones is not built.
 
@@ -162,9 +164,9 @@ npm test
 
 The app's tests run on GitHub with the three suites. They use no phone, no network and no backend.
 
-Run once for real, on 14 December 2026, in the iOS simulator on a Mac (iPhone 18 Pro, iOS 27.2, Expo Go 58.0.9): the first open went straight to the home screen, Supabase Auth logged one anonymous sign-up, and the home screen listed the practice store, which is `app_state` answering for the new account. Closing and opening Expo Go, and stopping and starting Expo, each came back to the home screen with no second account made.
+Run once for real, on 14 December 2026, in the iOS simulator on a Mac (iPhone 18 Pro, iOS 27.2, Expo Go 58.0.9): the first open went straight to the home screen, Supabase Auth logged one anonymous sign-up, and the home screen listed the practice store, which is `app_state` answering for the new account. Closing and opening Expo Go, and stopping and starting Expo, each came back to the home screen with no second account made. The Account tab was opened once. The dreaming screen was looked at the same evening, with a dream row opened by hand for that account: no site was read for it.
 
-Not checked: the app has not been opened on an iPhone. In the simulator nothing was tapped, so connecting a site, starting a dream, the Account tab and "delete everything" have not run against Supabase, and neither has a lost session or a start with no connection. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do in those cases is not covered.
+Not checked: the app has not been opened on an iPhone. Starting a dream from the app and "delete everything" have not run against Supabase, and neither has a lost session or a start with no connection. A dream has never been watched from the app while a runner read a site. Whether the Expo Go in the App Store runs this Expo version has not been checked either. The tests stand in for the keychain, the phone's storage and the backend with made-up ones, so what the real ones do in those cases is not covered.
 
 The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 

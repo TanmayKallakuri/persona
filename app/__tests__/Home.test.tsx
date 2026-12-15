@@ -4,6 +4,12 @@ import { DoorError, type Door, type State } from '../src/door';
 import { Home } from '../src/screens/Home';
 
 jest.mock('../src/Pulse', () => ({ Pulse: () => null }));
+jest.mock('../src/Orb', () => ({
+  Orb: () => {
+    const { View } = jest.requireActual('react-native');
+    return <View testID="orb" />;
+  },
+}));
 
 const RESTING: State = {
   sites: [
@@ -66,6 +72,56 @@ test('starting a dream shows it running and takes the start button away', async 
   expect(screen.queryByRole('button', { name: 'Start dreaming' })).toBeNull();
 });
 
+test('while a dream runs the screen is the dream: the light, the time left, and nothing to tap', async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
+  const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T19:00:00Z' } });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByTestId('orb')).toBeOnTheScreen();
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+  expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
+  expect(screen.getByText('0 of 1 site read so far. You can close the app.')).toBeOnTheScreen();
+  expect(screen.queryByText('Your sites')).toBeNull();
+  expect(screen.queryByText('Amazon')).toBeNull();
+  expect(screen.queryByRole('button')).toBeNull();
+});
+
+test('the time left moves on while the dream runs, also when a look at the backend fails', async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
+  const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T20:00:00Z' } });
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('Ends in about 24 h')).toBeOnTheScreen();
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(screen.getByText('Ends in about 24 h')).toBeOnTheScreen();
+  door.state.mockRejectedValueOnce(new DoorError('offline'));
+  await act(async () => {
+    jest.advanceTimersByTime(30_000);
+  });
+  expect(screen.getByText('Ends in about 23 h 59 min')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('a dream that starts while the screen has been open counts from now, not from when the screen opened', async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
+  const { door, ended } = setUp();
+  await render(<Home door={door} onSessionEnded={ended} />);
+  // The user looks at the screen for two hours, then starts a dream.
+  jest.setSystemTime(new Date('2026-12-14T22:00:00Z'));
+  door.startDream.mockResolvedValueOnce({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T21:00:00Z' } });
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
+});
+
+test('a dream whose start is not known says how long one takes', async () => {
+  const { door, ended } = setUp(DREAMING);
+  await render(<Home door={door} onSessionEnded={ended} />);
+  expect(screen.getByText('This takes about a day.')).toBeOnTheScreen();
+});
+
 test('a refusal is said in plain words and the screen stays', async () => {
   const { door, ended } = setUp();
   door.startDream.mockRejectedValueOnce(new DoorError('one_dream_a_day'));
@@ -115,22 +171,19 @@ test('a second tap while a site is being connected does nothing', async () => {
   expect(door.state).toHaveBeenCalledTimes(2);
 });
 
-test('no quiet look goes out while a site is being connected, so its reply is the one shown', async () => {
+test('no quiet look goes out while a pull is running, so its reply is the one shown', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);
-  let finish: () => void = () => undefined;
-  door.connect.mockImplementationOnce(() => new Promise<undefined>((resolve) => (finish = () => resolve(undefined))));
   await render(<Home door={door} onSessionEnded={ended} />);
-  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
+  let finish: (state: State) => void = () => undefined;
+  door.state.mockImplementationOnce(() => new Promise<State>((resolve) => (finish = resolve)));
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   await act(async () => {
     jest.advanceTimersByTime(60_000);
   });
-  expect(door.state).toHaveBeenCalledTimes(1);
-  const connected: State = { ...DREAMING, sites: [{ site: 'ebay', status: 'new', paused: false }] };
-  door.state.mockImplementationOnce(async () => connected);
-  await act(async () => finish());
-  expect(screen.getByText('Connected. Waiting for your sign-in.')).toBeOnTheScreen();
-  expect(screen.queryByRole('button', { name: 'Connect eBay' })).toBeNull();
+  expect(door.state).toHaveBeenCalledTimes(2);
+  await act(async () => finish({ ...DREAMING, dream: { ...DREAMING.dream!, sites: 2, sitesRead: 1 } }));
+  expect(screen.getByText('1 of 2 sites read so far. You can close the app.')).toBeOnTheScreen();
   // The looks go on once it is done.
   await act(async () => {
     jest.advanceTimersByTime(30_000);
@@ -138,18 +191,18 @@ test('no quiet look goes out while a site is being connected, so its reply is th
   expect(door.state).toHaveBeenCalledTimes(3);
 });
 
-test('a quiet look does not take away what the user was told about their own tap', async () => {
+test('a quiet look does not take away what the user was told about their own pull', async () => {
   jest.useFakeTimers();
   const { door, ended } = setUp(DREAMING);
-  door.connect.mockRejectedValueOnce(new DoorError('not_approved'));
   await render(<Home door={door} onSessionEnded={ended} />);
-  await fireEvent.press(screen.getByRole('button', { name: 'Connect eBay' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('This site is not available yet.');
+  door.state.mockRejectedValueOnce(new DoorError('offline'));
+  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
   await act(async () => {
     jest.advanceTimersByTime(30_000);
   });
-  expect(door.state).toHaveBeenCalledTimes(2);
-  expect(screen.getByRole('alert')).toHaveTextContent('This site is not available yet.');
+  expect(door.state).toHaveBeenCalledTimes(3);
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
   // The user's next pull takes it away.
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.queryByRole('alert')).toBeNull();

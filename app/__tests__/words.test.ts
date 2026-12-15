@@ -1,5 +1,5 @@
 import type { Dream, Site } from '../src/door';
-import { canStartDream, dreamLines, errorLine, siteName, statusLine, when } from '../src/words';
+import { canStartDream, dreamEnds, dreamLines, dreamProgress, errorLine, siteName, statusLine, when } from '../src/words';
 
 const site = (status: Site['status'], paused = false): Site => ({ site: 'amazon', status, paused });
 const dream = (more: Partial<Dream>): Dream => ({ status: 'open', startedAt: null, finishedAt: null, sites: 2, sitesRead: 1, ...more });
@@ -55,4 +55,34 @@ test('a dream can be started with a signed-in site that is not paused and no dre
   expect(canStartDream([site('signed_in', true)], null)).toBe(false);
   expect(canStartDream([site('new'), site('needs_sign_in'), site('not_connected')], null)).toBe(false);
   expect(canStartDream([], null)).toBe(false);
+});
+
+test('the time an open dream still has is counted as a day from its start', () => {
+  const start = Date.UTC(2026, 11, 14, 20, 0, 0);
+  const open = dream({ startedAt: new Date(start).toISOString() });
+  const after = (ms: number) => dreamEnds(open, start + ms);
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  expect(after(0)).toBe('Ends in about 24 h');
+  expect(after(1)).toBe('Ends in about 24 h');
+  expect(after(MIN)).toBe('Ends in about 23 h 59 min');
+  expect(after(HOUR)).toBe('Ends in about 23 h');
+  expect(after(23 * HOUR + 30 * MIN)).toBe('Ends in about 30 min');
+  expect(after(24 * HOUR - 30_000)).toBe('Ends in about 1 min');
+  expect(after(24 * HOUR - 1)).toBe('Ends in about 1 min');
+  // Past the day it does not count below nothing, and does not say it is over.
+  expect(after(24 * HOUR)).toBe('Taking longer than a day. Still dreaming.');
+  expect(after(30 * HOUR)).toBe('Taking longer than a day. Still dreaming.');
+  // A phone whose clock is behind the backend's never shows more than a day.
+  expect(after(-2 * HOUR)).toBe('Ends in about 24 h');
+});
+
+test('a dream whose start is not known gives no time left', () => {
+  expect(dreamEnds(dream({ startedAt: null }), Date.now())).toBe('This takes about a day.');
+  expect(dreamEnds(dream({ startedAt: 'not a date' }), Date.now())).toBe('This takes about a day.');
+});
+
+test('what an open dream has read is said with the right word for one site', () => {
+  expect(dreamProgress(dream({ sites: 1, sitesRead: 0 }))).toBe('0 of 1 site read so far. You can close the app.');
+  expect(dreamProgress(dream({ sites: 3, sitesRead: 2 }))).toBe('2 of 3 sites read so far. You can close the app.');
 });

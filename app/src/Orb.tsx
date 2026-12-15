@@ -30,17 +30,18 @@ export function wavyPath(radius: number, lobes: number, depth: number): string {
 }
 
 /** The dreaming light: wavy rings that turn against each other round a glowing core.
- * It stands still for someone who has asked their phone for less motion. */
+ * It stands still for someone who has asked their phone for less motion, and until the
+ * phone has said whether they have. */
 export function Orb({ size = 280 }: { size?: number }) {
   const lap = useRef(new Animated.Value(0)).current;
   const breath = useRef(new Animated.Value(0)).current;
-  const [still, setStill] = useState(false);
+  const [still, setStill] = useState<boolean | null>(null); // null: not known yet
 
   useEffect(() => {
     let alive = true;
-    void AccessibilityInfo.isReduceMotionEnabled().then((reduced) => {
-      if (alive) setStill(reduced);
-    });
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduced) => alive && setStill(reduced))
+      .catch(() => alive && setStill(false));
     const changed = AccessibilityInfo.addEventListener('reduceMotionChanged', setStill);
     return () => {
       alive = false;
@@ -49,7 +50,7 @@ export function Orb({ size = 280 }: { size?: number }) {
   }, []);
 
   useEffect(() => {
-    if (still) {
+    if (still !== false) {
       lap.setValue(0);
       breath.setValue(0);
       return;
