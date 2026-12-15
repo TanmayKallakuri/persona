@@ -64,17 +64,22 @@ test('there is no other way to the backend in the app', () => {
   for (const way of ways) expect([String(way), found(way)]).toEqual([String(way), []]);
 });
 
-test('of Supabase Auth, the app uses signing in by code, the session and signing out', () => {
+test('of Supabase Auth, the app uses an account with no sign-up, the session and signing out', () => {
   const onClient = new Set<string>();
   for (const path of FILES) {
     for (const match of read(path).matchAll(/\bauth\s*\??\.\s*([A-Za-z]+)\s*\(/g)) onClient.add(match[1]);
   }
-  // auth.sendCode, auth.verify and auth.signOut are the app's own three, in src/auth.ts.
+  // auth.start, auth.hadAccount and auth.signOut are the app's own three, in src/auth.ts.
   expect([...onClient].sort()).toEqual(
-    ['getSession', 'onAuthStateChange', 'refreshSession', 'sendCode', 'signOut', 'startAutoRefresh', 'stopAutoRefresh', 'verify'],
+    ['getSession', 'hadAccount', 'onAuthStateChange', 'refreshSession', 'signOut', 'start', 'startAutoRefresh', 'stopAutoRefresh'],
   );
   const inAuth = [...read(join(ROOT, 'src', 'auth.ts')).matchAll(/\bclient\s*\??\.\s*([A-Za-z]+)\s*\(/g)].map((m) => m[1]);
-  expect([...new Set(inAuth)].sort()).toEqual(['signInWithOtp', 'signOut', 'verifyOtp']);
+  expect([...new Set(inAuth)].sort()).toEqual(['signInAnonymously', 'signOut']);
+});
+
+test('the app asks the user for no email, code or password of their own', () => {
+  expect(found(/signInWithOtp|verifyOtp|signInWithPassword|signUp\s*\(|resetPasswordForEmail/)).toEqual([]);
+  expect(found(/textContentType=|autoComplete=|secureTextEntry/)).toEqual([]);
 });
 
 test('no key, token, address, user id or profile name is written into the app', () => {

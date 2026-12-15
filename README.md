@@ -71,7 +71,7 @@ It reads 18 columns by exact header name and nothing else, so the IP address, th
 
 ## The app's door
 
-The phone app signs the user in with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
+The phone app holds an account made with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
 
 | Function | What it does |
 |---|---|
@@ -96,12 +96,12 @@ An entry is not marked done in its first hour. A welcome that was already runnin
 
 What deleting everything does not do:
 
-- A stop goes with the account. A person who deletes everything and signs up again starts with no stop.
+- A stop goes with the account. A person who deletes everything and starts again starts with no stop.
 - The user's access token works until it expires. With the account gone it can read the list of sites and nothing else.
 - A dream that is running reads on until its job ends. Nothing it read is stored.
 - Supabase Auth keeps its own audit log. It holds no rows today, and whether an entry that names a deleted user would stay has not been checked.
 
-Who may sign up is a setting of Supabase Auth and is not in this repository. It is set when the app's sign-in is built.
+There is no sign-up, so nothing decides who may have an account. "Allow anonymous sign-ins" is on in Supabase Auth, a setting that is not in this repository, and anyone who holds the app, or the project's address and publishable key, can make an account. Such an account is a signed-in user like any other: it can call the four functions and nothing else. No CAPTCHA is set, so only Supabase's own rate limit stands in the way of accounts made in bulk. That has to change before anyone but the founders gets the app.
 
 The SQL of this step has its own tests, against a throwaway Postgres and never against Supabase: see the top of `supabase/tests/test_app_door.py`.
 
@@ -109,10 +109,10 @@ The SQL of this step has its own tests, against a throwaway Postgres and never a
 
 `app/` is the phone app: Expo and React Native, iPhone only for now. This first part is the shell around the app's door. It does four things:
 
-1. Signs the user in to Persona with a code sent by email. There is no password.
+1. Makes the user's account by itself the first time it opens. There is no sign-up: no email, no code, no password.
 2. Shows the sites that can be connected and the state of each, and connects one.
 3. Starts a dream and shows that it is running.
-4. Signs out, and deletes everything after the user types DELETE.
+4. Deletes everything after the user types DELETE.
 
 What it does not do yet: sign the user in to a site. The welcome still runs from a founder's laptop (`scripts/welcome.py`), so a site connected in the app stays at "Waiting for your sign-in" until then.
 
@@ -120,7 +120,13 @@ What the app holds: the backend's address, the publishable key, and the user's o
 
 The session is encrypted on the phone, and the key that reads it is in the keychain, readable only while the phone is unlocked. The key is set not to move to another phone, not even through a backup. Someone who gets only the app's storage file gets nothing they can read. It does not protect against anything that can read the keychain and the file together, such as a jailbroken phone or code running inside the app.
 
-When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your sign-in", asks the sign-in service for a new token, and goes back to the sign-in screen only when the phone holds no session at all. One case is slow: an account deleted from somewhere else keeps showing that sentence on this phone until its token runs out (an hour, unless the project's setting was changed), and only then the sign-in screen. Signing out on the Account tab ends it at once. A signed-in call that the backend refuses for a missing privilege is shown as "That did not work", not as a sign-in matter.
+The account lives on the phone and nowhere else: the session the phone keeps is the only way in. Signing out is not offered, because nothing could sign back in. If the app is deleted or the phone is changed, the account cannot be reached again, and its rows stay in the database until a founder removes them. The Account tab says so. Keeping an account across phones is not built.
+
+A new account is made by itself only on a phone that has never had one: nothing is stored and no mark is set. Everywhere else the app waits for a tap, so a new account never takes an old one's place without the user knowing. After "delete everything" it says "Everything is deleted". When an account that was here is gone it says "The account on this phone can no longer be reached". The mark is one line in the app's plain storage, written when the account is made and removed when everything is deleted. It is not a secret.
+
+A session that cannot be read or renewed is not taken for a missing one. With no connection when the app opens, or storage that fails, the app says it could not open the account, offers to try again, and makes nothing: a new account made then would write over the only key to the old one. The sign-in library's own first report is not used for this, because it says "no session" for a session it failed to load as well.
+
+When the backend answers as if nobody were signed in, the app does not throw the stored session away. It shows "We could not confirm your account", asks the sign-in service for a new token, and says the account is out of reach only when the phone holds no session at all. One case is slow: an account deleted from somewhere else keeps showing that sentence on this phone until its token runs out (an hour, unless the project's setting was changed). A signed-in call that the backend refuses for a missing privilege is shown as "That did not work", not as an account matter.
 
 To run it on an iPhone, with no Mac and no paid Apple account:
 
@@ -134,13 +140,14 @@ npx expo start
 
 Install Expo Go from the App Store on the phone, sign in to the same Expo account there, and scan the code the last command shows. The phone and the computer have to be on the same network.
 
+On a Mac with Xcode and an iOS simulator runtime, `npx expo start --ios` opens the app in a simulated iPhone and installs Expo Go into it. Xcode 27 has no Simulator app: the phone shows in Device Hub.
+
 The two values in `app/.env` are the project's address and its publishable key. Both are public by design, and the file is still kept out of git like every other `.env`.
 
-Before the first sign-in, three things have to be in place, and none of them is done by this repository's code:
+Before the app is first opened, two things have to be in place, and neither is done by this repository's code:
 
-1. Step N's database change (`app_door`) is applied. Without it the four functions do not exist: the sign-in still makes an account, and the home screen then shows "That did not work" for good.
-2. Both emails that Supabase Auth can send for a sign-in show the code (`{{ .Token }}`): the "Magic link or OTP" template and the "Confirm sign up" template. A first sign-in is a new account, and with email confirmation on it gets the second one. The default text of each holds only a link, which the app cannot use.
-3. Who may sign up. Until an outsider is let in, sign-up should be closed to everyone but the founders' own addresses.
+1. Step N's database change (`app_door`) is applied. Without it the four functions do not exist: the app still makes an account, and the home screen then shows "That did not work" for good.
+2. "Allow anonymous sign-ins" is on in Supabase Auth (Authentication, Sign In / Providers). Without it the app shows "Persona could not start".
 
 ```
 cd app
