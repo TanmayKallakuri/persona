@@ -73,6 +73,24 @@ export default function App() {
     return () => data.subscription.unsubscribe();
   }, [built, read, seen]);
 
+  // An account is made only right after the phone was asked for its session and answered
+  // cleanly that it holds none. A session that is back in reach is used, and nothing is made.
+  const start = useCallback(async (): Promise<string | null> => {
+    if ('problem' in built) return null;
+    try {
+      const { data, error } = await built.client.auth.getSession();
+      if (error) return NOT_READ;
+      if (data.session) {
+        seen(data.session);
+        return null;
+      }
+    } catch {
+      return NOT_READ;
+    }
+    return built.auth.start();
+  }, [built, seen]);
+  const starter = useMemo(() => ({ start }), [start]);
+
   // The backend answered as if nobody were signed in. That can be a session that is gone,
   // or a token the backend no longer takes. The sign-in service is asked for a new token
   // first: a session that is still good gets one, and the next call works. Nothing stored
@@ -107,7 +125,7 @@ export default function App() {
     // No account on this phone yet: the app makes one by itself. An account that was here
     // and is gone is said so first, and a new one waits for a tap.
     const notice = deleted ? DELETED : had ? OUT_OF_REACH : null;
-    body = <Start auth={built.auth} notice={notice} />;
+    body = <Start auth={starter} notice={notice} />;
   } else {
     body = (
       <>

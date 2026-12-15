@@ -119,10 +119,38 @@ test('a phone that had an account and holds none now says so, and makes a new on
   expect(screen.getByText('eBay')).toBeOnTheScreen();
 });
 
-test('a stored session that cannot be read is not replaced by a new account', async () => {
+test('a session that is back in reach when a new account is asked for is used, and none is made', async () => {
+  await AsyncStorage.setItem(MARK, '1');
+  const { client } = setUp(NONE_STORED);
+  await render(<App />);
+  expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+  client.auth.getSession.mockResolvedValueOnce({ data: { session: SESSION }, error: null });
+  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  expect(screen.getByText('eBay')).toBeOnTheScreen();
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+});
+
+test('a phone that cannot be asked for its session when a new account is asked for makes none', async () => {
+  await AsyncStorage.setItem(MARK, '1');
+  const { client } = setUp(NONE_STORED);
+  await render(<App />);
+  client.auth.getSession.mockResolvedValueOnce({ data: { session: null }, error: { message: 'made-up failure', status: 0 } });
+  await fireEvent.press(screen.getByRole('button', { name: 'Start again' }));
+  expect(screen.getByRole('alert')).toHaveTextContent(NOT_READ);
+  client.auth.getSession.mockRejectedValueOnce(new Error('made-up storage failure'));
+  await fireEvent.press(screen.getByRole('button', { name: 'Try again' }));
+  expect(screen.getByRole('alert')).toHaveTextContent(NOT_READ);
+  expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
+  expect(client.rpc).not.toHaveBeenCalled();
+});
+
+test('a stored session that cannot be read is not called gone, and is not replaced by a new account', async () => {
+  await AsyncStorage.setItem(MARK, '1');
   const { client } = setUp(new Error('made-up storage failure'));
   await render(<App />);
   expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
+  expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start again' })).toBeNull();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
   expect(client.rpc).not.toHaveBeenCalled();
   // The next read works: the account was there all along.
@@ -133,12 +161,16 @@ test('a stored session that cannot be read is not replaced by a new account', as
 });
 
 test('a session that could not be renewed at the start is not taken for no session', async () => {
+  await AsyncStorage.setItem(MARK, '1');
   const { client, tell } = setUp({ data: { session: null }, error: { message: 'made-up failure', status: 0 } });
   await render(<App />);
   expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
-  // The library's own first report says "no session" for this too. It starts nothing.
+  expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
+  // The library's own first report says "no session" for this too. It changes nothing.
   await act(async () => tell(null, 'INITIAL_SESSION'));
   expect(screen.getByText(NOT_READ)).toBeOnTheScreen();
+  expect(screen.queryByText(OUT_OF_REACH)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Start again' })).toBeNull();
   expect(client.auth.signInAnonymously).not.toHaveBeenCalled();
 });
 
