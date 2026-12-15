@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 12:54 am Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 1:14 am Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -1925,6 +1925,50 @@ again (rule 14, rule 15).
 remove `~/Developer/persona-review-v` on the Mac; `claude auth login` on the Mac before
 17 December; whether `.env.handoff` on Windows is deleted; the decisions listed under
 "Product decisions to bring to him".
+
+### FIRST REAL RUN from the app worked; he asked for a welcome page; step X started (1:14 am, 15 December)
+
+**The run (from the database).** 12:58:41 am he tapped Connect; Modal claimed it at
+1:00:32, the start was marked at 1:00:35, outcome `signed_in`. 1:01:21 am he started a
+dream; claimed 1:02:29; one `account_reader` job 1:02:30 to 1:03:30, done: 52 steps,
+6 pages read, 12 items kept, 26 model calls, $0.0039, writes blocked 24; dream
+`91f1cf30-7578-41a4-87ea-173c399f5172` finished 1:03:30. No stop. For that user
+(`fcac293c`): 12 events, 57 trace steps, 0 labels, 0 traits, nothing published.
+
+**His ask, 1:06 am:** "the dreaming phase completed and it looked clean what next liek it
+shoudl welcome witht with the page as welcome [name] and a short brief of what i can do
+now (now that it knows you well)".
+
+**What I told him and what he chose (cards):**
+- A dream from the app only reads. The traits are made by `scripts/traits.py`, by hand.
+  He chose "Yes, persona step first (Recommended)".
+- Name: he chose "From the site account" (told: on the practice store that is the test
+  account's name).
+- Brief: he chose "What is true today (Recommended)": counts, no promises.
+- Then I found that the persona functions leave out every event from a practice site
+  (`persona_searches`, `persona_purchases` and two more: "outside practice sites. Never
+  narrowed."), so an app user with only the practice store gets a persona from nothing.
+  I asked how to handle it (count it for test users / keep the rule / real-site sign-in
+  first). His answer, typed: **"buidl what i asked right now"**. I take that as: build
+  the welcome page now, change nothing about the practice rule, ask no more.
+
+**Step X, as I am building it (branch `step-x` from main `bc4b121`, worktree `/tmp/w`):**
+- The name is read by the welcome, by code, on the check page after a confirmed sign-in,
+  with a selector kept in the code for each site (practice store: the nav menu). It is
+  checked as a name (letters, spaces, `.`, `'`, `-`, at most 60), never printed, and
+  sent with a new op `connection_account_name` to a new small function of the same name
+  (service role only) that sets `account_connections.account_name`. A failure to read
+  or store it changes nothing about the sign-in.
+- `app_state` gives `name` (the newest account name of the user's connections) and, in
+  `dream`, `items_kept` (from the done reader jobs' counts).
+- The app: when the newest dream is finished, Home's top card is "Welcome, <name>" (or
+  "Welcome") with the brief: what was read in counts, what the user can do now (dream
+  again tomorrow, connect sites as they are added), and that Persona does not act yet.
+- NOT in step X: the persona step in the dream, and any change to the practice rule.
+  Both wait for his word. The existing app user has no name stored (its one welcome is
+  done), so seeing a name needs a new user: Account, delete, Connect again.
+- Live steps after it, each on his word: merge, apply the migration, deploy `dream`
+  version 7, `modal deploy` again.
 
 ## Roles
 
