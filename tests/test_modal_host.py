@@ -99,9 +99,9 @@ class ModalAppTest(unittest.TestCase):
         self.assertIn('[sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id]', SOURCE)
         self.assertNotIn("shell=True", SOURCE)
         self.assertTrue((APP.parent.parent / "scripts" / "read_google_calendar.py").is_file())
-        # Two functions and no other: the pickup on its schedule, and this one.
+        # Three functions and no other: the pickup on its schedule, this one, and the mail.
         decorated = [node.name for node in TREE.body if isinstance(node, ast.FunctionDef) and node.decorator_list]
-        self.assertEqual(decorated, ["pickup", "read_google_calendar"])
+        self.assertEqual(decorated, ["pickup", "read_google_calendar", "read_mail"])
 
     def test_one_start_has_time_for_the_one_piece_it_takes(self):
         from persona.pickup import DREAM_SECONDS, WELCOME_SECONDS

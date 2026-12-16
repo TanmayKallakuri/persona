@@ -23,6 +23,11 @@ One more function is started by a founder by hand and has no schedule:
 It asks the backend for one read of that user's Google calendar (step AA) and prints
 counts. It needs the keys only to ask: the Google token never comes here.
 
+A third reads the receipts in that user's Gmail with the extractor model (step AC) and
+prints counts:
+
+    modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -49,6 +54,8 @@ EVERY_MINUTES = 2
 TIMEOUT_SECONDS = 4 * 60 * 60
 # One request to the backend, which reads at most four pages from Google.
 READ_SECONDS = 10 * 60
+# One read of the receipts in a mailbox: a model call for each mail.
+MAIL_SECONDS = 2 * 60 * 60
 
 
 def build_image() -> modal.Image:
@@ -109,5 +116,28 @@ def read_google_calendar(user_id: str) -> None:
     # The id goes to the script as one argument, never through a shell. The script
     # refuses anything that is not a UUID.
     ended = subprocess.run([sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id], cwd=HOME)
+    if ended.returncode != 0:
+        raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    # The day's spend total lives on the Volume, as for the pickup: one cap for both.
+    env={"PERSONA_SPEND_FILE": f"{STATE}/spend.json"},
+    max_containers=1,
+    timeout=MAIL_SECONDS,
+    retries=0,  # a read that failed is not started again by Modal
+)
+def read_mail(user_id: str, limit: int = 150) -> None:
+    # Both go to the script as arguments of their own, never through a shell. The script
+    # refuses a user that is not a UUID and a limit that is not a number.
+    try:
+        ended = subprocess.run(
+            [sys.executable, f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)], cwd=HOME
+        )
+    finally:
+        state.commit()  # what this read spent counts against the day's cap
     if ended.returncode != 0:
         raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")

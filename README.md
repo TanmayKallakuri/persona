@@ -213,6 +213,10 @@ Not checked: the app has not been opened on an iPhone. Starting a dream from the
 
 The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 
+## Receipts in the mail
+
+`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, built from the mail's own lines as for an order page. A mail about signing in is never shown to the model, and links, mail addresses and lines about a code are taken out of the rest. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
+
 ## Google calendar
 
 `scripts/read_google_calendar.py` asks the backend to read the calendar of a user's connected Google account, once. The `google` function does the reading and keeps what it saw in `google_calendar_events`, in place of what the last read kept. The script holds no Google token and is told counts only.
