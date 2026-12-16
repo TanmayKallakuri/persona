@@ -35,19 +35,19 @@ test('the backend is called in one place, and that place is the door', () => {
   expect(app).toContain('const door = makeDoor((name, args) => client.rpc(name, args));');
 });
 
-test('the door knows the six functions and no other', () => {
+test('the door knows the seven functions and no other', () => {
   const allowed = /export type DoorFunction = ([^;]+);/.exec(read(join(ROOT, 'src', 'door.ts')))?.[1] ?? '';
   expect(allowed.split('|').map((part) => part.trim()).sort()).toEqual(
-    ["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_start_dream'", "'app_state'"],
+    ["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_plaid_begin'", "'app_start_dream'", "'app_state'"],
   );
 });
 
-test('inside the door, every call names one of the six functions outright', () => {
+test('inside the door, every call names one of the seven functions outright', () => {
   const door = read(join(ROOT, 'src', 'door.ts'));
   const named = [...door.matchAll(/\bcall\(\s*([^,)]*)/g)].map((match) => match[1].trim());
   // The first is the function's own definition.
   expect(named[0]).toBe('name: DoorFunction');
-  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_start_dream'", "'app_state'"]);
+  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_plaid_begin'", "'app_start_dream'", "'app_state'"]);
   expect(door.match(/\brpc\(/g)).toHaveLength(1);
   // No cast that would let another name through the type.
   expect(door).not.toMatch(/\bas\s+(DoorFunction|never|any)\b/);
@@ -64,15 +64,16 @@ test('there is no other way to the backend in the app', () => {
   for (const way of ways) expect([String(way), found(way)]).toEqual([String(way), []]);
 });
 
-test('the one backend address the app opens is the start of Google sign-in, in the system browser', () => {
-  expect(found(/\/functions\/v1/)).toEqual(['src/google.ts']);
+test('the two backend addresses the app opens are the start of Google sign-in and of a bank connection, in the system browser', () => {
+  expect(found(/\/functions\/v1/).sort()).toEqual(['src/bank.ts', 'src/google.ts']);
   const google = read(join(ROOT, 'src', 'google.ts'));
   expect(google.match(/\/functions\/v1[^`'"]*/g)).toEqual(['/functions/v1/google/start?state=${state}']);
+  expect(read(join(ROOT, 'src', 'bank.ts')).match(/\/functions\/v1[^`'"]*/g)).toEqual(['/functions/v1/plaid/start?state=${state}']);
   // It is handed to the browser that was passed in, and that is opened in one place.
   expect(found(/openAuthSessionAsync|openBrowserAsync|Linking\.openURL|openURL\s*\(/)).toEqual(['App.tsx']);
   expect(read(join(ROOT, 'App.tsx')).match(/openAuthSessionAsync|openBrowserAsync|openURL/g)).toEqual(['openAuthSessionAsync']);
-  // No Google token, client secret or scope is in the app: the backend holds them.
-  expect(found(/access_token|refresh_token|client_secret|id_token|googleapis|GOCSPX/i)).toEqual([]);
+  // No Google token, client secret or scope is in the app: the backend holds them. The same for Plaid.
+  expect(found(/access_token|refresh_token|client_secret|id_token|googleapis|GOCSPX|public_token|link_token|plaid\.com/i)).toEqual([]);
 });
 
 test('of Supabase Auth, the app uses an account with no sign-up, the session and signing out', () => {

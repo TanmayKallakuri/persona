@@ -1,16 +1,21 @@
 // Persona's Plaid door, as plain functions with everything from outside handed in, so
 // that core_test.ts can run them.
 //
-// One address, POST /plaid {op}:
-//   begin   the app, as the signed-in user. Plaid makes a page for this user (Hosted
-//           Link) and the app is told its address. The user picks the bank and signs in
-//           there, on Plaid's page. Persona never sees a bank password.
-//   finish  the app, as the same user, when the page is closed. Plaid is asked what
-//           happened on the page. A bank that was connected is traded for its access
-//           token, which goes into the Vault.
-//   sync    the pipeline, with the ingest token. The transactions since the last read are
-//           asked for and what was bought is written as events. The access token stays
-//           here, and the pipeline is told counts.
+// Three doors:
+//   GET  /plaid/start?state=...  the app opens this in the system browser. The state was
+//                                made by app_plaid_begin for the signed-in user. Plaid
+//                                makes a page for this user (Hosted Link) and the browser
+//                                is sent on to it. The user picks the bank and signs in
+//                                there. Persona never sees a bank password.
+//   POST /plaid/webhook          Plaid says that a page was finished. Nothing it says is
+//                                taken on its word: for a link token this backend holds,
+//                                Plaid is asked what happened, and a bank that was
+//                                connected is traded for its access token, which goes
+//                                into the Vault.
+//   POST /plaid  {op: sync}      the pipeline, with the ingest token. The transactions
+//                                since the last read are asked for and what was bought is
+//                                written as events. The access token stays here, and the
+//                                pipeline is told counts.
 //
 // This code writes no token to a log, and a reply never repeats what Plaid said.
 
@@ -19,8 +24,6 @@ export type Deps = {
   env: (name: string) => string | undefined
   rpc: (fn: string, args: Record<string, unknown>) => Promise<RpcResult>
   fetch: (input: string, init?: RequestInit) => Promise<Response>
-  // The user a session token of the app belongs to, or null.
-  userOf: (token: string) => Promise<string | null>
 }
 
 export const HOSTS: Record<string, string> = {
@@ -33,12 +36,14 @@ export const PAGE = 500
 export const MAX_PAGES = 10
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const STATE = /^[0-9a-f]{64}$/
+const LINK_TOKEN = /^link-[a-z]+-[0-9a-f-]{20,60}$/
 const TRANSACTION = /^[A-Za-z0-9_-]{10,80}$/
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 // Money that was moved or paid back, and nothing bought.
 const NOT_BOUGHT = ['TRANSFER_OUT', 'LOAN_PAYMENTS']
 
-type Setup = { host: string; clientId: string; secret: string; site: string }
+type Setup = { host: string; clientId: string; secret: string; site: string; webhook: string }
 type Plaid = { ok: boolean; body: Record<string, unknown> }
 
 function json(status: number, body: unknown): Response {
@@ -56,13 +61,32 @@ function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
 }
 
+// What the browser shows when a bank cannot be connected. Plain words: the platform
+// serves a function's page as plain text.
+const ENDED = 'This has ended. Go back to Persona and try again.'
+const BROKEN = 'The bank could not be connected just now. Go back to Persona and try again.'
+
+function page(status: number, words: string): Response {
+  return new Response(words, {
+    status,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+  })
+}
+
 function setup(deps: Deps): Setup | null {
   const env = deps.env('PLAID_ENV') ?? ''
   const clientId = deps.env('PLAID_CLIENT_ID') ?? ''
   const secret = deps.env('PLAID_SECRET') ?? ''
-  if (!HOSTS[env] || !clientId || !secret) return null
-  // Plaid's test bank gets a line of its own: made-up spending is never mixed with real.
-  return { host: HOSTS[env], clientId, secret, site: env === 'production' ? 'plaid' : 'plaid_sandbox' }
+  const base = (deps.env('SUPABASE_URL') ?? '').replace(/\/+$/, '')
+  if (!HOSTS[env] || !clientId || !secret || !base.startsWith('https://')) return null
+  return {
+    host: HOSTS[env],
+    clientId,
+    secret,
+    // Plaid's test bank gets a line of its own: made-up spending is never mixed with real.
+    site: env === 'production' ? 'plaid' : 'plaid_sandbox',
+    webhook: `${base}/functions/v1/plaid/webhook`,
+  }
 }
 
 async function sameToken(given: string, expected: string): Promise<boolean> {
@@ -97,39 +121,45 @@ async function plaid(deps: Deps, config: Setup, path: string, fields: Record<str
   }
 }
 
-async function begin(deps: Deps, config: Setup, user: string): Promise<Response> {
+async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
+  const state = url.searchParams.get('state') ?? ''
+  if (!STATE.test(state)) return page(400, ENDED)
+  const who = await deps.rpc('plaid_link_peek', { p_state: state })
+  if (who.error || typeof who.data !== 'string' || !UUID.test(who.data)) return page(400, ENDED)
   const made = await plaid(deps, config, '/link/token/create', {
     client_name: 'Persona',
     language: 'en',
     country_codes: ['US'],
-    user: { client_user_id: user },
+    user: { client_user_id: who.data },
     products: ['transactions'],
     transactions: { days_requested: DAYS },
+    webhook: config.webhook,
     // With this, Plaid answers with the address of a page of its own.
     hosted_link: {},
   })
   const token = made.body.link_token
-  const url = made.body.hosted_link_url
-  if (!made.ok || typeof token !== 'string' || typeof url !== 'string') return json(502, { error: 'Plaid did not start' })
+  const to = made.body.hosted_link_url
+  if (!made.ok || typeof token !== 'string' || !LINK_TOKEN.test(token) || typeof to !== 'string') return page(502, BROKEN)
   let host = ''
   try {
-    const parsed = new URL(url)
+    const parsed = new URL(to)
     host = parsed.protocol === 'https:' ? parsed.hostname : ''
   } catch {
     host = ''
   }
-  // The app opens this address: it has to be Plaid's.
-  if (host !== 'plaid.com' && !host.endsWith('.plaid.com')) return json(502, { error: 'Plaid did not start' })
-  const kept = await deps.rpc('plaid_link_begin', { p_user_id: user, p_link_token: token })
-  if (kept.error) return json(502, { error: 'Plaid did not start' })
-  return json(200, { url })
+  // The browser is sent on to this address: it has to be Plaid's.
+  if (host !== 'plaid.com' && !host.endsWith('.plaid.com')) return page(502, BROKEN)
+  const kept = await deps.rpc('plaid_link_begin', { p_user_id: who.data, p_link_token: token })
+  if (kept.error) return page(502, BROKEN)
+  return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store' } })
 }
 
-async function finish(deps: Deps, config: Setup, user: string): Promise<Response> {
-  const held = await deps.rpc('plaid_link_held', { p_user_id: user })
-  if (held.error || typeof held.data !== 'string' || !held.data) return json(409, { error: 'no_link' })
-  const got = await plaid(deps, config, '/link/token/get', { link_token: held.data })
-  if (!got.ok) return json(502, { error: 'Plaid did not answer' })
+// What happened on a user's Plaid page, asked of Plaid itself. A bank that was connected
+// is traded for its access token, and the token goes into the Vault. Gives the number of
+// banks kept.
+async function complete(deps: Deps, config: Setup, user: string, linkToken: string): Promise<number> {
+  const got = await plaid(deps, config, '/link/token/get', { link_token: linkToken })
+  if (!got.ok) return 0
   const found: { token: string; institution: string | null }[] = []
   for (const session of list(got.body.link_sessions)) {
     const results = isObject(session) && isObject(session.results) ? session.results.item_add_results : null
@@ -139,7 +169,7 @@ async function finish(deps: Deps, config: Setup, user: string): Promise<Response
       found.push({ token: result.public_token, institution })
     }
   }
-  // Nothing yet: the page was closed before a bank was connected. The link stays.
+  // None: the page was closed before a bank was connected. The try stays as it is.
   let connected = 0
   for (const one of found.slice(0, 5)) {
     const traded = await plaid(deps, config, '/item/public_token/exchange', { public_token: one.token })
@@ -159,7 +189,26 @@ async function finish(deps: Deps, config: Setup, user: string): Promise<Response
     }
     connected++
   }
-  return json(200, { connected })
+  return connected
+}
+
+// Plaid's call when a page was finished. It is a nudge and no more: the body is believed
+// only as far as naming a link token this backend already holds. Plaid is always told 200.
+async function webhook(req: Request, deps: Deps, config: Setup): Promise<Response> {
+  let body: unknown = null
+  try {
+    body = await req.json()
+  } catch {
+    body = null
+  }
+  if (isObject(body) && body.webhook_type === 'LINK' && body.webhook_code === 'SESSION_FINISHED') {
+    const token = body.link_token
+    if (typeof token === 'string' && LINK_TOKEN.test(token)) {
+      const who = await deps.rpc('plaid_link_user', { p_link_token: token })
+      if (!who.error && typeof who.data === 'string' && UUID.test(who.data)) await complete(deps, config, who.data, token)
+    }
+  }
+  return json(200, {})
 }
 
 function words(value: unknown): string | null {
@@ -204,6 +253,11 @@ export function eventOf(tx: unknown): Record<string, unknown> | null {
 }
 
 async function sync(deps: Deps, config: Setup, user: string): Promise<Response> {
+  // A page the user finished whose nudge from Plaid never came is taken up here.
+  const waiting = await deps.rpc('plaid_link_held', { p_user_id: user })
+  if (!waiting.error && typeof waiting.data === 'string' && LINK_TOKEN.test(waiting.data)) {
+    await complete(deps, config, user, waiting.data)
+  }
   const held = await deps.rpc('plaid_items_held', { p_user_id: user })
   if (held.error || !Array.isArray(held.data)) return json(502, { error: 'the banks were not read' })
   if (held.data.length === 0) return json(409, { error: 'not_connected' })
@@ -261,11 +315,23 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
 }
 
 export async function handle(req: Request, deps: Deps): Promise<Response> {
-  const path = new URL(req.url).pathname.replace(/\/+$/, '')
-  if (req.method !== 'POST' || !path.endsWith('/plaid')) return json(404, { error: 'not found' })
+  const url = new URL(req.url)
+  const path = url.pathname.replace(/\/+$/, '')
+  const door =
+    req.method === 'GET' && path.endsWith('/plaid/start') ? 'start'
+    : req.method === 'POST' && path.endsWith('/plaid/webhook') ? 'webhook'
+    : req.method === 'POST' && path.endsWith('/plaid') ? 'pipeline'
+    : null
+  if (!door) return json(404, { error: 'not found' })
   const config = setup(deps)
-  if (!config) return json(503, { error: 'Plaid is not set up for this function' })
+  if (!config) return door === 'start' ? page(503, BROKEN) : json(503, { error: 'Plaid is not set up for this function' })
   try {
+    if (door === 'start') return await start(url, deps, config)
+    if (door === 'webhook') return await webhook(req, deps, config)
+
+    const expected = deps.env('INGEST_TOKEN')
+    if (!expected) return json(503, { error: 'INGEST_TOKEN is not set for this function' })
+    if (!(await sameToken(req.headers.get('x-ingest-token') ?? '', expected))) return json(401, { error: 'invalid token' })
     let body: unknown
     try {
       body = await req.json()
@@ -273,26 +339,12 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
       return json(400, { error: 'body must be JSON' })
     }
     if (!isObject(body)) return json(400, { error: 'body must be a JSON object' })
-
-    if (body.op === 'sync') {
-      const expected = deps.env('INGEST_TOKEN')
-      if (!expected) return json(503, { error: 'INGEST_TOKEN is not set for this function' })
-      if (!(await sameToken(req.headers.get('x-ingest-token') ?? '', expected))) return json(401, { error: 'invalid token' })
-      const user = body.user_id
-      if (typeof user !== 'string' || !UUID.test(user)) return json(400, { error: 'user_id must be a UUID' })
-      return await sync(deps, config, user)
-    }
-    if (body.op === 'begin' || body.op === 'finish') {
-      // The app's doors: the user is whoever the session token belongs to, never a name
-      // the caller gives.
-      const bearer = (req.headers.get('authorization') ?? '').match(/^Bearer ([A-Za-z0-9._-]{20,4000})$/)
-      const user = bearer ? await deps.userOf(bearer[1]) : null
-      if (!user || !UUID.test(user)) return json(401, { error: 'sign in first' })
-      return body.op === 'begin' ? await begin(deps, config, user) : await finish(deps, config, user)
-    }
-    return json(400, { error: 'op must be begin, finish or sync' })
+    if (body.op !== 'sync') return json(400, { error: 'op must be sync' })
+    const user = body.user_id
+    if (typeof user !== 'string' || !UUID.test(user)) return json(400, { error: 'user_id must be a UUID' })
+    return await sync(deps, config, user)
   } catch {
     // The error itself may hold a token: it is not passed on and not logged.
-    return json(500, { error: 'the plaid function failed' })
+    return door === 'start' ? page(500, BROKEN) : json(door === 'webhook' ? 200 : 500, door === 'webhook' ? {} : { error: 'the plaid function failed' })
   }
 }

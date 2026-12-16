@@ -377,7 +377,7 @@ A user connects their Google account once, on Google's own page in the system br
 
 ## A bank through Plaid (step AE, not applied yet)
 
-`PENDING_step_ae_plaid.sql` adds `plaid_links` (the Plaid page a user was last sent to), `plaid_items` (a connected bank; its access token is in the Vault, named by `token_secret`) and the functions the `plaid` function calls: `plaid_link_begin`, `plaid_link_held`, `plaid_item_keep`, `plaid_items_held`, `plaid_synced`. All of them are for the service role only. It also adds the lines `plaid` and `plaid_sandbox` to `site_registry`. The function `plaid` is deployed with JWT checking off, like `google`: it checks the app's session token or the ingest token itself.
+`PENDING_step_ae_plaid.sql` adds `plaid_links` (a bank connection a user began: the state of the start address, then the Plaid page), `plaid_items` (a connected bank; its access token is in the Vault, named by `token_secret`), the app's seventh function `app_plaid_begin`, and the functions the `plaid` function calls: `plaid_link_peek`, `plaid_link_begin`, `plaid_link_user`, `plaid_link_held`, `plaid_item_keep`, `plaid_items_held`, `plaid_synced`, all for the service role only. `app_state` tells the app of the bank by its name. It also adds the lines `plaid` and `plaid_sandbox` to `site_registry`. The function `plaid` is deployed with JWT checking off, like `google`: its doors go by a state the app's user made, by a link token the backend holds, or by the ingest token.
 
 ## Reading the Google calendar (step AA)
 

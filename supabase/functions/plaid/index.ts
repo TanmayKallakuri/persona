@@ -1,8 +1,10 @@
 // Persona plaid endpoint: where a bank is connected through Plaid and where its
 // transactions are read.
 //
-// Platform JWT checking is off for this function, as for google: the pipeline's door
-// carries the shared INGEST_TOKEN and no key. Each door does its own check (core.ts).
+// Platform JWT checking is off for this function, as for google: a browser the app opens
+// and Plaid's own call carry no key. Each door does its own check (core.ts): the browser's
+// goes by a state that app_plaid_begin made for a signed-in user, Plaid's by a link token
+// this backend holds, and the pipeline's by the shared INGEST_TOKEN.
 // The database secret key and the Plaid secret never leave this function.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
@@ -32,11 +34,6 @@ Deno.serve((req: Request) => {
       return { data, error: error ? { message: error.message } : null }
     },
     fetch: (input, init) => fetch(input, init),
-    // Supabase Auth says whose session token this is.
-    userOf: async (token) => {
-      const { data, error } = await admin().auth.getUser(token)
-      return error || !data.user ? null : data.user.id
-    },
   }
   return handle(req, deps)
 })

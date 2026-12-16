@@ -45,17 +45,64 @@ class Plaid(unittest.TestCase):
     def keep(self, item: str = "item-0001", token: str = TOKEN, bank: str | None = "First Platypus Bank"):
         self.call("select public.plaid_item_keep(%s, %s, %s, %s)", self.user, item, token, bank)
 
-    def test_the_page_a_user_was_sent_to_is_held_for_six_hours(self):
+    def as_app(self, query: str, user: str | None = None):
+        """As the app calls the database: signed in as the user."""
+        claims = json.dumps({"sub": user or self.user, "role": "authenticated"})
+        self.db.execute("select set_config('request.jwt.claims', %s, true)", (claims,))
+        self.db.execute("set local role authenticated")
+        try:
+            return self.db.execute(query).fetchone()[0]
+        finally:
+            if self.db.info.transaction_status != psycopg.pq.TransactionStatus.INERROR:
+                self.db.execute("reset role")
+
+    def begin(self) -> str:
+        """The app begins, and Plaid's page is made for the try."""
+        state = self.as_app("select public.app_plaid_begin()")["state"]
+        self.call("select public.plaid_link_begin(%s, %s)", self.call("select public.plaid_link_peek(%s)", state), LINK)
+        return state
+
+    def test_the_app_begins_and_the_state_names_the_user_once(self):
+        first = self.as_app("select public.app_plaid_begin()")["state"]
+        state = self.as_app("select public.app_plaid_begin()")["state"]
+        self.assertRegex(state, "^[0-9a-f]{64}$")
+        self.assertNotEqual(first, state)
+        # A new try took the place of the first.
+        self.assertIsNone(self.call("select public.plaid_link_peek(%s)", first))
+        self.assertEqual(str(self.call("select public.plaid_link_peek(%s)", state)), self.user)
         self.assertIsNone(self.call("select public.plaid_link_held(%s)", self.user))
-        self.call("select public.plaid_link_begin(%s, %s)", self.user, "link-sandbox-the-first-one")
         self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK)
+        # With Plaid's page made, the state opens nothing more.
+        self.assertIsNone(self.call("select public.plaid_link_peek(%s)", state))
         self.assertEqual(self.call("select public.plaid_link_held(%s)", self.user), LINK)
+        self.assertEqual(str(self.call("select public.plaid_link_user(%s)", LINK)), self.user)
         self.assertEqual(self.one("select count(*) from public.plaid_links where user_id = %s", self.user), 1)
+
+    def test_a_try_runs_out(self):
+        state = self.as_app("select public.app_plaid_begin()")["state"]
+        self.db.execute("update public.plaid_links set created_at = now() - interval '31 minutes' where user_id = %s", (self.user,))
+        self.assertIsNone(self.call("select public.plaid_link_peek(%s)", state))
+        self.db.execute("update public.plaid_links set created_at = now(), link_token = %s where user_id = %s", (LINK, self.user))
+        self.assertEqual(self.call("select public.plaid_link_held(%s)", self.user), LINK)
         self.db.execute("update public.plaid_links set created_at = now() - interval '7 hours' where user_id = %s", (self.user,))
         self.assertIsNone(self.call("select public.plaid_link_held(%s)", self.user))
+        self.assertIsNone(self.call("select public.plaid_link_user(%s)", LINK))
+
+    def test_nobody_begins_who_is_not_signed_in(self):
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.as_app("select public.app_plaid_begin()", user=str(uuid.uuid4()))
+        self.assertIn("sign in first", str(caught.exception))
+
+    def test_the_app_is_told_of_the_bank_by_its_name_and_never_a_token(self):
+        self.assertEqual(self.as_app("select public.app_state()")["bank"], {"status": "not_connected"})
+        self.keep()
+        state = self.as_app("select public.app_state()")
+        self.assertEqual(state["bank"], {"status": "connected", "name": "First Platypus Bank"})
+        self.assertNotIn(TOKEN, json.dumps(state))
+        self.assertEqual(state["google"], {"status": "not_connected"})
 
     def test_a_banks_token_is_in_the_vault_and_in_no_table_of_ours(self):
-        self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK)
+        self.begin()
         self.keep()
         row = self.db.execute("select * from public.plaid_items where user_id = %s", (self.user,)).fetchone()
         self.assertNotIn(TOKEN, json.dumps([str(value) for value in row]))
@@ -112,9 +159,8 @@ class Plaid(unittest.TestCase):
         )
 
     def test_a_deleted_account_takes_its_banks_and_their_tokens_with_it(self):
-        self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK)
         self.keep()
-        self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK)
+        self.begin()
         secret = self.one("select token_secret from public.plaid_items where user_id = %s", self.user)
         self.db.execute("delete from auth.users where id = %s", (self.user,))
         for table in ("plaid_items", "plaid_links"):
@@ -128,6 +174,7 @@ class Plaid(unittest.TestCase):
                 "select count(*) from public.plaid_items", "select count(*) from public.plaid_links",
                 f"select public.plaid_items_held('{self.user}')", f"select public.plaid_link_held('{self.user}')",
                 f"select public.plaid_link_begin('{self.user}', '{LINK}')", f"select public.plaid_synced('{self.user}', 'item-0001', 'c')",
+                f"select public.plaid_link_peek('{'0' * 64}')", f"select public.plaid_link_user('{LINK}')",
                 f"select public.plaid_item_keep('{self.user}', 'item-0009', '{TOKEN}', null)",
             ):  # fmt: skip
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=f"{role}: {query}"), self.db.transaction():

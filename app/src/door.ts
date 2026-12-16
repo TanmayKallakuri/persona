@@ -1,4 +1,4 @@
-/** The app's door: the six backend functions a signed-in user may call. The app calls
+/** The app's door: the seven backend functions a signed-in user may call. The app calls
  * nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -30,7 +30,11 @@ export type GoogleStatus = 'not_connected' | 'connected' | 'needs_sign_in' | 'un
 export type Google = { status: GoogleStatus; email: string | null };
 /** `name`: what a signed-in site, or else Google, shows as the name of the user's account.
  * Null: not known. */
-export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google };
+/** The bank the user connected through Plaid, as the backend tells it: whether there is
+ * one, and the name Plaid gives it. Never a token and nothing of an account. */
+export type BankStatus = 'not_connected' | 'connected' | 'unknown';
+export type Bank = { status: BankStatus; name: string | null };
+export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -39,6 +43,7 @@ export type DoorCode =
   | 'one_dream_a_day'
   | 'no_site_signed_in'
   | 'google_failed'
+  | 'bank_failed'
   | 'offline'
   | 'unknown';
 
@@ -49,7 +54,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -129,13 +134,24 @@ function googleOf(value: unknown): Google {
   };
 }
 
+/** What the backend says about the bank. A reply without it, from a backend that does
+ * not know banks yet, is read as not connected. */
+function bankOf(value: unknown): Bank {
+  if (typeof value !== 'object' || value === null) return { status: 'not_connected', name: null };
+  const { status, name } = value as Record<string, unknown>;
+  return {
+    status: status === 'connected' || status === 'not_connected' ? status : 'unknown',
+    name: nameOf(name),
+  };
+}
+
 /** The state as the app uses it. Anything the app does not know is read as unknown, and a
  * reply that is not a state at all is an error. */
 export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -159,7 +175,7 @@ export function parseState(value: unknown): State {
       itemsKept: count(d.items_kept),
     };
   }
-  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google) };
+  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank) };
 }
 
 export type Door = {
@@ -173,6 +189,9 @@ export type Door = {
   /** End a Google sign-in with the link code the browser came back with. True: the
    * account is connected. One try: a wrong code ends the sign-in. */
   googleFinish(code: string): Promise<boolean>;
+  /** Begin connecting a bank. Gives the state that names the try: the app opens the
+   * backend's start address with it. */
+  bankBegin(): Promise<string>;
 };
 
 export function makeDoor(rpc: Rpc): Door {
@@ -216,6 +235,12 @@ export function makeDoor(rpc: Rpc): Door {
       if (!HEX64.test(code)) return false;
       const reply = await call('app_google_finish', { p_code: code });
       return typeof reply === 'object' && reply !== null && (reply as { connected?: unknown }).connected === true;
+    },
+    async bankBegin() {
+      const reply = await call('app_plaid_begin');
+      const state = typeof reply === 'object' && reply !== null ? (reply as { state?: unknown }).state : null;
+      if (typeof state !== 'string' || !HEX64.test(state)) throw new DoorError('bank_failed');
+      return state;
     },
   };
 }

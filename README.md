@@ -219,13 +219,13 @@ The home screen does one thing the user asked for at a time: while a site is bei
 
 ## Card and bank spending (Plaid)
 
-The `plaid` function has three steps. `begin` and `finish` are for the app, as the signed-in user: Plaid makes a page of its own (Hosted Link), the user picks the bank and signs in there, and the bank's access token goes into the Vault. `sync` is for the pipeline: it asks Plaid for the transactions since the last read and keeps what was bought as events (collector `api`, site `plaid`, or `plaid_sandbox` for Plaid's test bank). Money in, transfers, loan payments and pending transactions are not kept.
+The `plaid` function has three doors. The app, signed in as the user, begins with `app_plaid_begin` and opens the function's `start` address in the system browser: Plaid makes a page of its own (Hosted Link) and the user picks the bank and signs in there. When the page is finished Plaid calls the function's `webhook` address, the function asks Plaid what happened, and the bank's access token goes into the Vault. `sync` is for the pipeline: it asks Plaid for the transactions since the last read and keeps what was bought as events (collector `api`, site `plaid`, or `plaid_sandbox` for Plaid's test bank). Money in, transfers, loan payments and pending transactions are not kept.
 
 ```
 python scripts/sync_plaid.py --user <uuid>
 ```
 
-On Modal: `modal run deploy/modal_app.py::sync_plaid --user-id <uuid>`. It prints counts. The function needs `PLAID_CLIENT_ID`, `PLAID_SECRET` and `PLAID_ENV` (`sandbox` or `production`) among its secrets.
+On Modal: `modal run deploy/modal_app.py::sync_plaid --user-id <uuid>`. It prints counts. The function needs `PLAID_CLIENT_ID`, `PLAID_SECRET` and `PLAID_ENV` (`sandbox` or `production`) among its secrets. In the app the Bank card on the home screen starts it. The user closes Plaid's page when it is done: the page does not close by itself yet.
 
 ## Google calendar
 

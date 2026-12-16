@@ -52,16 +52,17 @@
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code.
-16. The phone app reaches the backend only as the signed-in user, through the six `app_`
+16. The phone app reaches the backend only as the signed-in user, through the seven `app_`
     functions. It never holds the ingest token, and no `app_` function takes a user id
     from its caller. A signed-in user is given no direct read of any table.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    six `app_` functions and Supabase Auth are used. No key, token, password, user id or
+    seven `app_` functions and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
-    to the user. New libraries have to be ones Expo Go includes. The one backend address
-    the app opens outside the door is the start of Google sign-in (`src/google.ts`), in
-    the system browser and never in a view of its own.
+    to the user. New libraries have to be ones Expo Go includes. The two backend addresses
+    the app opens outside the door are the start of Google sign-in (`src/google.ts`) and
+    the start of a bank connection (`src/bank.ts`), in the system browser and never in a
+    view of its own.
 18. Google is connected only on Google's own sign-in page. Persona never sees or types a
     Google password, and no browser of the pipeline signs in to Google. The code is
     traded for tokens in the `google` function. The refresh token is kept only in the
@@ -81,9 +82,11 @@
     a purchase, and never a mail about signing in. The text goes to the extractor on the
     private provider and nowhere else, and nothing of a mail is printed or logged.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
-    a bank password. Plaid's access token is kept only in the Vault: in no table of
+    a bank password. A connection is begun only by the app, signed in as the user
+    (`app_plaid_begin`). Plaid's access token is kept only in the Vault: in no table of
     ours, no log, no reply to the app or the pipeline, and never passed to a model. It
     is used only inside the `plaid` function, which asks Plaid for the transactions and
-    writes what was bought as events. The pipeline is told counts. Nothing of an account
-    is kept: no number, no balance, no holder's name. Plaid's test bank writes to the
-    line `plaid_sandbox` and never to `plaid`.
+    writes what was bought as events. The pipeline is told counts. What Plaid's own call
+    to the function says is never taken on its word: Plaid is asked. Nothing of an
+    account is kept: no number, no balance, no holder's name. Plaid's test bank writes
+    to the line `plaid_sandbox` and never to `plaid`.
