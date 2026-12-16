@@ -17,13 +17,17 @@
 //                                written as events. The access token stays here, and the
 //                                pipeline is told counts.
 //
-// This code writes no token to a log, and a reply never repeats what Plaid said.
+// A reply never repeats what Plaid said. When Plaid refuses a call, its own short error
+// codes go to the function's log, and for the call that makes a page also its sentence,
+// with anything shaped like a token or a key taken out. No token is ever logged.
 
 export type RpcResult = { data: unknown; error: { message: string } | null }
 export type Deps = {
   env: (name: string) => string | undefined
   rpc: (fn: string, args: Record<string, unknown>) => Promise<RpcResult>
   fetch: (input: string, init?: RequestInit) => Promise<Response>
+  // One line for the function's log.
+  log: (line: string) => void
 }
 
 export const HOSTS: Record<string, string> = {
@@ -74,9 +78,10 @@ function page(status: number, words: string): Response {
 }
 
 function setup(deps: Deps): Setup | null {
-  const env = deps.env('PLAID_ENV') ?? ''
-  const clientId = deps.env('PLAID_CLIENT_ID') ?? ''
-  const secret = deps.env('PLAID_SECRET') ?? ''
+  // A value pasted into the secrets page often ends in a space or a line break.
+  const env = (deps.env('PLAID_ENV') ?? '').trim()
+  const clientId = (deps.env('PLAID_CLIENT_ID') ?? '').trim()
+  const secret = (deps.env('PLAID_SECRET') ?? '').trim()
   const base = (deps.env('SUPABASE_URL') ?? '').replace(/\/+$/, '')
   if (!HOSTS[env] || !clientId || !secret || !base.startsWith('https://')) return null
   return {
@@ -115,10 +120,31 @@ async function plaid(deps: Deps, config: Setup, path: string, fields: Record<str
     } catch {
       body = null
     }
-    return { ok: response.ok, body: isObject(body) ? body : {} }
+    const reply = isObject(body) ? body : {}
+    if (!response.ok) deps.log(refusal(config, path, response.status, reply))
+    return { ok: response.ok, body: reply }
   } catch {
+    deps.log(`plaid ${path}: no reply`)
     return { ok: false, body: {} }
   }
+}
+
+// Why Plaid refused a call, for the log: its own short codes, which are fixed words of
+// Plaid's. Its sentence is added only for the call that makes a page, where no token is
+// in play, and even there anything shaped like a token, and the two keys, are taken out.
+function refusal(config: Setup, path: string, status: number, reply: Record<string, unknown>): string {
+  const code = (value: unknown) => (typeof value === 'string' && /^[A-Z0-9_]{1,60}$/.test(value) ? value : 'unknown')
+  let line = `plaid ${path}: ${status} ${code(reply.error_type)} ${code(reply.error_code)}`
+  if (path === '/link/token/create' && typeof reply.error_message === 'string') {
+    const said = reply.error_message
+      .split(config.secret).join('[key]')
+      .split(config.clientId).join('[key]')
+      .replace(/\b(?:access|public|link|processor)-[a-z]+-[A-Za-z0-9-]{8,}/gi, '[token]')
+      .replace(/[^\x20-\x7e]/g, ' ')
+      .slice(0, 300)
+    line += ` ${said}`
+  }
+  return line
 }
 
 async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
@@ -139,7 +165,12 @@ async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
   })
   const token = made.body.link_token
   const to = made.body.hosted_link_url
-  if (!made.ok || typeof token !== 'string' || !LINK_TOKEN.test(token) || typeof to !== 'string') return page(502, BROKEN)
+  if (!made.ok) return page(502, BROKEN)
+  if (typeof token !== 'string' || !LINK_TOKEN.test(token) || typeof to !== 'string') {
+    const held = typeof token !== 'string' ? 'no link token' : LINK_TOKEN.test(token) ? 'a link token' : 'a link token of another shape'
+    deps.log(`plaid start: the reply holds ${held} and ${typeof to === 'string' ? 'a page address' : 'no page address'}`)
+    return page(502, BROKEN)
+  }
   let host = ''
   try {
     const parsed = new URL(to)
@@ -148,9 +179,15 @@ async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
     host = ''
   }
   // The browser is sent on to this address: it has to be Plaid's.
-  if (host !== 'plaid.com' && !host.endsWith('.plaid.com')) return page(502, BROKEN)
+  if (host !== 'plaid.com' && !host.endsWith('.plaid.com')) {
+    deps.log('plaid start: the page address is not one of Plaid\'s')
+    return page(502, BROKEN)
+  }
   const kept = await deps.rpc('plaid_link_begin', { p_user_id: who.data, p_link_token: token })
-  if (kept.error) return page(502, BROKEN)
+  if (kept.error) {
+    deps.log('plaid start: the page was not kept')
+    return page(502, BROKEN)
+  }
   return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store' } })
 }
 
