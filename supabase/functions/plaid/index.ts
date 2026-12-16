@@ -34,6 +34,7 @@ Deno.serve((req: Request) => {
       return { data, error: error ? { message: error.message } : null }
     },
     fetch: (input, init) => fetch(input, init),
+    log: (line) => console.error(line),
   }
   return handle(req, deps)
 })

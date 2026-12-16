@@ -34,6 +34,7 @@ type Setting = {
 function world(setting: Setting = {}) {
   const asked: Asked[] = []
   const rpcs: { fn: string; args: Record<string, unknown> }[] = []
+  const logged: string[] = []
   const env: Record<string, string | undefined> = {
     PLAID_ENV: 'sandbox', PLAID_CLIENT_ID: 'client-id', PLAID_SECRET: SECRET, INGEST_TOKEN: INGEST, SUPABASE_URL: BASE, ...setting.env,
   }
@@ -46,10 +47,16 @@ function world(setting: Setting = {}) {
     fetch: (input, init) => {
       const url = new URL(input)
       const body = JSON.parse(String(init?.body))
-      if (init?.method !== 'POST' || url.origin !== HOSTS[env.PLAID_ENV ?? '']) throw new Error(`not Plaid: ${input}`)
+      if (init?.method !== 'POST' || url.origin !== HOSTS[(env.PLAID_ENV ?? '').trim()]) throw new Error(`not Plaid: ${input}`)
       asked.push({ path: url.pathname, body })
       const answer = setting.plaid ? setting.plaid(url.pathname, body) : { body: {} }
       return Promise.resolve(new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 }))
+    },
+    log: (line) => {
+      for (const hidden of [SECRET, ACCESS, INGEST, LINK, 'client-id']) {
+        if (line.includes(hidden)) throw new Error(`a log line holds ${hidden}`)
+      }
+      logged.push(line)
     },
   }
   const said = async (response: Response) => {
@@ -69,7 +76,7 @@ function world(setting: Setting = {}) {
   }
   const nudge = (body: unknown) => post(body, {}, `${ADDRESS}/webhook`)
   const pipeline = (user: unknown = USER, token = INGEST) => post({ op: 'sync', user_id: user }, { 'x-ingest-token': token })
-  return { asked, rpcs, post, open, nudge, pipeline }
+  return { asked, rpcs, logged, post, open, nudge, pipeline }
 }
 
 // The database for a user whose Plaid page is under way, and Plaid with one connected bank.
@@ -125,6 +132,47 @@ Deno.test('start sends the browser to no address that is not Plaids, and keeps n
   }
   const refused = world({ rpc: pageUnderWay, plaid: () => ({ status: 400, body: { error_code: 'INVALID_API_KEYS', error_message: SECRET } }) })
   equal((await refused.open(STATE)).status, 502)
+})
+
+Deno.test('why Plaid refused goes to the log by its codes, with no key and no token in it', async () => {
+  const refused = world({
+    rpc: pageUnderWay,
+    plaid: () => ({
+      status: 400,
+      body: {
+        error_type: 'INVALID_INPUT', error_code: 'INVALID_FIELD',
+        error_message: `webhook is bad for client-id with ${SECRET} and ${ACCESS} and ${LINK}`,
+      },
+    }),
+  })
+  equal((await refused.open(STATE)).status, 502)
+  equal(refused.logged, ['plaid /link/token/create: 400 INVALID_INPUT INVALID_FIELD webhook is bad for [key] with [key] and [token] and [token]'])
+
+  // On any other call only the codes are logged, and codes of another shape not at all.
+  const sync = world({
+    rpc: (fn) => (fn === 'plaid_items_held' ? { data: [{ item_id: 'item-0001', access_token: ACCESS, cursor: null }], error: null } : { data: null, error: null }),
+    plaid: () => ({ status: 400, body: { error_type: 'ITEM_ERROR', error_code: `nothing like a code ${ACCESS}`, error_message: `about ${ACCESS}` } }),
+  })
+  equal((await sync.pipeline()).status, 502)
+  equal(sync.logged, ['plaid /transactions/sync: 400 ITEM_ERROR unknown'])
+
+  // A reply that is fine but holds no page is said so.
+  const empty = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_token: LINK } }) })
+  equal((await empty.open(STATE)).status, 502)
+  equal(empty.logged, ['plaid start: the reply holds a link token and no page address'])
+  const odd = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_token: 'something-else', hosted_link_url: PAGE_URL } }) })
+  equal((await odd.open(STATE)).status, 502)
+  equal(odd.logged, ['plaid start: the reply holds a link token of another shape and a page address'])
+})
+
+Deno.test('keys pasted with a space or a line break around them are used without it', async () => {
+  const w = world({
+    env: { PLAID_CLIENT_ID: ' client-id\n', PLAID_SECRET: `${SECRET}\n`, PLAID_ENV: 'sandbox ' },
+    rpc: pageUnderWay,
+    plaid: () => ({ body: { link_token: LINK, hosted_link_url: PAGE_URL } }),
+  })
+  equal((await w.open(STATE)).status, 302)
+  equal([w.asked[0].body.client_id, w.asked[0].body.secret], ['client-id', SECRET])
 })
 
 Deno.test('Plaids nudge has Plaid asked what happened, and the bank that was connected is kept', async () => {
@@ -260,7 +308,7 @@ Deno.test('what is kept of a transaction', () => {
 Deno.test('other addresses and a function that is not set up', async () => {
   const w = world()
   equal((await w.post({ op: 'sync' }, {}, `${BASE}/functions/v1/other`)).status, 404)
-  equal((await handle(new Request(ADDRESS), { env: () => undefined, rpc: () => Promise.reject(new Error('no')), fetch: () => Promise.reject(new Error('no')) })).status, 404)
+  equal((await handle(new Request(ADDRESS), { env: () => undefined, rpc: () => Promise.reject(new Error('no')), fetch: () => Promise.reject(new Error('no')), log: () => undefined })).status, 404)
   equal((await w.post([1], { 'x-ingest-token': INGEST })).status, 400)
   for (const missing of ['PLAID_ENV', 'PLAID_CLIENT_ID', 'PLAID_SECRET', 'SUPABASE_URL']) {
     const unset = world({ env: { [missing]: undefined } })
