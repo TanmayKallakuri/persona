@@ -3404,3 +3404,11 @@ of the candidates on Persona's own work exists.
 - Browsers for mapping jobs have no host list.
 - Practice-store events sit under Phoenix's user, marked by the site key.
 - The pipeline runs on Phoenix's laptop only.
+
+## 15 December, 6:30 pm: the simple mail reader (step AC) is pull request 49
+
+- His word at 6:15 pm and 6:19 pm: the checking took too long; read Gmail the way the chat does, tools plus the model, simple. At 6:25 pm: stop overengineering.
+- Pull request 48 (step AB, the mail index) is parked as a draft at `b7a7269`: not applied, not deployed. The second reviewer said "do not merge" at `f56ab70`; both must-fixes went into `b7a7269`. Docs and rule text there still describe the first design.
+- Pull request 49 (step AC, draft): `persona/mail.py`, `scripts/read_mail.py`, Modal function `read_mail`, `tests/test_mail.py`, a system-message parameter on the extractor, one new sentence in rule 18. No migration, no function deploy. Gmail's `category:purchases` picks the mails (Chase left out), the extractor on Tinfoil reads each, events go to `ingest` with collector `email`, site `gmail`.
+- Not run on a real inbox. Not confirmed: that `category:purchases` works through the API for his account; how many items the extractor keeps from real receipt mails.
+- Waiting on his yes: merge 49, and the first read of his inbox on Modal.
