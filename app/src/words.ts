@@ -1,6 +1,6 @@
 /** What the app says. Plain sentences, and never a backend message. */
 
-import type { DoorCode, Dream, Google, Site } from './door';
+import type { Bank, DoorCode, Dream, Google, Site } from './door';
 
 const SITE_NAMES: Record<string, string> = {
   amazon: 'Amazon',
@@ -51,6 +51,8 @@ export function errorLine(code: DoorCode): string {
       return 'Dreaming needs a site you are signed in to.';
     case 'google_failed':
       return 'Google did not connect. Try again.';
+    case 'bank_failed':
+      return 'The bank did not connect. Try again.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
@@ -71,6 +73,23 @@ export function googleLine(google: Google): string {
     default:
       return 'Status not known. Update the app.';
   }
+}
+
+/** What the app says about the user's bank. */
+export function bankLine(bank: Bank): string {
+  switch (bank.status) {
+    case 'connected':
+      return bank.name ? `Connected to ${bank.name}.` : 'Connected.';
+    case 'not_connected':
+      return 'Not connected. You pick your bank and sign in on a page made by Plaid. Persona reads what you bought and never sees your password.';
+    default:
+      return 'Status not known. Update the app.';
+  }
+}
+
+/** What the bank's button says, or null when there is nothing to ask for. */
+export function bankLabel(bank: Bank): string | null {
+  return bank.status === 'not_connected' ? 'Connect a bank' : null;
 }
 
 /** What the button says, or null when there is nothing to ask for. */

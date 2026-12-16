@@ -7,21 +7,24 @@ import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
 import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
 import {
-  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
   siteName, statusLine, welcomeLines,
 } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
 
-export function Home({ door, onSessionEnded, connectGoogle }: {
+export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   door: Door;
   onSessionEnded: () => void;
   /** One Google sign-in in the system browser, from the tap to its end. */
   connectGoogle: () => Promise<GoogleOutcome>;
+  /** One try at connecting a bank on Plaid's page, from the tap to the closed browser.
+   * Gives the state the backend tells then. */
+  connectBank: () => Promise<State>;
 }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  // What is being done: a site key, 'dream', 'google' or 'refresh'. The first read starts with the screen.
+  // What is being done: a site key, 'dream', 'google', 'bank' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
   const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
   const alive = useRef(true);
@@ -119,6 +122,8 @@ export function Home({ door, onSessionEnded, connectGoogle }: {
       if ((await connectGoogle()) === 'failed') throw new DoorError('google_failed');
       return door.state();
     });
+  // A user who closed Plaid's page without connecting is told nothing: they know.
+  const bank = () => void run('bank', () => connectBank());
 
   const dream = dreamLines(state?.dream ?? null);
   // The first read shows its own spinner, so the pull's spinner stays away until there is a state.
@@ -203,6 +208,21 @@ export function Home({ door, onSessionEnded, connectGoogle }: {
               label={googleLabel(state.google)!}
               onPress={google}
               busy={busy === 'google'}
+              disabled={busy !== null}
+              kind="quiet"
+            />
+          ) : null}
+        </Card>
+        <Card>
+          <View accessible style={styles.pair}>
+            <Text style={styles.cardTitle}>Bank</Text>
+            <Text style={[styles.dim, state.bank.status === 'connected' && styles.good]}>{bankLine(state.bank)}</Text>
+          </View>
+          {bankLabel(state.bank) ? (
+            <Button
+              label={bankLabel(state.bank)!}
+              onPress={bank}
+              busy={busy === 'bank'}
               disabled={busy !== null}
               kind="quiet"
             />

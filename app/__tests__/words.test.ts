@@ -201,3 +201,17 @@ test('what is said about Google is what is true today', () => {
   expect(googleLabel({ status: 'unknown', email: null })).toBeNull();
   expect(errorLine('google_failed')).toBe('Google did not connect. Try again.');
 });
+
+test('what is said about the bank is what is true today', () => {
+  const { bankLabel, bankLine, errorLine } = jest.requireActual('../src/words') as typeof import('../src/words');
+  expect(bankLine({ status: 'not_connected', name: null })).toBe(
+    'Not connected. You pick your bank and sign in on a page made by Plaid. Persona reads what you bought and never sees your password.',
+  );
+  expect(bankLine({ status: 'connected', name: 'First Platypus Bank' })).toBe('Connected to First Platypus Bank.');
+  expect(bankLine({ status: 'connected', name: null })).toBe('Connected.');
+  expect(bankLine({ status: 'unknown', name: null })).toBe('Status not known. Update the app.');
+  expect(bankLabel({ status: 'not_connected', name: null })).toBe('Connect a bank');
+  expect(bankLabel({ status: 'connected', name: null })).toBeNull();
+  expect(bankLabel({ status: 'unknown', name: null })).toBeNull();
+  expect(errorLine('bank_failed')).toBe('The bank did not connect. Try again.');
+});

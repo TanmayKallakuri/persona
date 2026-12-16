@@ -217,6 +217,16 @@ The home screen does one thing the user asked for at a time: while a site is bei
 
 `scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model, and links, mail addresses and lines about a code are taken out of the rest. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
 
+## Card and bank spending (Plaid)
+
+The `plaid` function has three doors. The app, signed in as the user, begins with `app_plaid_begin` and opens the function's `start` address in the system browser: Plaid makes a page of its own (Hosted Link) and the user picks the bank and signs in there. When the page is finished Plaid calls the function's `webhook` address, the function asks Plaid what happened, and the bank's access token goes into the Vault. `sync` is for the pipeline: it asks Plaid for the transactions since the last read and keeps what was bought as events (collector `api`, site `plaid`, or `plaid_sandbox` for Plaid's test bank). Money in, transfers, loan payments and pending transactions are not kept.
+
+```
+python scripts/sync_plaid.py --user <uuid>
+```
+
+On Modal: `modal run deploy/modal_app.py::sync_plaid --user-id <uuid>`. It prints counts. The function needs `PLAID_CLIENT_ID`, `PLAID_SECRET` and `PLAID_ENV` (`sandbox` or `production`) among its secrets. In the app the Bank card on the home screen starts it. The user closes Plaid's page when it is done: the page does not close by itself yet.
+
 ## Google calendar
 
 `scripts/read_google_calendar.py` asks the backend to read the calendar of a user's connected Google account, once. The `google` function does the reading and keeps what it saw in `google_calendar_events`, in place of what the last read kept. The script holds no Google token and is told counts only.

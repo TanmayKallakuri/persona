@@ -108,4 +108,4 @@ jobs:
         with:
           deno-version: v2.x
       - name: google
-        run: deno test --no-lock supabase/functions/google/
+        run: deno test --no-lock supabase/functions/

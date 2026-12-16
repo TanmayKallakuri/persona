@@ -27,11 +27,11 @@ DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "persona_published", "site_login_owners", "site_stops", "trace_steps", "traits",
+    "persona_published", "plaid_items", "plaid_links", "site_login_owners", "site_stops", "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
-    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)",
+    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin()",
 }  # fmt: skip
 
 
@@ -208,6 +208,14 @@ class Door(unittest.TestCase):
             " values (%s, %s, 'persona://google', %s, now(), repeat('0', 64), '1234567890', array['openid'], %s)",
             (user, uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
         )
+        # A bank connected through Plaid, and a Plaid page that is under way (step AE).
+        db.execute(
+            "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)",
+            (user, vault_secret()),
+        )
+        db.execute(
+            "insert into public.plaid_links (user_id, state) values (%s, %s)", (user, uuid.uuid4().hex + uuid.uuid4().hex)
+        )
         return user, [first, second]
 
     def rows_of(self, user: str, db=None) -> dict[str, int]:
@@ -266,7 +274,7 @@ class Door(unittest.TestCase):
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
         for function in (
             "app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()",
-            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))",
+            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin()",
         ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
@@ -289,6 +297,7 @@ class Door(unittest.TestCase):
                 "dream": None,
                 "name": None,
                 "google": {"status": "not_connected"},
+                "bank": {"status": "not_connected"},
             },
         )
 

@@ -37,8 +37,16 @@ describe('parseState', () => {
         { site: 'ebay', status: 'needs_sign_in', paused: true },
       ],
       dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0 },
-      name: null, google: { status: 'not_connected', email: null },
+      name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null },
     });
+  });
+
+  test('reads the bank by its name and nothing else', () => {
+    const bank = (value: unknown) => parseState({ sites: [], bank: value }).bank;
+    expect(bank({ status: 'connected', name: 'First Platypus Bank', access_token: 'x', item_id: 'y' })).toEqual({ status: 'connected', name: 'First Platypus Bank' });
+    expect(bank({ status: 'not_connected' })).toEqual({ status: 'not_connected', name: null });
+    expect(bank(undefined)).toEqual({ status: 'not_connected', name: null });
+    expect(bank({ status: 'pending', name: 'x'.repeat(61) })).toEqual({ status: 'unknown', name: null });
   });
 
   test('reads the name a site showed and what the dream kept', () => {
@@ -62,8 +70,8 @@ describe('parseState', () => {
   });
 
   test('no dream is null', () => {
-    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null } });
-    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null } });
+    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null } });
+    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null } });
   });
 
   test('a status the app does not know is unknown, not an error', () => {
@@ -297,5 +305,24 @@ describe('Google', () => {
     const rpc = jest.fn(async () => ({ data: null, error: { message: 'sign in first' }, status: 400 }));
     await expect(makeDoor(rpc).googleBegin(BACK)).rejects.toMatchObject({ code: 'sign_in_first' });
     await expect(makeDoor(rpc).googleFinish(STATE)).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+});
+
+describe('a bank', () => {
+  const STATE = 'c'.repeat(64);
+
+  test('begins at the backend and gives the state of the try', async () => {
+    const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+    await expect(makeDoor(rpc).bankBegin()).resolves.toBe(STATE);
+    expect(rpc).toHaveBeenCalledWith('app_plaid_begin', undefined);
+  });
+
+  test('a reply that is no state is a failure, and a refusal passes through', async () => {
+    for (const data of [null, {}, { state: 'short' }, { state: STATE.toUpperCase() }, 'text']) {
+      const rpc = jest.fn(async () => ({ data, error: null }));
+      await expect(makeDoor(rpc).bankBegin()).rejects.toMatchObject({ code: 'bank_failed' });
+    }
+    const refused = jest.fn(async () => ({ data: null, error: { message: 'sign in first' } }));
+    await expect(makeDoor(refused).bankBegin()).rejects.toMatchObject({ code: 'sign_in_first' });
   });
 });

@@ -9,8 +9,9 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { makeAuth } from './src/auth';
 import { configFromBuild, type ConfigProblem } from './src/config';
+import { connectBank } from './src/bank';
 import { makeDoor } from './src/door';
-import { connectGoogle } from './src/google';
+import { connectGoogle, type AuthBrowser } from './src/google';
 import { Account } from './src/screens/Account';
 import { Home } from './src/screens/Home';
 import { Start } from './src/screens/Start';
@@ -50,10 +51,13 @@ export default function App() {
     if (typeof config === 'string') return { problem: CONFIG_PROBLEMS[config] } as const;
     const client = makeClient(config);
     const door = makeDoor((name, args) => client.rpc(name, args));
-    // Google's own sign-in, in the system browser. It comes back to this app's address.
-    const google = () =>
-      connectGoogle(door, (url, back) => WebBrowser.openAuthSessionAsync(url, back), config.supabaseUrl, Linking.createURL('google'));
-    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google } as const;
+    // The system browser, for a sign-in that is not ours to show: Google's, and Plaid's page for a bank.
+    const browser: AuthBrowser = (url, back) => WebBrowser.openAuthSessionAsync(url, back);
+    // Google's own sign-in. It comes back to this app's address.
+    const google = () => connectGoogle(door, browser, config.supabaseUrl, Linking.createURL('google'));
+    // Plaid's page for a bank. The user closes it when it is done.
+    const bank = () => connectBank(door, browser, config.supabaseUrl, Linking.createURL('bank'));
+    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google, bank } as const;
   }, []);
   const [session, setSession] = useState<Session | null | undefined>(undefined); // undefined: not read yet
   // Whether this phone has had an account that was not deleted from it. Undefined: not read yet.
@@ -191,7 +195,7 @@ export default function App() {
       <>
         <View style={styles.grow}>
           {tab === 'home' ? (
-            <Home door={built.door} onSessionEnded={sessionDoubted} connectGoogle={built.google} />
+            <Home door={built.door} onSessionEnded={sessionDoubted} connectGoogle={built.google} connectBank={built.bank} />
           ) : (
             <Account
               door={built.door}
