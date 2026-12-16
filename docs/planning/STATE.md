@@ -3439,3 +3439,11 @@ of the candidates on Persona's own work exists.
 - Mail rerun (his yes of 7:30 pm) ran at 11:25 pm: 20 purchase mails read, 9 held something bought, 17 items kept, 0 dropped, 17 new events, $0.02. In the database: 17 events, 9 mails, 7 merchant domains, 11 with a price, 3 to 10 December.
 - Expo had stopped on the Mac. Restarted (`npx expo start --localhost --ios`, log `/tmp/persona-setup/expo.log`); Expo Go had to be terminated and reopened to load the new bundle. The Bank card shows.
 - Stale: the Google card still says "Reading it is not built yet."
+
+## 15 December, 11:51 pm: the first bank try failed on the keys
+
+- 11:43 pm he tapped Connect a bank. `app_plaid_begin` ran, the start door answered 502 twice: Plaid refused `/link/token/create`.
+- His yes on a card for: redeploy the plaid function with the reason logged, once more with a fix if needed, merge pull request 52. Done: function `plaid` version 2 (logs Plaid's error codes, masks keys and token shapes, trims pasted keys), pull request 52 merged, main `fa40875`. The second redeploy was not needed.
+- The reason, from the function's log: `400 INVALID_INPUT INVALID_API_KEYS invalid client_id or secret provided`. The saved `PLAID_CLIENT_ID` and `PLAID_SECRET` are what Plaid refuses on its Sandbox host. His to fix: paste the client id and the Sandbox secret again.
+- The Supabase secrets page is open in his Chrome with the two names typed and no values. I pressed neither Save nor Reveal.
+- I used the waiting state from the function's log once, from the Mac, to reach the start door for the diagnosis.
