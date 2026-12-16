@@ -375,6 +375,10 @@ A user connects their Google account once, on Google's own page in the system br
 - The platform's own request log keeps the address of each request. For the callback that is the state and Google's code, which is used once and is traded by then. The function's code logs nothing.
 - Tests: `supabase/tests/test_google.py` (25, against the throwaway Postgres with a stand-in for the Vault from `bootstrap.sql`) and `supabase/functions/google/core_test.ts` (20, `deno test`, with stand-ins for the environment, the database and fetch).
 
+## A bank through Plaid (step AE, not applied yet)
+
+`PENDING_step_ae_plaid.sql` adds `plaid_links` (the Plaid page a user was last sent to), `plaid_items` (a connected bank; its access token is in the Vault, named by `token_secret`) and the functions the `plaid` function calls: `plaid_link_begin`, `plaid_link_held`, `plaid_item_keep`, `plaid_items_held`, `plaid_synced`. All of them are for the service role only. It also adds the lines `plaid` and `plaid_sandbox` to `site_registry`. The function `plaid` is deployed with JWT checking off, like `google`: it checks the app's session token or the ingest token itself.
+
 ## Reading the Google calendar (step AA)
 
 Migration `20261216012455_step_aa_google_calendar`, applied on 15 December 2026 (Pacific), and the `read_calendar` op of the Edge Function `google` (`calendar.ts`), deployed when this step was merged. Checked after the migration: the three function bodies, the trigger, the two tables with their columns, checks, index and comments, and every grant in the project are the same as in a database built from the files (one md5 over 78 catalog lines).

@@ -28,6 +28,11 @@ prints counts:
 
     modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150
 
+A fourth asks the backend to read what that user bought with the banks they connected
+through Plaid (step AE) and prints counts. The Plaid token never comes here:
+
+    modal run deploy/modal_app.py::sync_plaid --user-id <uuid>
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -139,5 +144,19 @@ def read_mail(user_id: str, limit: int = 150) -> None:
         )
     finally:
         state.commit()  # what this read spent counts against the day's cap
+    if ended.returncode != 0:
+        raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    timeout=READ_SECONDS,
+    retries=0,  # a read that failed is not tried again by code
+)
+def sync_plaid(user_id: str) -> None:
+    # The id goes to the script as one argument, never through a shell. The script
+    # refuses anything that is not a UUID.
+    ended = subprocess.run([sys.executable, f"{HOME}/scripts/sync_plaid.py", "--user", user_id], cwd=HOME)
     if ended.returncode != 0:
         raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")

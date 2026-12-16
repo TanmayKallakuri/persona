@@ -80,3 +80,10 @@
     short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
     a purchase, and never a mail about signing in. The text goes to the extractor on the
     private provider and nowhere else, and nothing of a mail is printed or logged.
+19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
+    a bank password. Plaid's access token is kept only in the Vault: in no table of
+    ours, no log, no reply to the app or the pipeline, and never passed to a model. It
+    is used only inside the `plaid` function, which asks Plaid for the transactions and
+    writes what was bought as events. The pipeline is told counts. Nothing of an account
+    is kept: no number, no balance, no holder's name. Plaid's test bank writes to the
+    line `plaid_sandbox` and never to `plaid`.
