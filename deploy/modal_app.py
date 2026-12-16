@@ -33,6 +33,11 @@ through Plaid (step AE) and prints counts. The Plaid token never comes here:
 
     modal run deploy/modal_app.py::sync_plaid --user-id <uuid>
 
+A fifth labels that user's stored searches and purchases with the trait maker model
+and publishes their traits (scripts/traits.py). It prints counts:
+
+    modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -160,3 +165,26 @@ def sync_plaid(user_id: str) -> None:
     ended = subprocess.run([sys.executable, f"{HOME}/scripts/sync_plaid.py", "--user", user_id], cwd=HOME)
     if ended.returncode != 0:
         raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    # The day's spend total lives on the Volume, as for the pickup: one cap for all.
+    env={"PERSONA_SPEND_FILE": f"{STATE}/spend.json"},
+    max_containers=1,
+    timeout=60 * 60,
+    retries=0,  # a run that failed is not started again by Modal
+)
+def make_traits(user_id: str, tz: str = "America/Los_Angeles") -> None:
+    # Both go to the script as arguments of their own, never through a shell. The script
+    # refuses a user that is not a UUID. -u: its count lines show as they are printed.
+    try:
+        ended = subprocess.run(
+            [sys.executable, "-u", f"{HOME}/scripts/traits.py", "--user", user_id, "--tz", tz], cwd=HOME
+        )
+    finally:
+        state.commit()  # what this run spent counts against the day's cap
+    if ended.returncode != 0:
+        raise RuntimeError(f"The run ended with exit code {ended.returncode}. Its own lines above say why.")

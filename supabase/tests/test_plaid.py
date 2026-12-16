@@ -158,6 +158,19 @@ class Plaid(unittest.TestCase):
             ("Blue Bottle Coffee", "12.50", "USD", "FOOD_AND_DRINK"),
         )
 
+    def test_the_test_banks_made_up_spending_is_in_no_persona(self):
+        self.assertEqual(
+            self.db.execute("select site, practice from public.site_registry where site like 'plaid%' order by site").fetchall(),
+            [("plaid", False), ("plaid_sandbox", True)],
+        )
+        event = {"collector": "email", "type": "purchased", "occurred_at": "2026-12-01T16:15:00Z", "item_ref": "x-0001", "payload": {"name": "Flat White"}}
+        for site in ("plaid_sandbox", "plaid"):
+            self.db.execute("set local role service_role")
+            self.db.execute("select inserted from public.ingest_events(%s, %s, null, %s::jsonb)", (self.user, site, json.dumps([event])))
+            self.db.execute("reset role")
+        self.assertEqual(self.one("select count(*) from public.persona_purchases(%s)", self.user), 1)
+        self.assertEqual(self.one("select string_agg(distinct site, ',') from public.persona_events(%s)", self.user), "plaid")
+
     def test_a_deleted_account_takes_its_banks_and_their_tokens_with_it(self):
         self.keep()
         self.begin()
