@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 5:36 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 5:40 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2644,6 +2644,63 @@ last two commits were not seen by the second reviewer.
 **The Mac** is on battery (91% at 5:33 pm).
 
 **Next: step AB, the source layer and the Gmail source.** Tasks 70 to 73.
+
+### Step AB design: the source layer and the Gmail index (5:40 pm, 15 December)
+
+Worktree `/tmp/ab`, branch `step-ab`, cut from main `e920006`. Nothing pushed yet.
+
+**The layer, as built in this step (four small things, no big framework):**
+1. Shared rules in `supabase/functions/_shared/source_rules.ts`: the line cleaner moved
+   out of `calendar.ts` (`plainLine(value, longest)`), and `readOnly(fetch, hosts)`: a
+   fetch that only does GET to https on a source's own hosts. A read of a source goes
+   through it. The token trade stays on the plain fetch in `core.ts`.
+2. One reply shape for every read op of a function: `{kept, from, to, cut_short, next}`.
+   `next` is a cursor the function makes, or null when the read is done. The pipeline
+   hands it back and never looks inside. The calendar is one call with `next` null.
+3. One runner in the pipeline: `persona/sources.py` (registry: name, provider, op, what
+   is counted) with `read_source(...)`, `scripts/read_source.py --source --user`, Modal
+   function `read_source`. It replaces `google_read.py`, `scripts/read_google_calendar.py`
+   and Modal's `read_google_calendar`. A page is idempotent, so a page that failed or
+   gave no answer is asked again a few times.
+4. One place to ask what was read: view `source_reads` (user, source, provider, kept,
+   window, cut_short, done, read_at) over each source's own reads table.
+
+**Gmail in this step is the index only: no body, no model.** (The receipts themselves,
+with the extractor, are the step after, and a model on his real mail needs his word.)
+- Function file `mail.ts`, op `read_mail`, window 365 days back. Stages by cursor:
+  `all:<token>` pages of 100 ids (`messages.list`, `q=after:YYYY/MM/DD`, no spam or
+  trash), each id fetched with `format=metadata`, named headers only, and a `fields`
+  list that leaves the snippet out; then `purchases:` and `reservations:` (ids only, by
+  Gmail's own `category:purchases` / `category:reservations`), which set two flags; then
+  finish. At most 50,000 messages a read, then `cut_short`.
+- Kept of a mail: Gmail's ids, when it came, the sender's domain (never the address or
+  the name), whether the user sent it, whether it is bulk mail (List-Unsubscribe,
+  List-Id, Precedence, Auto-Submitted), Gmail's category, inbox / unread / starred /
+  important, the two flags, and a subject line only for bulk or promotions / updates /
+  forums mail that the user did not send, cleaned like a calendar title, 200 characters.
+  Never a subject of person-to-person or social mail.
+- Rule 5: a subject that looks like a sign-in code, a password reset or a security
+  notice makes the row `kind = 'auth'` with no subject. The table refuses a subject on
+  such a row.
+- Senders never kept: function setting `GMAIL_SKIP_DOMAINS` (comma separated). For his
+  account `chase.com` goes there before the first read unless he says otherwise.
+- SQL `PENDING_step_ab_gmail_index.sql`: `gmail_messages`, `gmail_reads`,
+  `gmail_read_begin / keep / mark / finish` (definer, service role only, each checks
+  the connection is connected, is the one the token came from and holds the Gmail
+  scope), trigger `gmail_forget` on `google_connections`, view `source_reads`. Rows of an
+  older read stay until the new read finishes, then the ones it did not see go.
+- Gmail API facts read in Google's reference today: list gives ids only, 100 by default
+  and 500 at most, `q` as in the search box; get takes `format` and `metadataHeaders`;
+  `internalDate` is epoch milliseconds; the search box has `category:purchases` and
+  `category:reservations`, which are not label ids.
+- His to change: the window, what is kept, which categories keep a subject, the skip
+  list. Rule 18 needs sentences for mail, and a new rule for the layer: his eye.
+- Known limit to tell him: a person's name written into a bulk subject by the sender
+  stays. When Persona has outside users, Google asks for a security review for Gmail
+  read access.
+
+**Then:** tests, planted faults, second reviewer on the Mac, draft pull request, and the
+go-live question (migration, function version 3 with `_shared`, first read).
 
 ## Roles
 
