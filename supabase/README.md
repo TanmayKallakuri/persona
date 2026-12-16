@@ -390,7 +390,7 @@ Migration `PENDING_step_aa_google_calendar.sql` and the `read_calendar` op of th
 - Who may do what: a user and a visitor hold no right on either table or on the function. The service role reads both tables, and changes the events only through a read.
 - A calendar the user did not agree to (the scope is not among the granted ones) is not asked for: 409 `calendar_not_granted`, and Google is not called at all. 409 `not_connected` and `needs_sign_in` as for `access_token`. 502 when Google does not answer or the database does not take the read: nothing is changed.
 - Not done: a dream does not start a read (a founder runs `scripts/read_google_calendar.py`); the app says nothing about the calendar; only the user's own calendar is read, not others they can see; nothing is made of the events yet.
-- Tests: `supabase/tests/test_google_calendar.py` (12), `supabase/functions/google/calendar_test.ts` (17), `tests/test_google_read.py` (9).
+- Tests: `supabase/tests/test_google_calendar.py` (12), `supabase/functions/google/calendar_test.ts` (17), `tests/test_google_read.py` (9), and one in `tests/test_modal_host.py` for the function that starts a read by hand on Modal.
 
 ## eBay (step M)
 

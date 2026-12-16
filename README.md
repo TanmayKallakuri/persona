@@ -221,6 +221,8 @@ The home screen does one thing the user asked for at a time: while a site is bei
 python scripts/read_google_calendar.py --user <uuid>
 ```
 
+On Modal, where the pipeline's keys are, the same read is started by hand with `modal run deploy/modal_app.py::read_google_calendar --user-id <uuid>`.
+
 It prints how many events were kept and the days the read covers (a year back, two months ahead). It ends with 1, and nothing is changed, when Google is not connected for the user, the user did not let Persona read the calendar, or Google did not answer. `supabase/README.md` says what is kept of an event and what is not.
 
 ## eBay orders

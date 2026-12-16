@@ -16,6 +16,13 @@ What the container holds:
   person puts it there with deploy/make_modal_secret.py. This file never reads a value;
 - a Volume for the spend guard's daily total, so the cap holds from one start to the next.
 
+One more function is started by a founder by hand and has no schedule:
+
+    modal run deploy/modal_app.py::read_google_calendar --user-id <uuid>
+
+It asks the backend for one read of that user's Google calendar (step AA) and prints
+counts. It needs the keys only to ask: the Google token never comes here.
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -40,6 +47,8 @@ FILES = ("pyproject.toml", "README.md", "models.toml", "requirements-bu.txt", "r
 EVERY_MINUTES = 2
 # A dream has three hours in scripts/pickup.py, and one start runs one piece.
 TIMEOUT_SECONDS = 4 * 60 * 60
+# One request to the backend, which reads at most four pages from Google.
+READ_SECONDS = 10 * 60
 
 
 def build_image() -> modal.Image:
@@ -88,3 +97,17 @@ def pickup() -> None:
         state.commit()  # what this start spent is kept for the next
     if ended.returncode != 0:
         raise RuntimeError(f"The pickup ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    timeout=READ_SECONDS,
+    retries=0,  # a read that failed is not tried again by code
+)
+def read_google_calendar(user_id: str) -> None:
+    # The id goes to the script as one argument, never through a shell. The script
+    # refuses anything that is not a UUID.
+    ended = subprocess.run([sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id], cwd=HOME)
+    if ended.returncode != 0:
+        raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")

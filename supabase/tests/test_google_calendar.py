@@ -244,6 +244,24 @@ class Calendar(unittest.TestCase):
         self.assertEqual(self.one("select count(*) from public.google_calendar_events where user_id = %s", user), 0)
         self.assertEqual(self.one("select count(*) from public.google_calendar_reads where user_id = %s", user), 0)
         self.assertEqual(self.kept(other), ["evt-1"])
+        # The rows are tied to the account itself, not only to its Google connection: an
+        # event that was left behind with no connection still goes with the account.
+        stray = self.connected()
+        self.db.execute("alter table public.google_connections disable trigger google_calendar_forget")
+        self.read(stray, [timed("left")])
+        self.db.execute("delete from public.google_connections where user_id = %s", (stray,))
+        self.db.execute("alter table public.google_connections enable trigger google_calendar_forget")
+        self.assertEqual(self.kept(stray), ["left"])
+        self.db.execute("delete from auth.users where id = %s", (stray,))
+        self.assertEqual(self.one("select count(*) from public.google_calendar_events where event_id = 'left'"), 0)
+        self.assertEqual(self.one("select count(*) from public.google_calendar_reads where user_id = %s", stray), 0)
+        for table, columns, values in (
+            ("google_calendar_events", "google_sub, event_id, status, all_day, starts_at, ends_at, busy, mine, guests",
+             "'1', 'nobody', 'confirmed', false, now(), now(), true, true, 0"),
+            ("google_calendar_reads", "google_sub, read_from, read_to, events", "'1', now() - interval '1 day', now(), 0"),
+        ):  # fmt: skip
+            with self.assertRaises(psycopg.errors.ForeignKeyViolation), self.db.transaction():
+                self.db.execute(f"insert into public.{table} (user_id, {columns}) values (gen_random_uuid(), {values})")
 
     # -- who may do what ---------------------------------------------------------------
 

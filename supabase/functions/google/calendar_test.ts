@@ -154,6 +154,8 @@ Deno.test('an event that is cancelled or not understood is not a row', () => {
     ['a start that is no moment', meeting('a', { start: { dateTime: 'tomorrow at three' } })],
     ['a start with no offset', meeting('a', { start: { dateTime: '2026-12-15T15:00:00' } })],
     ['a day that is no date', meeting('a', { start: { date: '24 December' }, end: { date: '2026-12-26' } })],
+    ['a day with a time in it', meeting('a', { start: { date: '2026-12-24T00:00' }, end: { date: '2026-12-26' } })],
+    ['an end day that is no date', meeting('a', { start: { date: '2026-12-24' }, end: { date: '2026-12-26 or so' } })],
     ['a whole day that ends before it starts', meeting('a', { start: { date: '2026-12-24' }, end: { date: '2026-12-23' } })],
     ['a whole day with a timed end', meeting('a', { start: { date: '2026-12-24' }, end: { dateTime: '2026-12-25T00:00:00Z' } })],
     ['not an event', 'event'], ['nothing', null], ['a list', []],
