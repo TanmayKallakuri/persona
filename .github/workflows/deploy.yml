@@ -2,11 +2,19 @@
 #
 # On a push to main this applies the migrations that main holds and the live database does
 # not, deploys the Edge Functions in supabase/functions/, and then deploys the pickup to
-# Modal. A job does nothing, and ends green, until its secrets are in this repository's
-# Actions secrets. A person puts them there. No value is printed.
+# Modal. Nothing else starts it: there is no button to run it by hand.
+#
+# Both jobs run in the environment `production`. A job does nothing, and ends green, until
+# its secrets are in that environment (Settings, Environments, production). A person puts
+# them there, and limits the environment to the branch main in the same place. That limit
+# is what keeps a branch that is not merged from ever deploying: without it a branch could
+# change this file and use the secrets. No value is printed.
 #
 #   SUPABASE_ACCESS_TOKEN, SUPABASE_DB_PASSWORD   the Supabase job
 #   MODAL_TOKEN_ID, MODAL_TOKEN_SECRET            the Modal job
+#
+# The pickup goes to Modal only after the Supabase job really deployed. While the Supabase
+# secrets are missing, the Modal job is skipped too.
 #
 # The commands are the ones in Supabase's and Modal's own guides, checked against the help
 # of the versions pinned below (Supabase CLI 3.6.0, modal 1.7.0). In this CLI `db push`
@@ -19,7 +27,6 @@ name: deploy
 on:
   push:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -37,7 +44,10 @@ jobs:
   supabase:
     name: Supabase (migrations, functions)
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 15
+    outputs:
+      deployed: ${{ steps.done.outputs.deployed }}
     env:
       # The project's ref is in its public address. It is not a secret.
       SUPABASE_PROJECT_REF: ruvbwscqoueqjmecnrmo
@@ -90,12 +100,19 @@ jobs:
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: supabase functions deploy --yes
+      - name: Say that the backend was deployed
+        id: done
+        if: steps.secrets.outputs.ready == 'true'
+        run: echo "deployed=true" >> "$GITHUB_OUTPUT"
 
   modal:
     name: Modal (the pickup)
-    # The pickup is deployed only after the backend it calls. A failed Supabase job stops it.
+    # The pickup is deployed only after the backend it calls. A Supabase job that failed,
+    # or that did nothing because its secrets are missing, leaves the pickup as it is.
     needs: supabase
+    if: needs.supabase.outputs.deployed == 'true'
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 20
     steps:
       - name: Are the secrets set
