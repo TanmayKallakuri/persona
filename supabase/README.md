@@ -385,7 +385,7 @@ A user connects their Google account once, on Google's own page in the system br
 
 ## The calendar in the persona (step AH, not applied yet)
 
-`PENDING_step_ah_calendar_traits.sql` adds `persona_calendar` (the events that count: with a time, begun, blocking the user's time, not a setting) and `traits_compute_calendar`, which counts three traits with no model: `calendar_load`, `calendar_hours` and `calendar_routine`. `persona_publish` makes them with the other counted traits. No title and no place goes into a trait.
+`PENDING_step_ah_calendar_traits.sql` adds `persona_calendar` (the events that count: with a time, begun, blocking the user's time, set up by the user or answered yes or maybe, not a setting) and `traits_compute_calendar`, which counts three traits with no model: `calendar_load`, `calendar_hours` and `calendar_routine`. One count runs at a time for a user. `persona_publish` makes them with the other counted traits, and `google_calendar_forget` deletes them with the events. No title and no place goes into a trait. The same file changes `plaid_link_begin` (step AE): it now says whether it kept the page, and a second page for the same try is not kept.
 
 ## Reading the Google calendar (step AA)
 

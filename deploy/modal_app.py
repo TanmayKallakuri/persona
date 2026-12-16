@@ -145,7 +145,7 @@ def read_mail(user_id: str, limit: int = 150) -> None:
     # refuses a user that is not a UUID and a limit that is not a number.
     try:
         ended = subprocess.run(
-            [sys.executable, f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)], cwd=HOME
+            [sys.executable, "-u", f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)], cwd=HOME
         )
     finally:
         state.commit()  # what this read spent counts against the day's cap

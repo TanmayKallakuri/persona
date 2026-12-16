@@ -42,6 +42,8 @@ class SyncPlaidTest(unittest.TestCase):
         self.assertEqual(printed, ["Plaid read: 1 banks, 420 transactions seen, 310 of them purchases, 300 new."])
         _, printed, _ = self.run_script((200, json.dumps({"banks": 1, "seen": 5000, "kept": 9, "new": 9, "cut_short": True})))
         self.assertEqual(printed[-1], "A bank holds more than one read takes: run it again for the rest.")
+        _, printed, _ = self.run_script((200, json.dumps({"banks": 1, "failed": 2, "seen": 3, "kept": 2, "new": 2})))
+        self.assertEqual(printed[-1], "2 banks could not be read. Nothing was changed for them.")
 
     def test_a_read_that_did_not_happen_is_said_in_fixed_words(self):
         for reply, said in (
@@ -49,7 +51,10 @@ class SyncPlaidTest(unittest.TestCase):
             ((502, '{"error": "something with a secret in it"}'), "The plaid endpoint replied 502: the banks were not read"),
             ((200, "not json"), "The plaid endpoint replied 200: the banks were not read"),
             ((200, '{"banks": true, "seen": 1, "kept": 1, "new": 1}'), "The plaid endpoint replied 200: the banks were not read"),
+            ((200, '{"banks": -1, "seen": 1, "kept": 1, "new": 1}'), "The plaid endpoint replied 200: the banks were not read"),
             (httpx.ConnectError("boom"), "The plaid endpoint was not reached (ConnectError)."),
+            (httpx.InvalidURL("Invalid port"), "The plaid endpoint was not reached (InvalidURL)."),
+            ((200, "[" * 100_000), "The plaid endpoint replied 200: the banks were not read"),
         ):
             code, printed, _ = self.run_script(reply)
             self.assertEqual((code, printed), (1, [said]))

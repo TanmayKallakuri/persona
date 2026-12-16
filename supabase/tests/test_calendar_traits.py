@@ -81,8 +81,8 @@ class CalendarTraits(unittest.TestCase):
             self.assertEqual((trait["kind"], trait["maker"], trait["evidence"]), ("behaviour", "sql:calendar_v1", []))
             self.assertAlmostEqual(trait["confidence"], 0.12)
         self.assertEqual(traits["calendar_load"]["value"], {
-            "events": 6, "first": "2026-12-07", "last": "2026-12-12", "weeks_with_an_event": 1,
-            "events_a_week_median": 6.0, "hours_a_week_median": 6.0, "days_with_an_event": 4,
+            "events": 6, "first": "2026-12-07", "last": "2026-12-12", "weeks": 1, "weeks_with_an_event": 1,
+            "events_a_week_median": 6.0, "event_hours_a_week_median": 6.0, "days_with_an_event": 4,
             "by_weekday": [1, 2, 2, 0, 0, 1, 0], "busiest_weekday": 2, "weekend_share": 0.167,
         })  # fmt: skip
         hours = traits["calendar_hours"]["value"]
@@ -107,6 +107,7 @@ class CalendarTraits(unittest.TestCase):
         self.a_week()
         before = self.compute()
         self.event("2026-12-10 10:00", busy=False)  # declined, or marked free
+        self.event("2026-12-10 10:30", my_answer="needsAction", guests=30)  # an invitation never answered
         self.event("2026-12-10 11:00", status="tentative")
         self.event("2026-12-10 12:00", kind="focusTime")
         self.event("2026-12-10 13:00", kind="outOfOffice")
@@ -127,7 +128,64 @@ class CalendarTraits(unittest.TestCase):
     def test_the_hours_follow_the_time_zone_asked_for(self):
         self.a_week()
         self.compute("UTC")
-        self.assertEqual(self.traits()["calendar_hours"]["value"]["busiest_hour"], 17)
+        hours = self.traits()["calendar_hours"]["value"]
+        self.assertEqual((hours["busiest_hour"], hours["time_zone"]), (17, "UTC"))
+
+    def test_the_last_end_is_read_from_the_clock_also_on_the_day_the_clocks_change(self):
+        # 8 March 2026: the clocks in Los Angeles go from 02:00 to 03:00.
+        for day in ("2026-03-02", "2026-03-03", "2026-03-04", "2026-03-05"):
+            self.event(f"{day} 09:00", 30)
+        self.event("2026-03-08 01:30", 60)  # ends at 03:30 by the clock
+        self.event("2026-03-07 23:00", 120)  # runs past midnight: its day ends at midnight
+        self.compute()
+        hours = self.traits()["calendar_hours"]["value"]
+        self.assertEqual((hours["typical_first_start"], hours["typical_last_end"]), ("09:00", "09:30"))
+        self.db.execute("delete from public.google_calendar_events where user_id = %s and starts_at < '2026-03-06'", (self.user,))
+        for extra in ("2026-03-08 00:10", "2026-03-08 00:20", "2026-03-08 00:30"):
+            self.event(extra, 5)
+        self.compute()
+        # Two days: the 7th ends at midnight (shown as 23:59), the 8th at 03:30.
+        self.assertEqual(self.traits()["calendar_hours"]["value"]["typical_last_end"], "13:45")
+
+    def test_the_traits_go_with_the_calendar(self):
+        self.a_week()
+        self.db.execute(
+            "insert into public.google_connections (user_id, status, google_sub, scopes, token_secret) values (%s, 'connected', '1', %s::text[], gen_random_uuid())",
+            (self.user, ["openid", "https://www.googleapis.com/auth/calendar.events.readonly"]),
+        )
+        self.db.execute("insert into public.traits (user_id, name, kind, maker, value, confidence) values (%s, 'buying_cadence', 'behaviour', 'sql:buying_v1', '{}', 1)", (self.user,))
+        self.compute()
+        self.assertEqual(self.one_count(), 4)
+        # The user connects Google again without the calendar: the events go, and their traits with them.
+        self.db.execute("update public.google_connections set scopes = %s::text[] where user_id = %s", (["openid"], self.user))
+        self.assertEqual(
+            self.db.execute("select array_agg(maker) from public.traits where user_id = %s", (self.user,)).fetchone()[0], ["sql:buying_v1"]
+        )
+
+    def test_a_yes_and_a_maybe_count(self):
+        self.a_week()
+        self.event("2026-12-10 10:00", my_answer="accepted")
+        self.event("2026-12-10 11:00", my_answer="tentative")
+        self.assertEqual(self.compute()["events"], 8)
+
+    def test_a_week_with_nothing_on_is_a_week(self):
+        self.a_week()
+        for start in ("2026-11-16 09:00", "2026-11-17 09:00"):  # three weeks before, and two empty weeks between
+            self.event(start)
+        self.compute()
+        load = self.traits()["calendar_load"]["value"]
+        self.assertEqual((load["weeks"], load["weeks_with_an_event"], load["events_a_week_median"]), (4, 2, 1.0))
+
+    def test_an_event_that_ends_thousands_of_years_on_breaks_nothing(self):
+        self.a_week()
+        self.number += 1
+        self.db.execute(
+            "insert into public.google_calendar_events (user_id, google_sub, event_id, status, all_day, busy, mine, guests, starts_at, ends_at) "
+            "values (%s, '1', 'endless', 'confirmed', false, true, true, 0, '2026-12-10 09:00-08', '9999-12-31 00:00+00')",
+            (self.user,),
+        )
+        self.assertEqual(self.compute()["events"], 7)
+        self.assertEqual(self.traits()["calendar_routine"]["value"]["minutes_median"], 60)
 
     def test_a_second_count_takes_the_place_of_the_first(self):
         self.a_week()

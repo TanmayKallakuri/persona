@@ -83,7 +83,7 @@ function setup(deps: Deps): Setup | null {
   const clientId = (deps.env('PLAID_CLIENT_ID') ?? '').trim()
   const secret = (deps.env('PLAID_SECRET') ?? '').trim()
   const base = (deps.env('SUPABASE_URL') ?? '').replace(/\/+$/, '')
-  if (!HOSTS[env] || !clientId || !secret || !base.startsWith('https://')) return null
+  if (!Object.hasOwn(HOSTS, env) || !clientId || !secret || !base.startsWith('https://')) return null
   return {
     host: HOSTS[env],
     clientId,
@@ -108,6 +108,7 @@ async function sameToken(given: string, expected: string): Promise<boolean> {
 }
 
 async function plaid(deps: Deps, config: Setup, path: string, fields: Record<string, unknown>): Promise<Plaid> {
+  let answer: { ok: boolean; status: number; body: Record<string, unknown> } | null = null
   try {
     const response = await deps.fetch(config.host + path, {
       method: 'POST',
@@ -120,28 +121,36 @@ async function plaid(deps: Deps, config: Setup, path: string, fields: Record<str
     } catch {
       body = null
     }
-    const reply = isObject(body) ? body : {}
-    if (!response.ok) deps.log(refusal(config, path, response.status, reply))
-    return { ok: response.ok, body: reply }
+    answer = { ok: response.ok, status: response.status, body: isObject(body) ? body : {} }
   } catch {
+    answer = null
+  }
+  if (!answer) {
     deps.log(`plaid ${path}: no reply`)
     return { ok: false, body: {} }
   }
+  if (!answer.ok) deps.log(refusal(config, path, answer.status, answer.body))
+  return { ok: answer.ok, body: answer.body }
 }
 
 // Why Plaid refused a call, for the log: its own short codes, which are fixed words of
 // Plaid's. Its sentence is added only for the call that makes a page, where no token is
 // in play, and even there anything shaped like a token, and the two keys, are taken out.
 function refusal(config: Setup, path: string, status: number, reply: Record<string, unknown>): string {
-  const code = (value: unknown) => (typeof value === 'string' && /^[A-Z0-9_]{1,60}$/.test(value) ? value : 'unknown')
+  const keys = [config.secret.toLowerCase(), config.clientId.toLowerCase()]
+  // A code is one of Plaid's words in capitals. A key that happens to look like one is not.
+  const code = (value: unknown) =>
+    typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(value) && !keys.includes(value.toLowerCase()) ? value : 'unknown'
   let line = `plaid ${path}: ${status} ${code(reply.error_type)} ${code(reply.error_code)}`
   if (path === '/link/token/create' && typeof reply.error_message === 'string') {
-    const said = reply.error_message
-      .split(config.secret).join('[key]')
-      .split(config.clientId).join('[key]')
-      .replace(/\b(?:access|public|link|processor)-[a-z]+-[A-Za-z0-9-]{8,}/gi, '[token]')
-      .replace(/[^\x20-\x7e]/g, ' ')
-      .slice(0, 300)
+    let said = reply.error_message.replace(/[^\x20-\x7e]/g, ' ')
+    // The two keys, in whatever capitals, and anything shaped like a token, wherever it stands.
+    for (const key of keys) {
+      for (let at = said.toLowerCase().indexOf(key); at !== -1; at = said.toLowerCase().indexOf(key)) {
+        said = said.slice(0, at) + '[key]' + said.slice(at + key.length)
+      }
+    }
+    said = said.replace(/(?:access|public|link|processor)-[a-z]+-[A-Za-z0-9-]{8,}/gi, '[token]').slice(0, 300)
     line += ` ${said}`
   }
   return line
@@ -178,8 +187,9 @@ async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
   } catch {
     host = ''
   }
-  // The browser is sent on to this address: it has to be Plaid's.
-  if (host !== 'plaid.com' && !host.endsWith('.plaid.com')) {
+  // The browser is sent on to this address: it has to be Plaid's, and written in letters
+  // an address can be sent on in.
+  if ((host !== 'plaid.com' && !host.endsWith('.plaid.com')) || !/^[\x21-\x7e]+$/.test(to)) {
     deps.log('plaid start: the page address is not one of Plaid\'s')
     return page(502, BROKEN)
   }
@@ -188,15 +198,18 @@ async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
     deps.log('plaid start: the page was not kept')
     return page(502, BROKEN)
   }
+  // Another request for this start address was first: its page is the one that is held,
+  // and what happened on this one could never be kept. The browser is not sent there.
+  if (kept.data === false) return page(400, ENDED)
   return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store' } })
 }
 
 // What happened on a user's Plaid page, asked of Plaid itself. A bank that was connected
 // is traded for its access token, and the token goes into the Vault. Gives the number of
-// banks kept.
-async function complete(deps: Deps, config: Setup, user: string, linkToken: string): Promise<number> {
+// banks kept, and whether something failed that another try may get right.
+async function complete(deps: Deps, config: Setup, user: string, linkToken: string): Promise<{ connected: number; failed: boolean }> {
   const got = await plaid(deps, config, '/link/token/get', { link_token: linkToken })
-  if (!got.ok) return 0
+  if (!got.ok) return { connected: 0, failed: true }
   const found: { token: string; institution: string | null }[] = []
   for (const session of list(got.body.link_sessions)) {
     const results = isObject(session) && isObject(session.results) ? session.results.item_add_results : null
@@ -208,11 +221,15 @@ async function complete(deps: Deps, config: Setup, user: string, linkToken: stri
   }
   // None: the page was closed before a bank was connected. The try stays as it is.
   let connected = 0
+  let failed = false
   for (const one of found.slice(0, 5)) {
     const traded = await plaid(deps, config, '/item/public_token/exchange', { public_token: one.token })
     const access = traded.body.access_token
     const item = traded.body.item_id
-    if (!traded.ok || typeof access !== 'string' || typeof item !== 'string') continue
+    if (!traded.ok || typeof access !== 'string' || typeof item !== 'string') {
+      failed = true
+      continue
+    }
     const kept = await deps.rpc('plaid_item_keep', {
       p_user_id: user,
       p_item_id: item,
@@ -222,15 +239,18 @@ async function complete(deps: Deps, config: Setup, user: string, linkToken: stri
     if (kept.error) {
       // A token nobody holds is taken back at Plaid.
       await plaid(deps, config, '/item/remove', { access_token: access })
+      deps.log('plaid: a bank was not kept')
+      failed = true
       continue
     }
     connected++
   }
-  return connected
+  return { connected, failed }
 }
 
 // Plaid's call when a page was finished. It is a nudge and no more: the body is believed
-// only as far as naming a link token this backend already holds. Plaid is always told 200.
+// only as far as naming a link token this backend already holds. Plaid is told 200, but
+// for a page of ours whose bank could not be kept just now: then 500, and Plaid calls again.
 async function webhook(req: Request, deps: Deps, config: Setup): Promise<Response> {
   let body: unknown = null
   try {
@@ -242,7 +262,11 @@ async function webhook(req: Request, deps: Deps, config: Setup): Promise<Respons
     const token = body.link_token
     if (typeof token === 'string' && LINK_TOKEN.test(token)) {
       const who = await deps.rpc('plaid_link_user', { p_link_token: token })
-      if (!who.error && typeof who.data === 'string' && UUID.test(who.data)) await complete(deps, config, who.data, token)
+      if (who.error) return json(500, {})
+      if (typeof who.data === 'string' && UUID.test(who.data)) {
+        const done = await complete(deps, config, who.data, token)
+        if (done.failed && done.connected === 0) return json(500, {})
+      }
     }
   }
   return json(200, {})
@@ -263,13 +287,20 @@ export function eventOf(tx: unknown): Record<string, unknown> | null {
   const day = tx.date
   if (typeof id !== 'string' || !TRANSACTION.test(id)) return null
   // Plaid counts money out as more than zero. Money in (pay, a refund) is not kept.
-  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return null
-  if (typeof day !== 'string' || !DAY.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) return null
+  // And an amount the events table has no room for is not kept: one such row would have
+  // the whole batch refused, and the bank with it, at every read.
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount >= 1e9) return null
+  // A day that is on the calendar: 30 February is not.
+  if (typeof day !== 'string' || !DAY.test(day)) return null
+  const midnight = new Date(`${day}T00:00:00Z`)
+  if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) return null
   const category = isObject(tx.personal_finance_category) ? tx.personal_finance_category : {}
   const primary = typeof category.primary === 'string' ? category.primary.slice(0, 60) : null
   if (primary && NOT_BOUGHT.includes(primary)) return null
   // The time of the purchase where the bank gives one, else the day.
-  const moment = [tx.authorized_datetime, tx.datetime].find((at) => typeof at === 'string' && !Number.isNaN(Date.parse(at)))
+  const moment = [tx.authorized_datetime, tx.datetime].find(
+    (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(at) && !Number.isNaN(Date.parse(at)),
+  )
   const currency = typeof tx.iso_currency_code === 'string' && /^[A-Z]{3}$/.test(tx.iso_currency_code) ? tx.iso_currency_code : null
   return {
     collector: 'api',
@@ -293,14 +324,19 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
   // A page the user finished whose nudge from Plaid never came is taken up here.
   const waiting = await deps.rpc('plaid_link_held', { p_user_id: user })
   if (!waiting.error && typeof waiting.data === 'string' && LINK_TOKEN.test(waiting.data)) {
-    await complete(deps, config, user, waiting.data)
+    await complete(deps, config, user, waiting.data)  // a failure here leaves the try for the next read
   }
   const held = await deps.rpc('plaid_items_held', { p_user_id: user })
   if (held.error || !Array.isArray(held.data)) return json(502, { error: 'the banks were not read' })
   if (held.data.length === 0) return json(409, { error: 'not_connected' })
-  const told = { banks: 0, seen: 0, kept: 0, new: 0, cut_short: false }
-  for (const row of held.data) {
-    if (!isObject(row) || typeof row.item_id !== 'string' || typeof row.access_token !== 'string') continue
+  // A bank that cannot be read does not stop the others: it is counted and passed over.
+  const told = { banks: 0, failed: 0, seen: 0, kept: 0, new: 0, cut_short: false }
+  bank: for (const row of held.data) {
+    if (!isObject(row) || typeof row.item_id !== 'string' || typeof row.access_token !== 'string') {
+      deps.log('plaid sync: a bank has no token')
+      told.failed++
+      continue
+    }
     // All pages of a bank are read before anything is kept, and the cursor is kept last.
     // A read that breaks off changes nothing and the next one starts where this one did,
     // which is what Plaid asks for when its data changes between two pages.
@@ -318,7 +354,8 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
         ...(cursor ? { cursor } : {}),
       })
       if (!got.ok || typeof got.body.next_cursor !== 'string') {
-        return json(502, { error: 'Plaid did not give the transactions', ...told })
+        told.failed++
+        continue bank
       }
       const added = list(got.body.added)
       seen += added.length
@@ -338,16 +375,25 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
       })
       const counts = list(stored.data)[0]
       if (stored.error || !isObject(counts) || typeof counts.inserted !== 'number') {
-        return json(502, { error: 'the transactions were not kept', ...told })
+        // What was kept before stays, and the cursor does not move: the next read takes
+        // this bank up from where this one began, and nothing is kept twice.
+        deps.log('plaid sync: the transactions of a bank were not kept')
+        told.failed++
+        continue bank
       }
       told.new += counts.inserted
     }
     const marked = await deps.rpc('plaid_synced', { p_user_id: user, p_item_id: row.item_id, p_cursor: cursor })
-    if (marked.error) return json(502, { error: 'the transactions were not kept', ...told })
+    if (marked.error) {
+      told.failed++
+      continue bank
+    }
     told.banks++
     told.seen += seen
     told.kept += events.length
   }
+  // With no bank read at all, the read failed.
+  if (told.banks === 0 && told.failed > 0) return json(502, { error: 'Plaid did not give the transactions', ...told })
   return json(200, told)
 }
 
@@ -381,7 +427,9 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     if (typeof user !== 'string' || !UUID.test(user)) return json(400, { error: 'user_id must be a UUID' })
     return await sync(deps, config, user)
   } catch {
-    // The error itself may hold a token: it is not passed on and not logged.
+    // The error itself may hold a token: it is not passed on and not logged. That it
+    // happened is.
+    deps.log(`plaid ${door}: the function failed`)
     return door === 'start' ? page(500, BROKEN) : json(door === 'webhook' ? 200 : 500, door === 'webhook' ? {} : { error: 'the plaid function failed' })
   }
 }

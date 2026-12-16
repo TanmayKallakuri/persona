@@ -7,8 +7,8 @@ import type { Door, State } from './door';
 import type { AuthBrowser } from './google';
 
 /** Plaid tells the backend a few seconds after its page is finished: the app looks this
- * often, this many times. */
-export const LOOKS = 5;
+ * often, this many times (half a minute in all). */
+export const LOOKS = 10;
 export const WAIT_MS = 3000;
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
