@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 4:32 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 5:01 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2499,6 +2499,37 @@ this occasion.
   `modal run` of the read for his user from the Mac.
 - **After that:** a dream starts the read by itself and the app says what was read
   (step AB), then the Gmail reader.
+
+### Step AA went through two review rounds and waits for his word (5:01 pm, 15 December)
+
+- **Pull request 47 (draft), head `b70cf56`, four commits, green on GitHub.**
+- **Review round 1** (`01d8d42`): "do not merge". Must-fixes: join links with passcodes
+  kept in a title or a place; a read stored under another account when the user
+  reconnects while Google is being asked. Six should-fixes. All done in `d86ff05`:
+  links, control characters and birthdays out; `google_refresh_token` also returns
+  `token_secret` and `google_calendar_replace(user, token_secret, from, to, events,
+  cut_short)` keeps a read only for that connection, connected and with the calendar
+  scope; `for no key update`; the calendar goes when the scope is unticked; replace is
+  security definer and the service role only reads the two tables; the caller waits
+  170 seconds; rooms are not guests; a declined invitation is not busy.
+- **Review round 2** (`d86ff05`): "merge", three should-fixes, done in `b70cf56`: links
+  without slashes (`tel:`, `mailto:` and the like) and bare mail addresses go; only the
+  first 2,000 characters are looked through; a backend failure that is not the
+  function's own 502 is "unknown". `b70cf56` has not been back to the reviewer.
+- **Checks at `b70cf56`:** calendar SQL 15, door 32, google 25, pickup 64, purchases 23,
+  `tests` 752, Deno 43. Faults 115 of 115 (`/tmp/faults_aa.py`, written for `d86ff05`)
+  plus 9 of 9 on the last commit's lines.
+- **A trap in fault runs:** a planted fault that makes a test run for minutes (the
+  2,000-character cut removed) needs a timeout that is handled. An unhandled one ended
+  my inline script at 4:5x pm. The files were put back by its `finally`.
+- **Live steps, each on his word:** apply `PENDING_step_aa_google_calendar.sql` and
+  rename it; deploy `google` with `index.ts`, `core.ts`, `calendar.ts` (JWT checking
+  off); `modal run deploy/modal_app.py::read_google_calendar --user-id <his app user>`
+  from the Mac clone at the merged main. His app user is the one row of
+  `google_connections`.
+- **His to decide:** the window (a year back, two months ahead); what is kept of an
+  event; birthdays left out; whether a calendar stays after he takes access away at
+  Google.
 
 ## Roles
 
