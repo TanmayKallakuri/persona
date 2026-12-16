@@ -32,8 +32,8 @@ from persona.spend import SpendGuard
 
 GMAIL_MESSAGES = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 SITE = "gmail"
-# Mail that Gmail itself sorts as a purchase, of the last year.
-PURCHASES = "category:purchases newer_than:1y"
+# Mail that Gmail itself sorts as a purchase, of the last year. Mail from Chase is left out: a founder's word.
+PURCHASES = "category:purchases newer_than:1y -from:chase.com"
 LIST_PAGE = 500
 # What is asked for when a mail is opened: its time and its parts. No labels, no thread.
 OPEN_FIELDS = "id,internalDate,payload"

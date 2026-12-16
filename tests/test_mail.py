@@ -136,7 +136,7 @@ class MailTextTest(unittest.TestCase):
             self.assertEqual(mail.shown(f"Order\n{line}\nThanks"), "Order\nThanks", line)
 
     def test_a_long_mail_is_cut_and_a_broken_one_has_no_text(self):
-        self.assertEqual(len(mail.shown("word " * 100_000)), mail.extract.MAX_PAGE_CHARS)
+        self.assertEqual(len(mail.shown("word\n" * 100_000)), mail.extract.MAX_PAGE_CHARS)
         self.assertEqual(len(mail.shown("x" * 100_000)), mail.LINE_LONGEST)
         self.assertEqual(mail.shown(mail.html_text("")), "")
         self.assertEqual(mail.shown("   \n\t\n  "), "")
@@ -200,7 +200,7 @@ class ReadPurchasesTest(World):
         self.mails["m2"] = message("m2")
         self.run_read(limit=10)
         self.assertEqual(self.posts, [(GOOGLE, TOKEN, {"op": "access_token", "user_id": USER})])
-        self.assertEqual(self.gets[0], (ACCESS, "", [("q", "category:purchases newer_than:1y"), ("maxResults", "10"), ("fields", "messages(id),nextPageToken")]))
+        self.assertEqual(self.gets[0], (ACCESS, "", [("q", "category:purchases newer_than:1y -from:chase.com"), ("maxResults", "10"), ("fields", "messages(id),nextPageToken")]))
         self.assertEqual([call[1] for call in self.gets[1:]], ["/m1", "/m2"])
         for call in self.gets[1:]:
             self.assertEqual(call[2], [("format", "full"), ("fields", "id,internalDate,payload")])
