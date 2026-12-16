@@ -3447,3 +3447,11 @@ of the candidates on Persona's own work exists.
 - The reason, from the function's log: `400 INVALID_INPUT INVALID_API_KEYS invalid client_id or secret provided`. The saved `PLAID_CLIENT_ID` and `PLAID_SECRET` are what Plaid refuses on its Sandbox host. His to fix: paste the client id and the Sandbox secret again.
 - The Supabase secrets page is open in his Chrome with the two names typed and no values. I pressed neither Save nor Reveal.
 - I used the waiting state from the function's log once, from the Mac, to reach the start door for the diagnosis.
+
+## 16 December, 12:26 am: Plaid works end to end in Sandbox
+
+- He saved the client id and the Sandbox secret again (about 12:15 am) and tapped Connect a bank. Plaid's page asked for a phone number: in Sandbox real numbers do not work, test number 415-555-0010, code 123456 (Plaid's docs).
+- 12:23:50 am: the bank was kept. One row in `plaid_items` (Plaid's test institution, shown as Chase), one secret in the Vault, the link row gone. The webhook path did it, seconds after the page was finished.
+- First read on Modal (`sync_plaid`): 1 bank, 192 transactions seen, 120 purchases, 120 new. In the database: 120 events on `plaid_sandbox`, 9 merchants, 6 categories, 24 December 2025 to 10 December 2026, none on `plaid`, cursor saved.
+- Real spending needs Plaid production access, that secret saved, and `PLAID_ENV=production`. His to do.
+- Still waiting on his word: the mail read over up to 500 receipt mails.
