@@ -77,8 +77,13 @@ class ModalAppTest(unittest.TestCase):
         self.assertNotIn("os.environ", SOURCE)
         self.assertNotIn("print(", SOURCE)
         keywords = function_keywords()
-        self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET)]")
-        self.assertEqual(constant("SECRET"), "persona")
+        # The pickup alone is given the real sites' logins, in a secret of their own.
+        self.assertEqual(
+            ast.unparse(keywords["secrets"]),
+            "[modal.Secret.from_name(SECRET), modal.Secret.from_name(SITE_LOGINS)]",
+        )
+        self.assertEqual((constant("SECRET"), constant("SITE_LOGINS")), ("persona", "persona-logins-shops"))
+        self.assertEqual(SOURCE.count("from_name(SITE_LOGINS)"), 1)
 
     def test_the_function_runs_alone_on_a_schedule_and_is_never_run_twice(self):
         keywords = function_keywords()
@@ -113,8 +118,37 @@ class ModalAppTest(unittest.TestCase):
         from persona.login_store import LOGINS_FROM
         from persona.spend import SPEND_FILE
 
-        env = {ast.literal_eval(key): ast.unparse(value) for key, value in zip(function_keywords()["env"].keys, function_keywords()["env"].values)}
+        pairs = list(zip(function_keywords()["env"].keys, function_keywords()["env"].values))
+        env = {ast.literal_eval(key): ast.unparse(value) for key, value in pairs if key is not None}
         self.assertEqual(env, {LOGINS_FROM: "'environment'", SPEND_FILE: "f'{STATE}/spend.json'"})
+        # The one thing spread into it is the real sites' addresses.
+        self.assertEqual([ast.unparse(value) for key, value in pairs if key is None], ["SITE_ADDRESSES"])
+
+    def test_a_real_sites_addresses_are_on_its_own_host_and_its_login_is_in_no_line(self):
+        from persona.guards import host_of
+        from persona.login_store import EnvLoginStore, login_variables
+        from persona.mapping import SITES
+
+        addresses = constant("SITE_ADDRESSES")
+        real = ("oldnavy", "macys")
+        wanted = {login_variables(site)[field] for site in real for field in ("signin_url", "check_url")}
+        self.assertEqual(set(addresses), wanted)
+        hosts = {site: host_of(address) for site, address in SITES.items()}
+        for site in real:
+            names = login_variables(site)
+            # No username and no password is in the file: a person types them into the secret.
+            self.assertNotIn(names["username"], SOURCE)
+            self.assertNotIn(names["password"], SOURCE)
+            # The sign-in address is on the site's own host, so the password is typed
+            # there and the check address is opened in the same browser.
+            self.assertEqual(host_of(addresses[names["signin_url"]]), hosts[site])
+            # With a made-up username and password the store takes the login as it stands.
+            environ = {**addresses, names["username"]: "someone@example.com", names["password"]: "made-up"}
+            login = EnvLoginStore(environ, hosts).get(site)
+            self.assertEqual(login.check_url, addresses[names["check_url"]])
+            # With neither, the addresses alone are no login.
+            with self.assertRaises(Exception):
+                EnvLoginStore(dict(addresses), hosts).get(site)
         self.assertEqual(ast.unparse(function_keywords()["volumes"]), "{STATE: state}")
         # The total is kept even when the pickup fails or raises.
         body = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == "pickup").body
