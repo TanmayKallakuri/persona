@@ -5,6 +5,11 @@ piece as taken when it hands it out and never hands it out again. For each piece
 pickup runs the script a founder would run by hand, in a process of its own:
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
 
+After a dream the pickup starts the reads for that dream's user itself (step AJ), each
+once and in this order: the calendar, the receipts in the mail, the banks, the traits.
+They are the scripts a founder started by hand before. A read that fails or is stopped at
+its deadline is not run again, and the next one still runs.
+
 A pickup is handed sign-ins only for the sites it names: the ones this machine holds a
 usable login for. A machine with a login missing takes nothing it cannot do.
 
@@ -40,6 +45,17 @@ SCRIPTS = REPO_ROOT / "scripts"
 WELCOME_SECONDS = 10 * 60
 # A job runs for 20 minutes at most and a dream has 50 jobs at most.
 DREAM_SECONDS = 3 * 60 * 60
+# What the pickup runs after a dream, for the dream's user, in this order: the name its
+# lines use, the script, the arguments after --user, and the deadline in seconds. With the
+# dream and each script's stop, one start stays below the four hours the host gives it
+# (deploy/modal_app.py): 180 + 5 + 25 + 5 + 15 minutes, and at most a minute to stop each.
+TRAITS_TZ = "America/Los_Angeles"  # the zone a founder gave scripts/traits.py by hand
+READS = (
+    ("calendar read", "read_google_calendar.py", (), 5 * 60),
+    ("mail read", "read_mail.py", (), 25 * 60),
+    ("bank read", "sync_plaid.py", (), 5 * 60),
+    ("traits run", "traits.py", ("--tz", TRAITS_TZ), 15 * 60),
+)
 # One run takes this many pieces at most, so a run always ends.
 MAX_PIECES = 50
 # How long a script that is being stopped has to close its browser before it is killed.
@@ -228,6 +244,37 @@ def _wait(process: subprocess.Popen, seconds: float) -> int | None:
     return None
 
 
+def run_reads(
+    work: dict,
+    run: Callable[[list[str], dict[str, str], float], int | None],
+    environ: Mapping[str, str],
+    out: Callable[[str], Any],
+    reads: Sequence[tuple] = READS,
+    python: str = sys.executable,
+) -> int:
+    """Run each read once for the user of a dream, in order, and return how many did not
+    end well. A read is given what a dream is given: no part of any login."""
+    user = _uuid(work["user_id"])
+    not_well = 0
+    for name, script, arguments, seconds in reads:
+        command = [python, str(SCRIPTS / script), "--user", user, *arguments]
+        try:
+            code = run(command, child_environment(environ, work), seconds)
+        except OSError as error:
+            out(f"The {name} could not be started ({type(error).__name__}). It is not run again.")
+            not_well += 1
+            continue
+        if code is None:
+            out(
+                f"The {name} was stopped at its deadline of {seconds // 60} minutes,"
+                " with everything it started. It is not run again."
+            )
+        else:
+            out(f"The {name} ended with exit code {code}.")
+        not_well += code != 0
+    return not_well
+
+
 def run_pickup(
     store: DreamStore,
     signin_sites: Sequence[str],
@@ -235,13 +282,18 @@ def run_pickup(
     environ: Mapping[str, str] | None = None,
     out: Callable[[str], Any] = print,
     max_pieces: int = MAX_PIECES,
+    reads: Sequence[tuple] = READS,
 ) -> int:
     """Take and run the waiting work until none is left. signin_sites are the sites this
     machine can sign in to. Returns the exit code: 0 when every piece that was taken ran
-    and its script ended with 0."""
+    and its script ended with 0. After a dream that was started, the reads are run for its
+    user. How they end is said in the lines and does not change the exit code: a user who
+    connected no bank or no mail has a read that ends with 1 on every dream."""
     environ = os.environ if environ is None else environ
     taken = 0
     not_well = 0
+    reads_run = 0
+    reads_not_well = 0
     while taken < max_pieces:
         try:
             work = store.claim(list(signin_sites))
@@ -272,12 +324,17 @@ def run_pickup(
                 " with everything it started. It is not run again."
             )
             not_well += 1
-            continue
-        out(f"The {kind} ended with exit code {code}.")
-        if code != 0:
-            not_well += 1
+        else:
+            out(f"The {kind} ended with exit code {code}.")
+            if code != 0:
+                not_well += 1
+        if kind == "dream" and reads:
+            reads_run += len(reads)
+            reads_not_well += run_reads(work, run, environ, out, reads)
     if taken == 0:
         out("Nothing waits.")
     else:
         out(f"Pieces of work taken: {taken}. Not ended well: {not_well}.")
+    if reads_run:
+        out(f"Reads run after dreams: {reads_run}. Not ended well: {reads_not_well}.")
     return 1 if not_well else 0

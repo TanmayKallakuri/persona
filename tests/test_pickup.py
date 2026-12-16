@@ -30,6 +30,7 @@ from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
     GRACE_SECONDS,
+    READS,
     STOP_SIGNALS,
     WELCOME_SECONDS,
     StopFailed,
@@ -265,6 +266,7 @@ class PickupTest(unittest.TestCase):
         return result
 
     def pickup(self, endpoint, sites=(SITE,), **keywords) -> int:
+        keywords.setdefault("reads", ())  # the reads after a dream have their own tests below
         return run_pickup(endpoint, sites, run=self.run_script, environ=self.environ, out=self.lines.append, **keywords)
 
     def test_nothing_waits(self):
@@ -355,6 +357,73 @@ class PickupTest(unittest.TestCase):
         self.pickup(Endpoint(WELCOME, A_DREAM, {**A_DREAM, "user_id": "x"}))
         text = "\n".join(self.lines)
         for secret in (USER, DREAM, CLAIM, PASSWORD, "someone@example.invalid", TOKEN):
+            self.assertNotIn(secret, text)
+
+    # Step AJ: after a dream the pickup runs the reads for the dream's user.
+
+    def names(self) -> list[str]:
+        return [Path(run["command"][1]).name for run in self.runs]
+
+    def test_after_a_dream_each_read_runs_once_in_order_for_the_dreams_user(self):
+        endpoint = Endpoint(WELCOME, A_DREAM)
+        self.assertEqual(self.pickup(endpoint, reads=READS), 0)
+        self.assertEqual(
+            self.names(),
+            ["welcome.py", "dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "traits.py"],
+        )
+        reads = self.runs[2:]
+        self.assertEqual(
+            [run["command"][2:] for run in reads],
+            [["--user", USER]] * 3 + [["--user", USER, "--tz", "America/Los_Angeles"]],
+        )
+        self.assertEqual([run["seconds"] for run in reads], [5 * 60, 25 * 60, 5 * 60, 15 * 60])
+        for run in reads:  # what a dream is given: no proxy variable and no part of a login
+            self.assertNotIn("HTTPS_PROXY", run["env"])
+            self.assertNotIn(PASSWORD, run["env"].values())
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 4. Not ended well: 0.")
+
+    def test_the_read_scripts_exist_and_take_these_arguments(self):
+        for _, script, arguments, _ in READS:
+            source = (SCRIPTS / script).read_text(encoding="utf-8")
+            for flag in ("--user", *(part for part in arguments if part.startswith("--"))):
+                self.assertIn(f'"{flag}"', source)
+
+    def test_a_dream_and_its_reads_fit_in_the_four_hours_one_start_has(self):
+        scripts = [DREAM_SECONDS, *(seconds for *_, seconds in READS)]
+        self.assertLess(sum(scripts) + len(scripts) * 2 * GRACE_SECONDS, 4 * 60 * 60)
+
+    def test_a_read_that_does_not_end_well_is_not_run_again_and_the_next_still_runs(self):
+        self.codes["read_google_calendar.py"] = 1
+        self.codes["read_mail.py"] = None  # stopped at its deadline
+        self.codes["sync_plaid.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
+        self.assertEqual(self.pickup(Endpoint(A_DREAM), reads=READS), 0)  # the reads do not change the exit code
+        self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "traits.py"])
+        for line in (
+            "The calendar read ended with exit code 1.",
+            "The mail read was stopped at its deadline of 25 minutes, with everything it started. It is not run again.",
+            "The bank read could not be started (FileNotFoundError). It is not run again.",
+            "The traits run ended with exit code 0.",
+        ):
+            self.assertIn(line, self.lines)
+        self.assertEqual(
+            self.lines[-2:],
+            ["Pieces of work taken: 1. Not ended well: 0.", "Reads run after dreams: 4. Not ended well: 3."],
+        )
+
+    def test_the_reads_follow_a_dream_that_failed_and_none_follows_a_dream_that_never_started(self):
+        self.codes["dream.py"] = None
+        self.pickup(Endpoint(A_DREAM), reads=READS)
+        self.assertEqual(len(self.runs), 5)
+        self.runs.clear()
+        self.codes["dream.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
+        self.pickup(Endpoint(A_DREAM, {**A_DREAM, "user_id": "x"}, WELCOME), reads=READS)
+        self.assertEqual(self.names(), ["dream.py", "welcome.py"])
+
+    def test_no_line_about_a_read_names_the_user(self):
+        self.codes["sync_plaid.py"] = 1
+        self.pickup(Endpoint(A_DREAM), reads=READS)
+        text = "\n".join(self.lines)
+        for secret in (USER, DREAM, PASSWORD, TOKEN):
             self.assertNotIn(secret, text)
 
     def test_the_pickup_starts_scripts_and_does_nothing_of_theirs_itself(self):
