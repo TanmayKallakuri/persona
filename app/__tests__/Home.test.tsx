@@ -665,7 +665,7 @@ describe('Google', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
     expect(google).toHaveBeenCalledTimes(1);
     expect(door.state).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('Connected as ada@example.com. Reading it is not built yet.')).toBeOnTheScreen();
+    expect(screen.getByText('Connected as ada@example.com.')).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: /Google/ })).toBeNull();
   });
 

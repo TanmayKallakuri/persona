@@ -64,8 +64,7 @@ export function errorLine(code: DoorCode): string {
 export function googleLine(google: Google): string {
   switch (google.status) {
     case 'connected':
-      // Said as it is today: the account is connected and nothing reads it yet.
-      return `${google.email ? `Connected as ${google.email}` : 'Connected'}. Reading it is not built yet.`;
+      return `${google.email ? `Connected as ${google.email}` : 'Connected'}.`;
     case 'needs_sign_in':
       return 'Google no longer accepts Persona\u2019s access. Connect again.';
     case 'not_connected':
