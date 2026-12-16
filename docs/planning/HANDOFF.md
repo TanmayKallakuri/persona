@@ -1,14 +1,14 @@
 # HANDOFF.md
 
 ## Metadata
-- **Date / Time:** 2026-12-16 13:05 PST
+- **Date / Time:** 2026-12-16 13:30 PST
 - **Repo / Branch:** `TanmayKallakuri/persona` (private) @ `main`. Planning notes are on `step-3-brief` (this file; `docs/planning/STATE.md` is the old 3,496-line log and is no longer added to).
-- **Base / Relevant Commit:** `main` at `6e5e749` (pull requests 54 and 55 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`. If any has moved, this summary is stale.
-- **Handoff Reason:** checkpoint after the go-live of pull request 54
+- **Base / Relevant Commit:** `main` at `6e5e749` (pull requests 54 and 55 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`, 60 `step-an` `9af2ffc`. If any has moved, this summary is stale.
+- **Handoff Reason:** checkpoint after the first real sites were picked (pull request 60)
 
 ## Goal & Current State
 - **Objective:** Persona builds a persona of a user from the user's own accounts during a "dream" in which the user does nothing: the user signs in once at the welcome, agents read each site, the data lands in tables, and traits are made from the tables.
-- **Status:** In progress. Calendar, mail and Plaid Sandbox are live and the pickup now runs them and the traits after every dream. No real site is read with a stored login yet, and the first one is not chosen: see "What was learned today".
+- **Status:** In progress. Calendar, mail and Plaid Sandbox are live and the pickup now runs them and the traits after every dream. No real site is read with a stored login yet. The first two are picked and wired in draft pull request 60 (Old Navy, Macy's): nothing of it is merged, applied or approved.
 - **Running Processes:**
   - Modal: app `persona-pickup` deployed from `6e5e749` (workspace `personatesting01`), `pickup` every 2 minutes.
   - MacBook: Expo dev server (pids 32703 and 32718). The simulator is not booted.
@@ -22,7 +22,11 @@
 - Pull request 56 (DoorDash and Uber parsers) closed, not merged. Branch `step-ai` kept.
 - Pull request 57 (deploy on merge), draft: one workflow and `supabase/config.toml`. Never run.
 - Pull request 58 (a forwarded sign-in code), draft: migration, function `code`, the welcome types the code in its one pass. Review faults fixed. `CLAUDE.md` on the branch words rules 1, 10 and 15, allowed by Phoenix. Never met a real code form.
-- Pull request 59 (Netflix, sign-in only), draft, parked: Phoenix's own Netflix sign-in fails. Its wiring of the pickup to the Modal secret `persona-logins` is what a next site reuses.
+- Pull request 59 (Netflix, sign-in only), draft, parked: Phoenix's own Netflix sign-in fails.
+- On Phoenix's go-ahead the merchant names in his `gmail` events were read, names and counts only: 32 merchants, 166 purchases. Top: google.com 44, mail.anthropic.com 12, nike.com 10, stripe.com 10, ebay.com 9, email.oldnavy.com 9, us-info.adidas.com 8, emailinfo.bestbuy.com 7, st.urbanoutfitters.com 6. doordash.com 4, macys 3. Instacart, Netflix, Resy, Starbucks and Uber 0.
+- A signed-out probe from Modal (`~/Developer/persona-modal/site_probe.py` on the Mac, app `persona-probe`, no login, no model, no user data) opened ten sign-in pages in a Kernel browser with no stealth. 200 with a sign-in form: Old Navy (one email field), Macy's (email and password on one page), Best Buy (one email field), adidas (one email field), Nike (lands on `accounts.nike.com`, two fields), Bose (two text fields). Refused: Urban Outfitters 403 with a CAPTCHA wall, Foot Locker 429, eBay 403. DoorDash landed on an error page: the address given was wrong. Log: `/tmp/persona-setup/site-probe-1216.log`.
+- Pull request 60 (`step-an`, draft): `oldnavy` and `macys` in `SITES`, the pickup given the Modal secret `persona-logins-shops` and the four addresses, `PENDING_step_an_shops.sql` (two registry rows, approves nothing, not applied). 809 tests. Its description lists the proposed read addresses and hosts.
+- On the Mac, `~/Developer/persona-modal/add_shop_logins.py` asks for the Old Navy and Macy's logins and stores them in `persona-logins-shops`. It leaves `persona-logins` (the six typed earlier) alone. Not run: only the account's owner runs it.
 
 ## What was learned today
 - A four-seat review (iOS automation, iOS app and App Review, backend security, web data and deploy) read the four pull requests against Apple's documentation, the App Store Review Guidelines and Supabase, Modal and Expo docs. Reddit could not be reached by any seat.
@@ -105,7 +109,7 @@
 - Pull request 58: `tests` 788, `tests_browser` 51, Deno 4, SQL signin codes 7 and app door 32 on a local Postgres 16
 
 ## Immediate Next Steps
-1. The first real site. It should be one where his purchases are. Phoenix names it, or gives his word that merchant names in his `gmail` events may be read to pick it. Then: the site in `SITES`, its registry row, the approvals on his word, the `site_login_owners` row by his own hand (rule 10), one welcome.
+1. The first real sites, pull request 60. In order: his yes naming 60 (merge, the migration applied under a version, Modal redeployed); he runs `add_shop_logins.py` (before the redeploy: Modal refuses a deploy that names a secret that is not there); his yes to the read addresses and hosts in the pull request (then `site_approve_read` and `site_approve_hosts`); the `site_login_owners` rows by his own hand; Connect in the app, one welcome for each site. What the welcome ends with decides the next step: `signed_in`, a block, a code form, or an unclear form. The order-page patterns are guesses until one sign-in has worked.
 2. Pull request 57, on his yes: he makes the GitHub environment `production`, limits it to `main`, and puts the four secrets there. After that a merge is the go-live and a migration is merged under its version, not as `PENDING_`.
 3. Pull request 58 needs a real iPhone and a real code form before a merge, and the app screen that hands out the forwarding address and token (an eighth `app_` function, rules 16 and 17).
 4. Uber by OAuth, once he has registered the developer app.
@@ -113,8 +117,9 @@
 6. A reader for pages that are not purchases (`viewed` events) is not built.
 
 ## Blockers & Open Questions
-- The first real site is not chosen (next step 1).
-- Whether any of these sites lets a cloud browser with no stealth sign in is not confirmed for a single one. No welcome has run on a real site.
+- Whether any real site lets a cloud browser with no stealth sign in is not confirmed for a single one. Old Navy and Macy's opened their sign-in page signed out: that is all that is known. No welcome has run on a real site.
+- Not confirmed for Old Navy and Macy's: what follows the email on Old Navy (a password or a code), whether the order pages load with the page block on, and the address of one order's page.
+- The hosts proposed in pull request 60 come from one look at each sign-in page. The account pages may ask for more.
 - The new mail reader kept 165 purchases where the old one kept 199, and 18 mails could not be read. Whether real purchases were lost is not confirmed: no event was read.
 - The pickup reads the newest 150 purchase mails after every dream, about $0.12, and makes the traits, about $0.03.
 - Traits use `America/Los_Angeles` for every user: the backend holds no zone per user.
