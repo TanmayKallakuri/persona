@@ -26,8 +26,11 @@ DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
+    "gmail_messages", "gmail_reads",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "persona_published", "site_login_owners", "site_stops", "trace_steps", "traits",
+    "persona_published", "site_login_owners", "site_stops",
+    "source_reads",  # a view over the reads tables: it empties with them
+    "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
@@ -201,6 +204,19 @@ class Door(unittest.TestCase):
             "insert into public.google_calendar_reads (user_id, google_sub, read_from, read_to, events)"
             " values (%s, '1234567890', now() - interval '1 year', now(), 1)",
             (user,),
+        )
+        # An index of that account's mail, and the read that made it (step AB).
+        mail_read = str(uuid.uuid4())
+        db.execute(
+            "insert into public.gmail_messages"
+            " (user_id, google_sub, message_id, thread_id, sent_at, mine, bulk, inbox, unread, starred, important, read_id)"
+            " values (%s, '1234567890', 'msg1', 'thr1', now(), false, true, true, false, false, false, %s)",
+            (user, mail_read),
+        )
+        db.execute(
+            "insert into public.gmail_reads (user_id, google_sub, read_id, read_from, read_to, messages, done, read_at)"
+            " values (%s, '1234567890', %s, now() - interval '1 year', now(), 1, true, now())",
+            (user, mail_read),
         )
         db.execute(
             "insert into public.google_signins"

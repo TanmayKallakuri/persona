@@ -18,10 +18,10 @@ What the container holds:
 
 One more function is started by a founder by hand and has no schedule:
 
-    modal run deploy/modal_app.py::read_google_calendar --user-id <uuid>
+    modal run deploy/modal_app.py::read_source --source gmail --user-id <uuid>
 
-It asks the backend for one read of that user's Google calendar (step AA) and prints
-counts. It needs the keys only to ask: the Google token never comes here.
+It asks the backend for one read of a source of that user (google_calendar, gmail) and
+prints counts. It needs the keys only to ask: the provider's token never comes here.
 
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
@@ -47,8 +47,9 @@ FILES = ("pyproject.toml", "README.md", "models.toml", "requirements-bu.txt", "r
 EVERY_MINUTES = 2
 # A dream has three hours in scripts/pickup.py, and one start runs one piece.
 TIMEOUT_SECONDS = 4 * 60 * 60
-# One request to the backend, which reads at most four pages from Google.
-READ_SECONDS = 10 * 60
+# One read of a source. A calendar is one request to the backend. A mailbox is hundreds,
+# a page each.
+READ_SECONDS = 60 * 60
 
 
 def build_image() -> modal.Image:
@@ -103,11 +104,13 @@ def pickup() -> None:
     image=image,
     secrets=[modal.Secret.from_name(SECRET)],
     timeout=READ_SECONDS,
-    retries=0,  # a read that failed is not tried again by code
+    retries=0,  # a read that failed is not started again by Modal
 )
-def read_google_calendar(user_id: str) -> None:
-    # The id goes to the script as one argument, never through a shell. The script
-    # refuses anything that is not a UUID.
-    ended = subprocess.run([sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id], cwd=HOME)
+def read_source(source: str, user_id: str) -> None:
+    # Both go to the script as arguments of their own, never through a shell. The script
+    # refuses a source it does not know and a user that is not a UUID.
+    ended = subprocess.run(
+        [sys.executable, f"{HOME}/scripts/read_source.py", "--source", source, "--user", user_id], cwd=HOME
+    )
     if ended.returncode != 0:
         raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")

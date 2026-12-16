@@ -14,7 +14,10 @@
 //   POST /google  {op, ...}          the pipeline, with the ingest token. access_token
 //                                    gives a short-lived access token for a user.
 //                                    read_calendar reads the user's calendar here and
-//                                    answers with counts (calendar.ts).
+//                                    answers with counts (calendar.ts). read_mail
+//                                    reads one page of the user's mail (mail.ts).
+//                                    Every read answers in one shape: how much is
+//                                    kept, of when, and the cursor for the next page.
 //
 // This code writes no token, code or state to a log, and no reply to the browser holds a
 // token. A reply never repeats what Google said: it uses its own words. The platform
@@ -22,6 +25,7 @@
 // state and Google's code, which is used once and is traded by then.
 
 import { CALENDAR_SCOPE, readCalendar } from './calendar.ts'
+import { CURSOR, MAIL_SCOPE, readMailPage, skipList } from './mail.ts'
 
 export const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 export const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -267,25 +271,38 @@ async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Respon
     return json(400, { error: 'body must be JSON' })
   }
   if (!isObject(body)) return json(400, { error: 'body must be a JSON object' })
-  if (body.op !== 'access_token' && body.op !== 'read_calendar') {
-    return json(400, { error: 'op must be access_token or read_calendar' })
+  if (body.op !== 'access_token' && body.op !== 'read_calendar' && body.op !== 'read_mail') {
+    return json(400, { error: 'op must be access_token, read_calendar or read_mail' })
   }
+  const reads = body.op !== 'access_token'
   const user = body.user_id
   if (typeof user !== 'string' || !UUID.test(user)) return json(400, { error: 'user_id must be a UUID' })
+  // The mail is read a page at a time: a later page names the read it belongs to and
+  // the cursor the last reply gave. Both, or neither for the first page.
+  const readId = body.read_id ?? null
+  const next = body.next ?? null
+  if (body.op === 'read_mail') {
+    if (readId !== null && (typeof readId !== 'string' || !UUID.test(readId))) return json(400, { error: 'read_id must be a UUID' })
+    if (next !== null && (typeof next !== 'string' || !CURSOR.test(next))) return json(400, { error: 'next must be a cursor a reply named' })
+    if ((readId === null) !== (next === null)) return json(400, { error: 'read_id and next come together' })
+  }
 
   const held = await deps.rpc('google_refresh_token', { p_user_id: user })
   if (held.error || !isObject(held.data) || typeof held.data.refresh_token !== 'string') {
     return json(409, { error: 'not_connected' })
   }
   const scopes: unknown[] = Array.isArray(held.data.scopes) ? held.data.scopes : []
-  // Asked for before Google is: a calendar the user did not agree to is not read.
+  // Asked for before Google is: what the user did not agree to is not read.
   if (body.op === 'read_calendar' && !scopes.includes(CALENDAR_SCOPE)) {
     return json(409, { error: 'calendar_not_granted' })
   }
+  if (body.op === 'read_mail' && !scopes.includes(MAIL_SCOPE)) {
+    return json(409, { error: 'mail_not_granted' })
+  }
   // Which connection the token is: a read is kept only for the one it was made with.
   const connection = held.data.token_secret
-  if (body.op === 'read_calendar' && (typeof connection !== 'string' || !UUID.test(connection))) {
-    return json(502, { error: 'the calendar was not kept' })
+  if (reads && (typeof connection !== 'string' || !UUID.test(connection))) {
+    return json(502, { error: body.op === 'read_mail' ? 'the mail was not kept' : 'the calendar was not kept' })
   }
   const fresh = await tokenRequest(deps, {
     client_id: config.clientId,
@@ -312,7 +329,22 @@ async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Respon
     if (!read.ok) {
       return json(502, { error: read.error === 'not_kept' ? 'the calendar was not kept' : 'Google did not give the calendar' })
     }
-    return json(200, { events: read.events, from: read.from, to: read.to, cut_short: read.cutShort })
+    // A calendar is read in one call: there is no next page.
+    return json(200, { kept: read.events, from: read.from, to: read.to, cut_short: read.cutShort, next: null })
+  }
+  if (body.op === 'read_mail') {
+    const page = await readMailPage(
+      deps, access, user, connection as string,
+      { readId: readId as string | null, next: next as string | null },
+      skipList(deps.env('GMAIL_SKIP_DOMAINS')),
+    )
+    if (!page.ok) {
+      if (page.error === 'bad_request') return json(400, { error: 'read_id and next come together' })
+      // Another read of this user's mail began: this one has nothing more to do.
+      if (page.error === 'replaced') return json(409, { error: 'read_replaced' })
+      return json(502, { error: page.error === 'not_kept' ? 'the mail was not kept' : 'Google did not give the mail' })
+    }
+    return json(200, { read_id: page.readId, kept: page.kept, from: page.from, to: page.to, cut_short: page.cutShort, next: page.next })
   }
   return json(200, {
     access_token: access,

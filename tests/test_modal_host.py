@@ -88,20 +88,23 @@ class ModalAppTest(unittest.TestCase):
         self.assertEqual(constant("EVERY_MINUTES"), 2)
         self.assertEqual(ast.unparse(keywords["timeout"]), "TIMEOUT_SECONDS")
 
-    def test_a_calendar_read_is_started_by_hand_once_and_holds_only_the_keys(self):
-        keywords = function_keywords("read_google_calendar")
-        # No schedule, no second try, and nothing of the pickup's that it does not need.
+    def test_a_read_of_a_source_is_started_by_hand_once_and_holds_only_the_keys(self):
+        keywords = function_keywords("read_source")
+        # No schedule, no second start, and nothing of the pickup's that it does not need.
         self.assertEqual(sorted(keywords), ["image", "retries", "secrets", "timeout"])
         self.assertEqual(ast.unparse(keywords["retries"]), "0")
         self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET)]")
-        self.assertEqual((ast.unparse(keywords["timeout"]), constant("READ_SECONDS")), ("READ_SECONDS", 600))
-        # The user's id is one argument of the script, which checks it. No shell.
-        self.assertIn('[sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id]', SOURCE)
+        # A mailbox is read a page a call: an hour, where the calendar needed minutes.
+        self.assertEqual((ast.unparse(keywords["timeout"]), constant("READ_SECONDS")), ("READ_SECONDS", 3600))
+        # The source and the user's id are arguments of the script, which checks both. No shell.
+        self.assertIn(
+            '[sys.executable, f"{HOME}/scripts/read_source.py", "--source", source, "--user", user_id]', SOURCE
+        )
         self.assertNotIn("shell=True", SOURCE)
-        self.assertTrue((APP.parent.parent / "scripts" / "read_google_calendar.py").is_file())
+        self.assertTrue((APP.parent.parent / "scripts" / "read_source.py").is_file())
         # Two functions and no other: the pickup on its schedule, and this one.
         decorated = [node.name for node in TREE.body if isinstance(node, ast.FunctionDef) and node.decorator_list]
-        self.assertEqual(decorated, ["pickup", "read_google_calendar"])
+        self.assertEqual(decorated, ["pickup", "read_source"])
 
     def test_one_start_has_time_for_the_one_piece_it_takes(self):
         from persona.pickup import DREAM_SECONDS, WELCOME_SECONDS

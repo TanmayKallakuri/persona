@@ -8,15 +8,20 @@
 // counts. The `fields` parameter leaves the rest out of Google's reply: no description,
 // no guest's name or address, no link, no attachment ever reaches this function. People
 // paste join links into a title or a place, so links and mail addresses are taken out of
-// those two as well.
+// those two as well (plainLine, in the rules every source shares).
 // A birthday is not kept: it is called by another person's name.
 //
 // The reply to the pipeline holds counts and the window. Never an event.
 
+import { plainLine, readOnly } from '../_shared/source_rules.ts'
 import type { Deps } from './core.ts'
 
 export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly'
 export const EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
+// The one host a read of the calendar talks to.
+export const CALENDAR_HOSTS = ['www.googleapis.com']
+// A title and a place are kept as lines of this many characters at most.
+export const LINE_LONGEST = 500
 // Everything this function ever sees of an event.
 export const FIELDS =
   'timeZone,nextPageToken,items(id,status,summary,location,start,end,recurringEventId,eventType,transparency,organizer(self),attendees(self,responseStatus,resource),created,updated)'
@@ -34,20 +39,6 @@ const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{
 const ZONE = /^[A-Za-z0-9_+/-]{1,64}$/
 // An id as Google writes one: printable, with no blank.
 const ID = /^[!-~]{1,1024}$/
-// A link: anything with a scheme, anything that starts with www., and a host with a path
-// behind it (zoom.us/j/...). What follows it up to the next blank goes too: that is where
-// a passcode sits.
-const LINK = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\/\S*/gi
-// Links that are written without slashes: a dial-in number with its PIN, a mail address
-// behind mailto, an app's own join link.
-const BARE_LINK = /\b(?:tel|sms|mailto|sip|sips|callto|skype|facetime|msteams|zoommtg|zoomus|webcal|webex|gmeet):\S*/gi
-// A mail address on its own: a guest's address is never kept.
-const ADDRESS = /\S+@\S+\.\S+/g
-// The patterns are run on this many characters at most: they slow down with the square
-// of a long text, and the platform gives a function two seconds.
-const LONGEST = 2000
-// Control characters, and half of a pair of surrogates: the database takes neither.
-const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 const KIND = /^[A-Za-z]{1,40}$/
 const ANSWERS = ['accepted', 'declined', 'tentative', 'needsAction']
 
@@ -78,22 +69,6 @@ export type ReadResult =
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-// A line of text as it is kept: plain words with no link in it, single blanks, at most
-// 500 characters, or nothing.
-function text(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const plain = Array.from(value).slice(0, LONGEST).join('')
-    .replace(UNPRINTABLE, ' ')
-    .replace(LINK, ' ')
-    .replace(BARE_LINK, ' ')
-    .replace(ADDRESS, ' ')
-    .replace(/:\/\//g, ' ') // whatever is left of a link the pattern did not take whole
-    .replace(/\s+/g, ' ')
-    .trim()
-  const cut = Array.from(plain).slice(0, 500).join('').trim()
-  return cut === '' ? null : cut
 }
 
 // A moment Google gave, as it is kept. Google marks some old events with the year 0000,
@@ -137,8 +112,8 @@ export function toRow(event: unknown, zone: unknown): Row | null {
     event_id: id,
     series_id: typeof series === 'string' && ID.test(series) ? series : null,
     status,
-    title: text(event.summary),
-    place: text(event.location),
+    title: plainLine(event.summary, LINE_LONGEST),
+    place: plainLine(event.location, LINE_LONGEST),
     all_day: allDay,
     ...when,
     time_zone: typeof named === 'string' && ZONE.test(named) ? named : null,
@@ -164,6 +139,8 @@ export async function readCalendar(deps: Deps, access: string, user: string, con
   const from = new Date(now - DAYS_BACK * day).toISOString()
   const to = new Date(now + DAYS_AHEAD * day).toISOString()
 
+  // The calendar is only read: GET, to Google's calendar host, nothing else.
+  const get = readOnly(deps.fetch, CALENDAR_HOSTS)
   const rows = new Map<string, Row>() // by id: an event Google lists twice is kept once
   let pageToken = ''
   let cutShort = false
@@ -184,7 +161,7 @@ export async function readCalendar(deps: Deps, access: string, user: string, con
     if (pageToken) query.set('pageToken', pageToken)
     let body: unknown
     try {
-      const response = await deps.fetch(`${EVENTS_URL}?${query.toString()}`, {
+      const response = await get(`${EVENTS_URL}?${query.toString()}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${access}` },
       })
