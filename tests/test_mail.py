@@ -217,16 +217,34 @@ class ReadPurchasesTest(World):
             self.assertNotIn(hidden, shown)
 
     def test_what_the_model_makes_up_is_not_stored(self):
-        self.model_reply = reply_with([*ITEMS, {"name": "Gift Card", "quantity": 1, "price": "$500.00"}, {"name": "Flat White", "quantity": 1, "price": "$9.00"}])
+        self.model_reply = reply_with([*ITEMS, {"name": "Gift Card", "quantity": 1, "price": "$500.00"}, {"name": "Oat Latte", "quantity": 1, "price": "$9.00"}, {"name": "x", "quantity": 1, "price": None}, "odd"])
         run = self.run_read()
-        self.assertEqual((run.items_kept, run.items_dropped), (2, 2))
+        self.assertEqual((run.items_kept, run.items_dropped), (2, 4))
         self.assertEqual(len(self.sent[0]["events"]), 2)
 
-    def test_an_order_of_another_day_keeps_that_day_and_no_time(self):
-        self.mails["m1"] = message(html=RECEIPT.replace("thanks for your order!", "thanks for your order of November 20, 2026!"))
-        self.model_reply = reply_with(ITEMS, "November 20, 2026")
-        self.run_read()
-        self.assertEqual(self.sent[0]["events"][0]["occurred_at"], "2026-11-20T00:00:00Z")
+    def test_an_item_is_kept_when_the_mail_shows_its_name_anywhere(self):
+        # Real mails do not put a name and its price in one table row.
+        self.mails["m1"] = message(html="<div>Wireless   Mouse</div><div>Qty 1</div><p>Paid: $24.99</p><div>USB Cable</div>")
+        self.model_reply = reply_with([
+            {"name": "Wireless Mouse", "quantity": 1, "price": "$24.99"},
+            {"name": "USB Cable", "quantity": 900000, "price": "$3.00"},
+            {"name": "USB Cable", "quantity": 2, "price": None},
+        ], None)  # fmt: skip
+        run = self.run_read()
+        self.assertEqual((run.items_kept, run.items_dropped), (3, 0))
+        mouse, cable, again = (event["payload"] for event in self.sent[0]["events"])
+        self.assertEqual(mouse, {"name": "Wireless Mouse", "quantity": 1, "price": "$24.99"})
+        self.assertEqual(cable, {"name": "USB Cable", "quantity": 1, "price": None})  # a price the mail does not show is not kept
+        self.assertEqual(again["quantity"], 2)
+        refs = [event["item_ref"] for event in self.sent[0]["events"]]
+        self.assertEqual(refs[2], f"{refs[1]}:2")
+
+    def test_the_time_of_an_event_is_the_mails_own_whatever_the_model_says(self):
+        for said in ("November 20, 2026", None, "tomorrow"):
+            self.setUp()
+            self.model_reply = reply_with(ITEMS, said)
+            self.run_read()
+            self.assertEqual(self.sent[0]["events"][0]["occurred_at"], "2026-12-01T19:30:00Z")
 
     def test_a_mail_that_is_no_receipt_stores_nothing(self):
         self.model_reply = reply_with([])
@@ -327,7 +345,7 @@ class ScriptTest(unittest.TestCase):
             "... 50 mails read, 100 items so far",
             "Mail read with test-model: 150 purchase mails listed, 140 read.",
             "Not shown to the model: 6 about signing in, 4 that could not be read.",
-            "90 mails held something bought: 310 items kept, 45 dropped by the check against the mail's own lines.",
+            "90 mails held something bought: 310 items kept, 45 dropped because the mail does not show them word for word.",
             "300 new events stored. Model calls that failed: 2. Mails not stored: 1.",
             "Cost of this run: $0.43.",
         ])  # fmt: skip

@@ -215,7 +215,7 @@ The home screen does one thing the user asked for at a time: while a site is bei
 
 ## Receipts in the mail
 
-`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, built from the mail's own lines as for an order page. A mail about signing in is never shown to the model, and links, mail addresses and lines about a code are taken out of the rest. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
+`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model, and links, mail addresses and lines about a code are taken out of the rest. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
 
 ## Google calendar
 
