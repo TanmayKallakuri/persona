@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 5:12 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 5:36 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2566,6 +2566,84 @@ What a web search found (read in the vendors' own pages, not tried):
   exports the user downloads, which he ruled out. Useful for table shapes only.
 - Not found or not checked: Starbucks, Resy, Lyft, Netflix viewing history in any of
   them; Knot's and Deck's prices; which sites Reclaim covers today.
+
+### His picks for the layer, and the calendar reader is LIVE (5:36 pm, 15 December)
+
+**5:13 pm:** "yes so we use tools like these and make a layer over them so it behaves as
+we like". I checked what can be had without talking to anyone, then asked on a card.
+
+**His answers on the card (5:2x pm):**
+- Sources to connect first: all four. Gmail receipts, card spending via Plaid, Spotify /
+  Strava / Reddit / GitHub through Pipedream, merchant orders via Knot.
+- What the Gmail reader may open: he typed "everything". Any sender, any kind of mail.
+  Rule 5 still stands: mail that carries a sign-in code or a password reset is skipped by
+  code before any model sees it. I told him so. His standing rule for me in chat is not to
+  read Chase mail: the reader skips Chase senders unless he says otherwise.
+- Calendar reader: "Yes, all four (Recommended)".
+
+**What the checks found about the vendors (their own pages, nothing tried):**
+- Knot: keys are issued to customers only, access is requested at knotapi.com/demo (a
+  vendor contact, which he has now chosen). Its React Native SDK does not run in Expo Go:
+  development build or prebuild only. Web SDK works only on allowlisted domains. Free in
+  development. Needs rule 17 changed (libraries Expo Go includes) and a build of the app.
+- Plaid: self-serve. Trial plan is free with real data up to 10 Items (US and Canada,
+  teams made after 15 April 2026), then pay as you go. Hosted Link is a Plaid page opened
+  by a URL, no SDK: works from Expo Go through the system browser like Google sign-in.
+- Pipedream Connect: free while developing, production from the Startup plan (100 users
+  included, then $2 each). Sign up at pipedream.com/auth/signup. Not yet checked: that
+  each of the four sources is offered and with whose OAuth client.
+- Nango: cloud free plan is hard-capped (10 connections by third-party pages); the free
+  self-hosted edition does sign-in only. Not chosen.
+- Deck: a "Get Started" button to console.deck.co, no price on the page, says it signs in
+  "including sites with 2FA and captchas", credentials kept in its vault. Not chosen.
+- Gmail's own search has `category:purchases` and `category:reservations` (from memory,
+  to be read in Google's docs before the reader relies on it).
+
+**He does three sign-ups himself** (told at 5:2x pm): Plaid (free Trial), Pipedream
+(free), Knot (request access). Keys go into Supabase function secrets by his hand, under
+names I give with each adapter. None has been given yet.
+
+**Step AA live, on his "Yes, all four":**
+1. Migration applied as `20261216012455_step_aa_google_calendar`. Checked with
+   `/tmp/verify_aa.sql`: 78 catalog lines (3 function bodies, trigger with its columns,
+   2 tables with columns, defaults, comments, checks, index, grants), md5
+   `dc699ea0648a3d5c08a0fb9783749cca`, equal to a database built from the files.
+2. File renamed in the branch (`eeec854`), green on GitHub, pull request 47 marked ready
+   and merged: **main is `e920006`**.
+3. `google` deployed as **version 2**, JWT checking off, three files. Read back with
+   `get_edge_function` and compared by eye on the patterns, the field list and the
+   addresses. From the Mac: `start` with no state 400 text/plain with the sentence, POST
+   with no token and with a wrong one 401, another path 404.
+4. `~/.local/bin/modal run deploy/modal_app.py::read_google_calendar --user-id
+   fcac293c-cf1f-433d-8485-eca3a04acadf` from the Mac clone at `e920006` (86 seconds,
+   log `/tmp/persona-setup/calendar-read.log`): "Calendar read: 226 events kept,
+   2025-12-16 to 2027-02-14".
+5. Live by counts: 226 events for 1 user, not cut short, 7 whole-day, 226 with a title,
+   137 with a place, 174 busy, 69 his own, 73 with guests, 9 in a series, kinds 209
+   default and 17 fromGmail, answers 161 accepted / 20 needsAction / 1 declined / 44
+   none. No `://`, `http`, `www.`, slash-less link, mail address shape, host with a path
+   or control character in any title or place. 13 hold an `@` used as the word "at".
+   `checked_at` is set on the connection.
+- Google accepted the `fields` list and the `calendar.events.readonly` scope for
+  `calendars/primary/events`. That was the open question from step AA.
+
+**A trap in the tool path (found at the deploy):** text I send to a tool has `\uXXXX`
+turned into the character itself when the character is printable. `\u2028` and
+`\u2029` inside `calendar.ts`'s UNPRINTABLE pattern became real line separators and
+the bundle failed ("Unterminated regexp literal"); version 1 kept serving. Escapes of
+control characters, DEL and surrogates come through as typed, which is why the SQL
+migration was not hit. Fix that works: write the backslash itself as an escape,
+`\u005cu2028`, and the six characters arrive. Checked first with a harmless `select
+length(...)`. The same applies to `apply_migration` and `execute_sql`. Worth changing
+the source later so it holds no escape of a printable character.
+
+**Things merged without a separate read by him:** rule 18's new sentences (reading
+inside the function; what is kept of an event) went in with pull request 47. Step AA's
+last two commits were not seen by the second reviewer.
+
+**The Mac** is on battery (91% at 5:33 pm).
+
+**Next: step AB, the source layer and the Gmail source.** Tasks 70 to 73.
 
 ## Roles
 
