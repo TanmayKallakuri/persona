@@ -26,7 +26,7 @@ DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
-    "gmail_messages", "gmail_reads",
+    "gmail_messages", "gmail_read_marks", "gmail_reads",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
     "persona_published", "site_login_owners", "site_stops",
     "source_reads",  # a view over the reads tables: it empties with them
@@ -216,6 +216,10 @@ class Door(unittest.TestCase):
         db.execute(
             "insert into public.gmail_reads (user_id, google_sub, read_id, read_from, read_to, messages, done, read_at)"
             " values (%s, '1234567890', %s, now() - interval '1 year', now(), 1, true, now())",
+            (user, mail_read),
+        )
+        db.execute(
+            "insert into public.gmail_read_marks (user_id, read_id, message_id, flag) values (%s, %s, 'msg1', 'purchase')",
             (user, mail_read),
         )
         db.execute(

@@ -52,7 +52,7 @@ const ROW = {
 }
 
 type Call = { fn: string; args: Record<string, unknown> }
-type Sent = { url: string; method: string; authorization: string | null; body: string }
+type Sent = { url: string; method: string; authorization: string | null; body: string; redirect: string | undefined }
 
 function world(options: {
   scopes?: string[]
@@ -87,7 +87,7 @@ function world(options: {
     },
     fetch: (input, init) => {
       const headers = new Headers(init?.headers)
-      sent.push({ url: input, method: init?.method ?? 'GET', authorization: headers.get('Authorization'), body: String(init?.body ?? '') })
+      sent.push({ url: input, method: init?.method ?? 'GET', authorization: headers.get('Authorization'), body: String(init?.body ?? ''), redirect: init?.redirect })
       if (input === TOKEN_URL) {
         return Promise.resolve(options.token ? options.token() : new Response(JSON.stringify({ access_token: ACCESS, expires_in: 3599 }), { status: 200 }))
       }

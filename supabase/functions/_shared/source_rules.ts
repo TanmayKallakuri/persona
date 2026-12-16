@@ -44,11 +44,9 @@ const ADDRESS = /\S+@\S+\.\S+/g
 // of a long text, and the platform gives a function two seconds.
 const LONGEST = 2000
 // Control characters, and half of a pair of surrogates: the database takes neither.
-// Only escapes of characters that cannot be typed stand in this pattern.
+// The separators of lines (U+2028, U+2029) are blanks to the patterns below and go with
+// them. Only escapes of characters that cannot be typed stand in this pattern.
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
-// The line and the paragraph separator (U+2028, U+2029), named by their numbers: written
-// out, either one would end this line of code.
-const SEPARATORS = new RegExp(`[${String.fromCharCode(0x2028, 0x2029)}]`, 'g')
 
 // A line of text as it is kept: plain words with no link in it, single blanks, at most
 // `longest` characters, or nothing.
@@ -56,7 +54,6 @@ export function plainLine(value: unknown, longest: number): string | null {
   if (typeof value !== 'string') return null
   const plain = Array.from(value).slice(0, LONGEST).join('')
     .replace(UNPRINTABLE, ' ')
-    .replace(SEPARATORS, ' ')
     .replace(LINK, ' ')
     .replace(BARE_LINK, ' ')
     .replace(ADDRESS, ' ')

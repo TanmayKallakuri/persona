@@ -1,21 +1,25 @@
 // Reading the mail of a connected Google account: the index (step AB).
 //
 // A read goes through the user's mail of the last year, one page a call, and keeps one
-// row for a mail: when it came, the sender's domain, Gmail's own labels for it, and for
-// mail a company sent in bulk its subject line. No body is ever asked for: a mail is
-// fetched with its headers only, the named ones, and the `fields` parameter leaves
-// Gmail's snippet of the text out of the reply. An address and a person's name are
-// dropped here, at once: only the domain behind the @ goes on.
+// row for a mail: when it came, the sender's domain and Gmail's own labels for it. No
+// body is ever asked for: a mail is fetched with its headers only, the named ones, and
+// the `fields` parameter leaves Gmail's snippet of the text out of the reply. An address
+// and a person's name are dropped here, at once: only the domain behind the @ goes on.
 //
-// A mail about signing in (a code, a password reset, a security notice) is kept as a
-// time and a domain only. Its subject is not kept: it can carry the code. Long runs of
-// digits are taken out of every subject that is kept, whatever the mail is about.
+// A subject line is what a shop or a venue wrote, never what a person wrote. This file
+// offers one only for mail Gmail sorts under promotions or updates, and the database
+// keeps it only for promotions and for what Gmail itself marks as a purchase or a
+// reservation. A reply, a forward, an automatic answer and a bounce carry a person's own
+// words: none is offered. A mail about signing in (a code, a password reset, a security
+// notice) is kept as a time and a domain only, and a subject with a word for a code in
+// it is not offered at all. Groups of digits are taken out of every subject that is.
 //
 // One call does one page of one stage:
+//   purchases      the ids Gmail itself marks as a purchase, five hundred at a time
+//   reservations   the same for a reservation
 //   all            the mail of the window, a hundred at a time
-//   purchases      Gmail's own "purchases" mark, ids only, sets a flag on the rows
-//   reservations   the same for "reservations"
-// and the call that finds no page left ends the read: rows the read did not see go.
+// The marks come first, so that a page of mail can be judged against them when it is
+// kept. The call that finds no mail left ends the read: rows it did not see go.
 // The reply names a cursor, which the caller hands back for the next page, and holds
 // counts. Never a mail.
 
@@ -60,10 +64,20 @@ const CATEGORIES: ReadonlyArray<readonly [string, string]> = [
 const NOT_MAIL = ['DRAFT', 'CHAT', 'SPAM', 'TRASH']
 // Words of a mail about signing in. Wide on purpose: a subject lost is cheaper than a
 // code kept.
-const SIGN_IN = /\b(?:verification|verify|verifying|otp|passcode|password|passkey|2fa|mfa|two[- ]factor|two[- ]step|2[- ]step|one[- ]time|single[- ]use|magic link|security (?:alert|code|notice|warning)|sign[- ]?in|sign[- ]?on|log[- ]?in|log[- ]?on|authenticat\w*|access code|login code|confirm your (?:e-?mail|account|identity)|reset|recover\w*|new device)\b/i
-const CODE_WORD = /\bcode\b/i
-const DIGIT_RUN = /\d{4,}/
-const DIGIT_RUNS = /\d{4,}/g
+const SIGN_IN = /\b(?:verification|verify|verifying|otp|passcode|password|passkey|2fa|mfa|two[- ]factor|two[- ]step|2[- ]step|one[- ]time|single[- ]use|magic link|security (?:alert|code|notice|warning)|sign[- ]?in|sign[- ]?on|log[- ]?in|log[- ]?on|authenticat\w*|access code|login code|confirmation code|confirm your (?:e-?mail|account|identity)|reset|recover\w*|new device)\b/i
+// A word for a code, anywhere in a subject and in a few languages (code, Code, codigo,
+// kode, PIN). A code is not always digits ("Q4X-9ZK"), so the word alone is enough: a
+// subject that holds it is not kept.
+const CODE_WORD = /code|c.digo|kode|\bpin\b/i
+// Four digits or more, in a row or with single blanks, dots or dashes between them: a
+// code is written "482913", "123 456" or "123-456". Digits of every script count.
+const DIGIT_GROUP = /\p{Nd}(?:[\s.-]?\p{Nd}){3,}/u
+const DIGIT_GROUPS = /\p{Nd}(?:[\s.-]?\p{Nd}){3,}/gu
+// How a subject begins when a person's own words follow: a reply, a forward, an
+// automatic answer, a bounce, a receipt of reading, an answer to an invitation.
+const A_PERSONS = /^\s*(?:re|fw|fwd|aw|wg|sv|tr|automatic reply|auto[- ]?reply|out of office|undeliverable|undelivered|delivery status notification|read|accepted|declined|tentative|tentatively accepted|invitation|updated invitation|canceled|cancelled)\s*:/i
+// A subject is looked through at this length before it is cut to the length kept.
+const LOOKED_THROUGH = 2000
 // A header that was not decoded for us (=?UTF-8?B?...?=): what it says cannot be judged.
 const ENCODED = /=\?[^?\s]+\?[bq]\?[^?\s]*\?=/i
 
@@ -132,7 +146,19 @@ function skipped(domain: string | null, skip: readonly string[]): boolean {
 }
 
 export function isSignIn(subject: string): boolean {
-  return SIGN_IN.test(subject) || (CODE_WORD.test(subject) && DIGIT_RUN.test(subject))
+  return SIGN_IN.test(subject) || (CODE_WORD.test(subject) && DIGIT_GROUP.test(subject))
+}
+
+// A subject as it is offered to the database: plain words, with every group of digits
+// taken out, or nothing when digits are still left standing together after that.
+export function subjectLine(said: string): string | null {
+  let line = plainLine(said, LOOKED_THROUGH)
+  // Taking a group out can bring two short runs side by side: look again, a few times.
+  for (let round = 0; line !== null && round < 5 && DIGIT_GROUP.test(line); round++) {
+    line = plainLine(line.replace(DIGIT_GROUPS, ' '), LOOKED_THROUGH)
+  }
+  if (line === null || DIGIT_GROUP.test(line)) return null
+  return plainLine(line, SUBJECT_LONGEST)
 }
 
 // One mail of Google's reply as a row, or null when it is not one to keep: a draft, a
@@ -163,10 +189,11 @@ export function toMessage(message: unknown, fromMs: number, nowMs: number, skip:
   const said = header(headers, 'Subject')
   const readable = said !== null && !ENCODED.test(said)
   const signIn = !mine && readable && isSignIn(said)
-  // A subject is kept for what a company sends to many: never for mail between people,
-  // never for what a social network says about other people, never for the user's own.
-  const company = bulk || category === 'promotions' || category === 'updates' || category === 'forums'
-  const keeps = readable && !mine && !signIn && company && category !== 'social'
+  // A subject is offered only for what Gmail sorts as a company's mail, and never when it
+  // begins like a person's own words or holds a word for a code. The database keeps it
+  // only for promotions and for what Gmail marks as a purchase or a reservation.
+  const company = category === 'promotions' || category === 'updates'
+  const offers = readable && !mine && !signIn && company && !CODE_WORD.test(said) && !A_PERSONS.test(said)
   return {
     message_id: id,
     thread_id: threadId,
@@ -180,7 +207,7 @@ export function toMessage(message: unknown, fromMs: number, nowMs: number, skip:
     starred: labels.includes('STARRED'),
     important: labels.includes('IMPORTANT'),
     kind: signIn ? 'auth' : 'mail',
-    subject: keeps ? plainLine(said.replace(DIGIT_RUNS, ' '), SUBJECT_LONGEST) : null,
+    subject: offers ? subjectLine(said) : null,
   }
 }
 
@@ -239,16 +266,17 @@ async function one(get: Fetch, access: string, id: string): Promise<unknown | 'g
   }
 }
 
-type Opened = { readId: string; from: string; to: string; messages: number; full: boolean }
+type Opened = { readId: string; from: string; to: string; messages: number; full: boolean; done: boolean }
 
 function opened(data: unknown): Opened | null {
   if (!isObject(data)) return null
-  const { read_id: readId, from, to, messages, cut_short: full } = data
+  const { read_id: readId, from, to, messages, cut_short: full, done } = data
   if (typeof readId !== 'string' || !UUID.test(readId)) return null
   if (typeof from !== 'string' || typeof to !== 'string') return null
   if (!Number.isFinite(Date.parse(from)) || !Number.isFinite(Date.parse(to))) return null
   if (typeof messages !== 'number' || !Number.isInteger(messages) || messages < 0 || typeof full !== 'boolean') return null
-  return { readId, from, to, messages, full }
+  if (typeof done !== 'boolean') return null
+  return { readId, from, to, messages, full, done }
 }
 
 // One page of a read of the user's mail. `access` is a fresh access token for the
@@ -260,7 +288,7 @@ export async function readMailPage(
   // The first call names neither a read nor a cursor. Every later call names both.
   if ((asked.readId === null) !== (asked.next === null)) return { ok: false, error: 'bad_request' }
   if (asked.readId !== null && !UUID.test(asked.readId)) return { ok: false, error: 'bad_request' }
-  const cursor = asked.next === null ? ['', 'all', ''] : CURSOR.exec(asked.next)
+  const cursor = asked.next === null ? ['', 'purchases', ''] : CURSOR.exec(asked.next)
   if (!cursor) return { ok: false, error: 'bad_request' }
   const stage = cursor[1] as 'all' | 'purchases' | 'reservations'
   const token = cursor[2]
@@ -288,9 +316,32 @@ export async function readMailPage(
   const get = readOnly(deps.fetch, MAIL_HOSTS)
   const window = `after:${searchDay(fromMs)}`
 
-  if (stage === 'all') {
-    // A read that already holds all it takes goes straight on to the flags.
-    if (read.full) return answer(read.messages, 'purchases:', true)
+  // The read ended, and the caller did not hear it (the reply was lost): it hears it now.
+  if (read.done) return answer(read.messages, null, read.full)
+
+  if (stage !== 'all') {
+    // The marks: the ids Gmail itself marks, and nothing else of those mails.
+    const listed = await list(get, access, `category:${stage} ${window}`, FLAG_PAGE_SIZE, token)
+    if (!listed) return { ok: false, error: 'google_failed' }
+    const marked = await deps.rpc('gmail_read_mark', {
+      p_user_id: user,
+      p_token_secret: connection,
+      p_read_id: read.readId,
+      p_flag: stage === 'purchases' ? 'purchase' : 'reservation',
+      p_ids: listed.ids,
+    })
+    if (marked.error) {
+      return { ok: false, error: marked.error.message.includes('not the read in progress') ? 'replaced' : 'not_kept' }
+    }
+    if (listed.next !== '') return answer(read.messages, `${stage}:${listed.next}`, read.full)
+    return answer(read.messages, stage === 'purchases' ? 'reservations:' : 'all:', read.full)
+  }
+
+  // The mail. A read that already holds all it takes asks Google for no more.
+  let kept = read.messages
+  let full = read.full
+  let next = ''
+  if (!full) {
     const listed = await list(get, access, `${window} -in:chats -in:drafts`, PAGE_SIZE, token)
     if (!listed) return { ok: false, error: 'google_failed' }
     const rows = new Map<string, MailRow>() // by id: a mail Google lists twice is kept once
@@ -303,37 +354,23 @@ export async function readMailPage(
         if (row) rows.set(row.message_id, row)
       }
     }
-    const kept = await deps.rpc('gmail_read_keep', {
+    const page = await deps.rpc('gmail_read_keep', {
       p_user_id: user,
       p_token_secret: connection,
       p_read_id: read.readId,
       p_messages: [...rows.values()],
     })
-    if (kept.error) {
-      return { ok: false, error: kept.error.message.includes('not the read in progress') ? 'replaced' : 'not_kept' }
+    if (page.error) {
+      return { ok: false, error: page.error.message.includes('not the read in progress') ? 'replaced' : 'not_kept' }
     }
-    if (!isObject(kept.data) || typeof kept.data.messages !== 'number' || typeof kept.data.full !== 'boolean') {
+    if (!isObject(page.data) || typeof page.data.messages !== 'number' || typeof page.data.full !== 'boolean') {
       return { ok: false, error: 'not_kept' }
     }
-    const more = listed.next !== '' && !kept.data.full
-    return answer(kept.data.messages, more ? `all:${listed.next}` : 'purchases:', kept.data.full)
+    kept = page.data.messages
+    full = page.data.full
+    next = listed.next
   }
-
-  // A flag stage: the ids Gmail itself marks, and nothing else of those mails.
-  const listed = await list(get, access, `category:${stage} ${window}`, FLAG_PAGE_SIZE, token)
-  if (!listed) return { ok: false, error: 'google_failed' }
-  const marked = await deps.rpc('gmail_read_mark', {
-    p_user_id: user,
-    p_token_secret: connection,
-    p_read_id: read.readId,
-    p_flag: stage === 'purchases' ? 'purchase' : 'reservation',
-    p_ids: listed.ids,
-  })
-  if (marked.error) {
-    return { ok: false, error: marked.error.message.includes('not the read in progress') ? 'replaced' : 'not_kept' }
-  }
-  if (listed.next !== '') return answer(read.messages, `${stage}:${listed.next}`, read.full)
-  if (stage === 'purchases') return answer(read.messages, 'reservations:', read.full)
+  if (next !== '' && !full) return answer(kept, `all:${next}`, false)
 
   // Nothing is left to ask for: the read ends, and rows it did not see go.
   const ended = await deps.rpc('gmail_read_finish', { p_user_id: user, p_token_secret: connection, p_read_id: read.readId })
