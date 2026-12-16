@@ -383,6 +383,10 @@ A user connects their Google account once, on Google's own page in the system br
 
 `20261216084934_step_ag_plaid_sandbox_is_practice.sql` (applied to the live project on 16 December) sets `practice` on the line `plaid_sandbox`, so that its made-up spending is left out of every persona. A founder's word, 16 December 2026.
 
+## The calendar in the persona (step AH, not applied yet)
+
+`20261216201106_step_ah_calendar_traits.sql` adds `persona_calendar` (the events that count: with a time, begun, blocking the user's time, set up by the user or answered yes or maybe, not a setting) and `traits_compute_calendar`, which counts three traits with no model: `calendar_load`, `calendar_hours` and `calendar_routine`. One count runs at a time for a user. `persona_publish` makes them with the other counted traits, and `google_calendar_forget` deletes them with the events. No title and no place goes into a trait. The same file changes `plaid_link_begin` (step AE): it now says whether it kept the page, and a second page for the same try is not kept.
+
 ## Reading the Google calendar (step AA)
 
 Migration `20261216012455_step_aa_google_calendar`, applied on 15 December 2026 (Pacific), and the `read_calendar` op of the Edge Function `google` (`calendar.ts`), deployed when this step was merged. Checked after the migration: the three function bodies, the trigger, the two tables with their columns, checks, index and comments, and every grant in the project are the same as in a database built from the files (one md5 over 78 catalog lines).

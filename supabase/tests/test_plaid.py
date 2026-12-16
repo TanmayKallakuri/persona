@@ -71,7 +71,10 @@ class Plaid(unittest.TestCase):
         self.assertIsNone(self.call("select public.plaid_link_peek(%s)", first))
         self.assertEqual(str(self.call("select public.plaid_link_peek(%s)", state)), self.user)
         self.assertIsNone(self.call("select public.plaid_link_held(%s)", self.user))
-        self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK)
+        self.assertIs(self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK), True)
+        # A second page for the same try is not kept, and the function says so.
+        self.assertIs(self.call("select public.plaid_link_begin(%s, %s)", self.user, "link-sandbox-a-second-page-0000"), False)
+        self.assertIsNone(self.call("select public.plaid_link_user(%s)", "link-sandbox-a-second-page-0000"))
         # With Plaid's page made, the state opens nothing more.
         self.assertIsNone(self.call("select public.plaid_link_peek(%s)", state))
         self.assertEqual(self.call("select public.plaid_link_held(%s)", self.user), LINK)

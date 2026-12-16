@@ -264,7 +264,7 @@ class PersonaFromPurchases(unittest.TestCase):
         self.assertEqual(
             reply,
             {"maker": MAKER, "counted": 3, "stored": 0, "searches": 0, "purchases": 7, "orders": 4,
-             "left_out": {"sensitive": 0, "unknown": 0, "unlabelled": 0}},
+             "calendar_events": 0, "left_out": {"sensitive": 0, "unknown": 0, "unlabelled": 0}},
         )  # fmt: skip
         traits = self.traits(user)
         self.assertEqual(set(traits), {"buying_cadence", "order_size", "buying_days"})

@@ -82,6 +82,8 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
     out(f"Cost of this run: ${run.cost_usd:.2f}.")
     if run.cap_reached:
         out("The day's spend cap was reached: the run stopped there.")
+    if run.token_ended:
+        out("Google stopped taking the access token after its hour: run it again for the rest.")
     return 0
 
 

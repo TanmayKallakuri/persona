@@ -190,9 +190,8 @@ test('what is said about Google is what is true today', () => {
   expect(googleLine({ status: 'not_connected', email: null })).toBe(
     'Not connected. Google will ask to let Persona read your calendar and your mail.',
   );
-  // Connected, and nothing reads it yet: the app says so.
-  expect(googleLine({ status: 'connected', email: 'ada@example.com' })).toBe('Connected as ada@example.com. Reading it is not built yet.');
-  expect(googleLine({ status: 'connected', email: null })).toBe('Connected. Reading it is not built yet.');
+  expect(googleLine({ status: 'connected', email: 'ada@example.com' })).toBe('Connected as ada@example.com.');
+  expect(googleLine({ status: 'connected', email: null })).toBe('Connected.');
   expect(googleLine({ status: 'needs_sign_in', email: 'ada@example.com' })).toContain('Connect again');
   expect(googleLine({ status: 'unknown', email: null })).toBe('Status not known. Update the app.');
   expect(googleLabel({ status: 'not_connected', email: null })).toBe('Connect Google');

@@ -112,6 +112,14 @@ Deno.test('start makes a page at Plaid for the user the state names and sends th
   ])
 })
 
+Deno.test('the second of two requests for one start address sends its browser nowhere', async () => {
+  const w = world({
+    rpc: (fn) => (fn === 'plaid_link_begin' ? { data: false, error: null } : pageUnderWay(fn)),
+    plaid: () => ({ body: { link_token: LINK, hosted_link_url: PAGE_URL } }),
+  })
+  equal(await w.open(STATE), { status: 400, to: null, words: 'This has ended. Go back to Persona and try again.' })
+})
+
 Deno.test('start with a state nobody made asks Plaid for nothing', async () => {
   for (const state of ['', 'short', STATE.toUpperCase(), `${STATE}0`]) {
     const w = world({ rpc: pageUnderWay })
@@ -124,7 +132,7 @@ Deno.test('start with a state nobody made asks Plaid for nothing', async () => {
 })
 
 Deno.test('start sends the browser to no address that is not Plaids, and keeps nothing then', async () => {
-  for (const url of ['https://plaid.com.evil.example/hl/x', 'http://secure.plaid.com/hl/x', 'persona://x', 7, undefined]) {
+  for (const url of ['https://plaid.com.evil.example/hl/x', 'http://secure.plaid.com/hl/x', 'persona://x', 'https://secure.plaid.com/hl/x\ny', 'https://secure.plaid.com/hl/\u4e2d', 7, undefined]) {
     const w = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_token: LINK, hosted_link_url: url } }) })
     const ended = await w.open(STATE)
     equal([ended.status, ended.to], [502, null])
@@ -207,11 +215,18 @@ Deno.test('a page closed early keeps nothing, and a token the database refuses i
   equal(await early.nudge(FINISHED), { status: 200, body: {} })
   equal(early.rpcs.map((call) => call.fn), ['plaid_link_user'])
 
+  // Plaid is told 500 when a bank of ours could not be kept just now, so that it calls again.
+  const down = world({ rpc: pageUnderWay, plaid: () => ({ status: 500, body: {} }) })
+  equal(await down.nudge(FINISHED), { status: 500, body: {} })
+  const noDatabase = world({ rpc: () => ({ data: null, error: { message: 'down' } }), plaid: oneBank })
+  equal(await noDatabase.nudge(FINISHED), { status: 500, body: {} })
+  equal(noDatabase.asked, [])
+
   const lost = world({
     rpc: (fn) => (fn === 'plaid_item_keep' ? { data: null, error: { message: 'no' } } : pageUnderWay(fn)),
     plaid: oneBank,
   })
-  equal(await lost.nudge(FINISHED), { status: 200, body: {} })
+  equal(await lost.nudge(FINISHED), { status: 500, body: {} })
   equal(lost.asked[2], { path: '/item/remove', body: { client_id: 'client-id', secret: SECRET, access_token: ACCESS } })
 })
 
@@ -245,7 +260,7 @@ Deno.test('sync reads every page of a bank, keeps what was bought, and keeps the
       : { data: null, error: null },
     plaid: (_path, body) => ({ body: pages[String(body.cursor)] }),
   })
-  equal(await w.pipeline(), { status: 200, body: { banks: 1, seen: 4, kept: 2, new: 1, cut_short: false } })
+  equal(await w.pipeline(), { status: 200, body: { banks: 1, failed: 0, seen: 4, kept: 2, new: 1, cut_short: false } })
   equal(w.asked.map((call) => [call.path, call.body.access_token, call.body.cursor, call.body.count]), [
     ['/transactions/sync', ACCESS, 'c0', 500],
     ['/transactions/sync', ACCESS, 'c1', 500],
@@ -266,7 +281,7 @@ Deno.test('a first read sends no cursor, and a real bank goes to the line named 
       : { data: null, error: null },
     plaid: () => ({ body: { added: [bought('transaction-0001')], has_more: false, next_cursor: 'c1' } }),
   })
-  equal((await w.pipeline()).body, { banks: 1, seen: 1, kept: 1, new: 1, cut_short: false })
+  equal((await w.pipeline()).body, { banks: 1, failed: 0, seen: 1, kept: 1, new: 1, cut_short: false })
   equal('cursor' in w.asked[0].body, false)
   equal(w.rpcs[2].args.p_site, 'plaid')
 })
@@ -282,7 +297,7 @@ Deno.test('a read that breaks off keeps nothing and leaves the cursor where it w
   })
   equal(await w.pipeline(), {
     status: 502,
-    body: { error: 'Plaid did not give the transactions', banks: 0, seen: 0, kept: 0, new: 0, cut_short: false },
+    body: { error: 'no bank could be read', banks: 0, failed: 1, seen: 0, kept: 0, new: 0, cut_short: false },
   })
   equal(w.rpcs.map((entry) => entry.fn), ['plaid_link_held', 'plaid_items_held'])
 })
@@ -305,6 +320,80 @@ Deno.test('what is kept of a transaction', () => {
   equal(eventOf(null), null)
 })
 
+Deno.test('a transaction the events table would refuse is left out, so that it cannot block its bank', () => {
+  for (const odd of [
+    { amount: 1e10 }, { amount: 1e9 }, { date: '2026-02-30' }, { date: '2026-13-01' }, { date: '2026-00-10' },
+  ]) {
+    equal(eventOf(bought('transaction-0001', odd)), null, JSON.stringify(odd))
+  }
+  equal(eventOf(bought('transaction-0001', { amount: 999999999.99 }))?.amount, 999999999.99)
+  // A time that is not written as one is not read as one: the day is used.
+  for (const at of ['1', 'soon', '12/01/2026', 20261201]) {
+    equal(eventOf(bought('transaction-0001', { authorized_datetime: at }))?.occurred_at, '2026-12-01T00:00:00Z', String(at))
+  }
+})
+
+Deno.test('a transaction is written so that the database takes it: whole characters, real moments, Plaid\'s own words', () => {
+  // A name cut in the middle of an emoji keeps no half of it.
+  const emoji = String.fromCodePoint(0x1f600)
+  const long = eventOf(bought('transaction-0001', { merchant_name: 'a'.repeat(199) + emoji, name: emoji.slice(0, 1) + 'Corner shop' }))
+  equal([long?.merchant, (long?.payload as Record<string, unknown>).description], ['a'.repeat(199) + emoji, 'Corner shop'])
+  equal(JSON.stringify(long).includes('\\ud83d'), false)
+  // A day the database has no room for, and a moment that is none or has no time zone.
+  for (const date of ['0000-01-01', '1969-12-31', '2101-01-01']) equal(eventOf(bought('transaction-0001', { date })), null, date)
+  for (const at of ['2026-02-30T10:00:00Z', '2026-12-01T08:15:00', '2026-12-01T25:00:00Z', '0000-01-01T00:00:00Z']) {
+    equal(eventOf(bought('transaction-0001', { authorized_datetime: at }))?.occurred_at, '2026-12-01T00:00:00Z', at)
+  }
+  equal(eventOf(bought('transaction-0001', { authorized_datetime: '2026-12-01T08:15:00-08:00' }))?.occurred_at, '2026-12-01T16:15:00.000Z')
+  // A category, a detail or a channel that is not one of Plaid's words is left out.
+  const odd = eventOf(bought('transaction-0001', {
+    personal_finance_category: { primary: 'FOOD' + String.fromCharCode(0) + 'AND', detailed: 'A' + String.fromCharCode(0) + 'B' },
+    payment_channel: 'in' + String.fromCharCode(0) + 'store',
+  }))
+  equal([odd?.category, (odd?.payload as Record<string, unknown>).detail, (odd?.payload as Record<string, unknown>).channel], [null, null, null])
+})
+
+Deno.test('a key broken up by a space, a line break or a letter nobody sees is still masked in the log', async () => {
+  const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f'
+  for (const gap of [' ', String.fromCharCode(10), String.fromCharCode(0x200b), String.fromCharCode(9) + String.fromCharCode(13)]) {
+    const refused = world({
+      env: { PLAID_SECRET: key },
+      rpc: pageUnderWay,
+      plaid: () => ({ status: 400, body: { error_type: 'INVALID_INPUT', error_code: 'INVALID_FIELD', error_message: `bad ${key.slice(0, 12)}${gap}${key.slice(12).toUpperCase()} here` } }),
+    })
+    equal((await refused.open(STATE)).status, 502)
+    equal(refused.logged, ['plaid /link/token/create: 400 INVALID_INPUT INVALID_FIELD bad [key] here'])
+  }
+})
+
+Deno.test('a bank with no token is counted as not read, and a door that breaks says so in the log', async () => {
+  const w = world({ rpc: (fn) => (fn === 'plaid_items_held' ? { data: [{ item_id: 'item-0001', access_token: null, cursor: null }], error: null } : { data: null, error: null }) })
+  equal((await w.pipeline()).status, 502)
+  equal(w.logged, ['plaid sync: a bank has no token'])
+
+  const broken = world({ rpc: () => { throw new Error(`no key ${SECRET}`) } })
+  equal((await broken.pipeline()).status, 500)
+  equal(await broken.nudge(FINISHED), { status: 200, body: {} })
+  equal(broken.logged, ['plaid pipeline: the function failed', 'plaid webhook: the function failed'])
+})
+
+Deno.test('the log line holds no key in any capitals and no token wherever it stands', async () => {
+  const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f'
+  const refused = world({
+    env: { PLAID_SECRET: key },
+    rpc: pageUnderWay,
+    plaid: () => ({
+      status: 400,
+      body: {
+        error_type: key.toUpperCase(), error_code: 'INVALID_FIELD',
+        error_message: `bad ${key.toUpperCase()} and token_${ACCESS} and CLIENT-ID`,
+      },
+    }),
+  })
+  equal((await refused.open(STATE)).status, 502)
+  equal(refused.logged, ['plaid /link/token/create: 400 unknown INVALID_FIELD bad [key] and token_[token] and [key]'])
+})
+
 Deno.test('other addresses and a function that is not set up', async () => {
   const w = world()
   equal((await w.post({ op: 'sync' }, {}, `${BASE}/functions/v1/other`)).status, 404)
@@ -315,5 +404,25 @@ Deno.test('other addresses and a function that is not set up', async () => {
     equal((await unset.pipeline()).status, 503, missing)
     equal((await unset.open(STATE)).status, 503, missing)
   }
-  equal((await world({ env: { PLAID_ENV: 'development' } }).pipeline()).status, 503)
+  for (const env of ['development', 'constructor', '__proto__', 'toString']) {
+    equal((await world({ env: { PLAID_ENV: env } }).pipeline()).status, 503, env)
+  }
+})
+
+Deno.test('a bank that cannot be read does not stop the others', async () => {
+  const w = world({
+    rpc: (fn) =>
+      fn === 'plaid_items_held'
+        ? { data: [{ item_id: 'item-dead', access_token: 'access-sandbox-dead-0000-0000', cursor: null }, { item_id: 'item-0001', access_token: ACCESS, cursor: 'c0' }], error: null }
+        : fn === 'ingest_events' ? { data: [{ received: 1, inserted: 1 }], error: null }
+        : { data: null, error: null },
+    plaid: (_path, body) =>
+      body.access_token === ACCESS
+        ? { body: { added: [bought('transaction-0001')], has_more: false, next_cursor: 'c1' } }
+        : { status: 400, body: { error_type: 'INVALID_INPUT', error_code: 'INVALID_ACCESS_TOKEN' } },
+  })
+  equal(await w.pipeline(), { status: 200, body: { banks: 1, failed: 1, seen: 1, kept: 1, new: 1, cut_short: false } })
+  // Only the bank that was read has its cursor moved.
+  equal(w.rpcs.filter((call) => call.fn === 'plaid_synced').map((call) => call.args.p_item_id), ['item-0001'])
+  equal(w.logged, ['plaid /transactions/sync: 400 INVALID_INPUT INVALID_ACCESS_TOKEN'])
 })
