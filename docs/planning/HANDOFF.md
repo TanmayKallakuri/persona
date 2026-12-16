@@ -113,7 +113,7 @@
 2. Pull request 57, on his yes: he makes the GitHub environment `production`, limits it to `main`, and puts the four secrets there. After that a merge is the go-live and a migration is merged under its version, not as `PENDING_`.
 3. Pull request 58 needs a real iPhone and a real code form before a merge, and the app screen that hands out the forwarding address and token (an eighth `app_` function, rules 16 and 17).
 4. Uber by OAuth, once he has registered the developer app.
-5. Bank spending into traits: Plaid events have no `payload.name`, so `persona_purchases` skips them.
+5. Bank spending into traits: built in draft pull request 61 (`step-ao` `b02f07a`, `PENDING_step_ao_bank_names.sql`, not applied). `persona_purchases` names a bank purchase by its merchant. SQL tests pass on a local Postgres (plaid 13, purchases 23, calendar 13, app door 32). GitHub checks not looked at. No effect until a real bank is connected.
 6. A reader for pages that are not purchases (`viewed` events) is not built.
 
 ## Blockers & Open Questions
