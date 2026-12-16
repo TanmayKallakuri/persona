@@ -375,9 +375,9 @@ A user connects their Google account once, on Google's own page in the system br
 - The platform's own request log keeps the address of each request. For the callback that is the state and Google's code, which is used once and is traded by then. The function's code logs nothing.
 - Tests: `supabase/tests/test_google.py` (25, against the throwaway Postgres with a stand-in for the Vault from `bootstrap.sql`) and `supabase/functions/google/core_test.ts` (20, `deno test`, with stand-ins for the environment, the database and fetch).
 
-## A bank through Plaid (step AE, not applied yet)
+## A bank through Plaid (step AE)
 
-`PENDING_step_ae_plaid.sql` adds `plaid_links` (a bank connection a user began: the state of the start address, then the Plaid page), `plaid_items` (a connected bank; its access token is in the Vault, named by `token_secret`), the app's seventh function `app_plaid_begin`, and the functions the `plaid` function calls: `plaid_link_peek`, `plaid_link_begin`, `plaid_link_user`, `plaid_link_held`, `plaid_item_keep`, `plaid_items_held`, `plaid_synced`, all for the service role only. `app_state` tells the app of the bank by its name. It also adds the lines `plaid` and `plaid_sandbox` to `site_registry`. The function `plaid` is deployed with JWT checking off, like `google`: its doors go by a state the app's user made, by a link token the backend holds, or by the ingest token.
+`20261216072041_step_ae_plaid.sql` (applied to the live project on 15 December) adds `plaid_links` (a bank connection a user began: the state of the start address, then the Plaid page), `plaid_items` (a connected bank; its access token is in the Vault, named by `token_secret`), the app's seventh function `app_plaid_begin`, and the functions the `plaid` function calls: `plaid_link_peek`, `plaid_link_begin`, `plaid_link_user`, `plaid_link_held`, `plaid_item_keep`, `plaid_items_held`, `plaid_synced`, all for the service role only. `app_state` tells the app of the bank by its name. It also adds the lines `plaid` and `plaid_sandbox` to `site_registry`. The function `plaid` is deployed with JWT checking off, like `google`: its doors go by a state the app's user made, by a link token the backend holds, or by the ingest token.
 
 ## Reading the Google calendar (step AA)
 
