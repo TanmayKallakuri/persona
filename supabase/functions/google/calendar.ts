@@ -7,7 +7,8 @@
 // What is asked for is what is kept: when, the title, the place, and a few flags and
 // counts. The `fields` parameter leaves the rest out of Google's reply: no description,
 // no guest's name or address, no link, no attachment ever reaches this function. People
-// paste join links into a title or a place, so links are taken out of those two as well.
+// paste join links into a title or a place, so links and mail addresses are taken out of
+// those two as well.
 // A birthday is not kept: it is called by another person's name.
 //
 // The reply to the pipeline holds counts and the window. Never an event.
@@ -37,6 +38,14 @@ const ID = /^[!-~]{1,1024}$/
 // behind it (zoom.us/j/...). What follows it up to the next blank goes too: that is where
 // a passcode sits.
 const LINK = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\/\S*/gi
+// Links that are written without slashes: a dial-in number with its PIN, a mail address
+// behind mailto, an app's own join link.
+const BARE_LINK = /\b(?:tel|sms|mailto|sip|sips|callto|skype|facetime|msteams|zoommtg|zoomus|webcal|webex|gmeet):\S*/gi
+// A mail address on its own: a guest's address is never kept.
+const ADDRESS = /\S+@\S+\.\S+/g
+// The patterns are run on this many characters at most: they slow down with the square
+// of a long text, and the platform gives a function two seconds.
+const LONGEST = 2000
 // Control characters, and half of a pair of surrogates: the database takes neither.
 const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 const KIND = /^[A-Za-z]{1,40}$/
@@ -75,9 +84,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
 // 500 characters, or nothing.
 function text(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  const plain = value
+  const plain = Array.from(value).slice(0, LONGEST).join('')
     .replace(UNPRINTABLE, ' ')
     .replace(LINK, ' ')
+    .replace(BARE_LINK, ' ')
+    .replace(ADDRESS, ' ')
     .replace(/:\/\//g, ' ') // whatever is left of a link the pattern did not take whole
     .replace(/\s+/g, ' ')
     .trim()

@@ -193,16 +193,34 @@ Deno.test('a link is taken out of a title and a place, with what follows it', ()
     ['Lunch at cafe.example/menu', 'Lunch at'],
     ['HTTPS://MEET.EXAMPLE/X', null],
     ['what is left ://of one', 'what is left of one'],
+    // Links that are written without slashes, and a mail address on its own.
+    ['Dial in tel:+16465550100,,85123456789#,,,,*SECRET# or join', 'Dial in or join'],
+    ['mailto:jane@guest.example', null],
+    ['Join msteams:/l/meetup-join/19%3aSECRET here', 'Join here'],
+    ['SIP:room@video.example', null],
+    ['Lunch with jane@guest.example today', 'Lunch with today'],
     // Plain words stay as they are, and so does a number with a dot and a slash.
     ['Cafe Strada, 2300 College Ave', 'Cafe Strada, 2300 College Ave'],
     ['Score 3.5/5 review', 'Score 3.5/5 review'],
     ['1:1 with Sam', '1:1 with Sam'],
+    ['Call: tel 555 0100 @ noon', 'Call: tel 555 0100 @ noon'],
   ]
   for (const [given, kept] of cases) {
     const row = toRow(meeting('evt-1', { summary: given, location: given }), null)!
     equal([row.title, row.place], [kept, kept], given)
-    truthy(!JSON.stringify(row).includes('SECRET') && !JSON.stringify(row).includes('://'), `${given}: a link is kept`)
+    const whole = JSON.stringify(row)
+    truthy(!whole.includes('SECRET') && !whole.includes('://') && !whole.includes('guest.example'), `${given}: a link is kept`)
   }
+})
+
+Deno.test('a very long title is cut before it is looked through, and quickly', () => {
+  // One invitation with a huge title must not use up the function's two seconds.
+  const huge = `Start ${'a.b'.repeat(200000)} https://meet.example/SECRET`
+  const began = performance.now()
+  const row = toRow(meeting('evt-1', { summary: huge, location: huge }), null)!
+  truthy(performance.now() - began < 500, 'a long title takes long')
+  equal([row.title!.length, row.title!.startsWith('Start a.ba.b'), row.place!.length], [500, true, 500])
+  truthy(!JSON.stringify(row).includes('SECRET'), 'what is past the cut is kept')
 })
 
 Deno.test('a title or a place the database could not hold is made plain', () => {

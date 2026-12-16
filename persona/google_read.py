@@ -27,6 +27,10 @@ REASONS = {
 }
 
 
+# The function's own two 502 replies. Both are sent before anything is written.
+NOTHING_KEPT = ("Google did not give the calendar", "the calendar was not kept")
+
+
 class GoogleReadError(Exception):
     """The read is not known to be kept. Carries the status (0 when no reply came) and a
     reason in fixed words: nothing the function or Google said is passed on as it came.
@@ -92,7 +96,11 @@ def read_calendar(
     if status != 200:
         code = reply.get("error")
         known = REASONS.get(code) if isinstance(code, str) else None
-        raise GoogleReadError(status, known or "the calendar was not read")
+        # The function says so itself when it kept nothing. Any other failure of the
+        # backend (the platform ending a slow read, the function breaking off) can come
+        # after the read was kept.
+        unknown = status >= 500 and not (status == 502 and code in NOTHING_KEPT)
+        raise GoogleReadError(status, known or "the calendar was not read", unknown=unknown)
     events, start, end, cut = (reply.get(key) for key in ("events", "from", "to", "cut_short"))
     if (
         isinstance(events, bool) or not isinstance(events, int) or events < 0

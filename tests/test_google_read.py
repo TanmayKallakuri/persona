@@ -101,6 +101,28 @@ class ReadCalendarTest(unittest.TestCase):
             self.assertNotIn(TOKEN, str(caught.exception))
             self.assertEqual(len(self.calls), 1)  # and it is not asked again
 
+    def test_a_failure_of_the_backend_that_is_not_the_functions_own_word_may_have_come_after_the_read_was_kept(self):
+        for status, body, unknown in (
+            (502, {"error": "Google did not give the calendar"}, False),
+            (502, {"error": "the calendar was not kept"}, False),
+            (502, {"error": "Bad Gateway"}, True),  # not the function speaking
+            (502, "<html>Bad Gateway</html>", True),
+            (500, {"error": "the google function failed"}, True),
+            (504, {"error": "Gateway Timeout"}, True),
+            (546, "", True),  # the platform ended the function
+            (503, {"error": "Google is not set up for this function"}, True),
+            (409, {"error": "not_connected"}, False),
+            (400, {"error": "user_id must be a UUID"}, False),
+            (401, {"error": "invalid token"}, False),
+        ):
+            with self.subTest(status=status, body=body):
+                self.setUp()
+                self.reply = (status, body if isinstance(body, str) else json.dumps(body))
+                with self.assertRaises(GoogleReadError) as caught:
+                    self.read()
+                self.assertEqual(caught.exception.unknown, unknown)
+                self.assertEqual(len(self.calls), 1)
+
     def test_a_read_is_waited_for_longer_than_the_platform_lets_it_run(self):
         self.assertGreater(google_read.READ_TIMEOUT_SECONDS, 150)
         seen = {}
