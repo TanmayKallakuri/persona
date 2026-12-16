@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         return 1
     out(f"Mail read with {model.id}: {run.listed} purchase mails listed, {run.opened} read.")
     out(f"Not shown to the model: {run.sign_in} about signing in, {run.unreadable} that could not be read.")
-    out(f"{run.with_items} mails held something bought: {run.items_kept} items kept, {run.items_dropped} dropped by the check against the mail's own lines.")
+    out(f"{run.with_items} mails held something bought: {run.items_kept} items kept, {run.items_dropped} dropped because the mail does not show them word for word.")
     out(f"{run.events_new} new events stored. Model calls that failed: {run.failed_calls}. Mails not stored: {run.not_stored}.")
     out(f"Cost of this run: ${run.cost_usd:.2f}.")
     if run.cap_reached:
