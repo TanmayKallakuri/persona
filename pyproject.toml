@@ -17,4 +17,7 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["persona", "persona.collectors"]
+packages = ["persona", "persona.collectors", "persona.sites"]
+
+[tool.setuptools.package-data]
+"persona.sites" = ["NOTICE", "schemas/*.json"]

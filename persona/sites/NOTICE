@@ -1,0 +1,15 @@
+persona/sites/doordash.py, persona/sites/uber.py and the files in persona/sites/schemas/
+are adapted from PDP-Connect/data-connectors
+(https://github.com/PDP-Connect/data-connectors) at commit 55b39b8:
+
+  connectors/doordash/parsers.ts, connectors/doordash/types.ts
+  connectors/doordash/schemas/doordash.orders.json
+  connectors/uber/parsers.ts, connectors/uber/types.ts
+  connectors/uber/schemas/uber.trips.json, connectors/uber/schemas/uber.receipts.json
+
+Copyright © 2026 The PDP-Connect Contributors
+Licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0).
+
+Changes made here: the parsers were rewritten in Python and cut down to what turns a
+captured reply into Persona's events. The three schema files are unchanged copies.
