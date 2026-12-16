@@ -333,6 +333,39 @@ Deno.test('a transaction the events table would refuse is left out, so that it c
   }
 })
 
+Deno.test('a transaction is written so that the database takes it: whole characters, real moments, Plaid\'s own words', () => {
+  // A name cut in the middle of an emoji keeps no half of it.
+  const emoji = String.fromCodePoint(0x1f600)
+  const long = eventOf(bought('transaction-0001', { merchant_name: 'a'.repeat(199) + emoji, name: emoji.slice(0, 1) + 'Corner shop' }))
+  equal([long?.merchant, (long?.payload as Record<string, unknown>).description], ['a'.repeat(199) + emoji, 'Corner shop'])
+  equal(JSON.stringify(long).includes('\\ud83d'), false)
+  // A day the database has no room for, and a moment that is none or has no time zone.
+  for (const date of ['0000-01-01', '1969-12-31', '2101-01-01']) equal(eventOf(bought('transaction-0001', { date })), null, date)
+  for (const at of ['2026-02-30T10:00:00Z', '2026-12-01T08:15:00', '2026-12-01T25:00:00Z', '0000-01-01T00:00:00Z']) {
+    equal(eventOf(bought('transaction-0001', { authorized_datetime: at }))?.occurred_at, '2026-12-01T00:00:00Z', at)
+  }
+  equal(eventOf(bought('transaction-0001', { authorized_datetime: '2026-12-01T08:15:00-08:00' }))?.occurred_at, '2026-12-01T16:15:00.000Z')
+  // A category, a detail or a channel that is not one of Plaid's words is left out.
+  const odd = eventOf(bought('transaction-0001', {
+    personal_finance_category: { primary: 'FOOD' + String.fromCharCode(0) + 'AND', detailed: 'A' + String.fromCharCode(0) + 'B' },
+    payment_channel: 'in' + String.fromCharCode(0) + 'store',
+  }))
+  equal([odd?.category, (odd?.payload as Record<string, unknown>).detail, (odd?.payload as Record<string, unknown>).channel], [null, null, null])
+})
+
+Deno.test('a key broken up by a space, a line break or a letter nobody sees is still masked in the log', async () => {
+  const key = 'a1b2c3d4e5f60718293a4b5c6d7e8f'
+  for (const gap of [' ', String.fromCharCode(10), String.fromCharCode(0x200b), String.fromCharCode(9) + String.fromCharCode(13)]) {
+    const refused = world({
+      env: { PLAID_SECRET: key },
+      rpc: pageUnderWay,
+      plaid: () => ({ status: 400, body: { error_type: 'INVALID_INPUT', error_code: 'INVALID_FIELD', error_message: `bad ${key.slice(0, 12)}${gap}${key.slice(12).toUpperCase()} here` } }),
+    })
+    equal((await refused.open(STATE)).status, 502)
+    equal(refused.logged, ['plaid /link/token/create: 400 INVALID_INPUT INVALID_FIELD bad [key] here'])
+  }
+})
+
 Deno.test('a bank with no token is counted as not read, and a door that breaks says so in the log', async () => {
   const w = world({ rpc: (fn) => (fn === 'plaid_items_held' ? { data: [{ item_id: 'item-0001', access_token: null, cursor: null }], error: null } : { data: null, error: null }) })
   equal((await w.pipeline()).status, 502)

@@ -143,14 +143,17 @@ function refusal(config: Setup, path: string, status: number, reply: Record<stri
     typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(value) && !keys.includes(value.toLowerCase()) ? value : 'unknown'
   let line = `plaid ${path}: ${status} ${code(reply.error_type)} ${code(reply.error_code)}`
   if (path === '/link/token/create' && typeof reply.error_message === 'string') {
-    let said = reply.error_message.replace(/[^\x20-\x7e]/g, ' ')
-    // The two keys, in whatever capitals, and anything shaped like a token, wherever it stands.
+    // The two keys, in whatever capitals and however they are broken up (a space, a line
+    // break, a letter nobody sees), and anything shaped like a token, wherever it stands.
+    let said = reply.error_message
     for (const key of keys) {
-      for (let at = said.toLowerCase().indexOf(key); at !== -1; at = said.toLowerCase().indexOf(key)) {
-        said = said.slice(0, at) + '[key]' + said.slice(at + key.length)
-      }
+      const letters = Array.from(key, (letter) => letter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      said = said.replace(new RegExp(letters.join('[^\\x21-\\x7e]*'), 'gi'), '[key]')
     }
-    said = said.replace(/(?:access|public|link|processor)-[a-z]+-[A-Za-z0-9-]{8,}/gi, '[token]').slice(0, 300)
+    said = said
+      .replace(/(?:access|public|link|processor)-[a-z]+-[A-Za-z0-9-]{8,}/gi, '[token]')
+      .replace(/[^\x20-\x7e]/g, ' ')
+      .slice(0, 300)
     line += ` ${said}`
   }
   return line
@@ -275,8 +278,29 @@ async function webhook(req: Request, deps: Deps, config: Setup): Promise<Respons
 function words(value: unknown): string | null {
   if (typeof value !== 'string') return null
   // deno-lint-ignore no-control-regex
-  const clean = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)
-  return clean || null
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\p{Cs}/gu, ' ').replace(/\s+/g, ' ').trim()
+  // Cut by whole characters: half of one (of an emoji) is a text the database refuses.
+  return Array.from(clean).slice(0, 200).join('').trim() || null
+}
+
+// One of Plaid's own words (FOOD_AND_DRINK, in store). Anything else is left out.
+function label(value: unknown, most: number): string | null {
+  return typeof value === 'string' && value.length <= most && /^[A-Za-z0-9_ ]+$/.test(value) ? value : null
+}
+
+// A day that is on the calendar (30 February is not) and that the database has room for.
+function realDay(day: string): boolean {
+  const midnight = new Date(`${day}T00:00:00Z`)
+  return !Number.isNaN(midnight.getTime()) && midnight.toISOString().slice(0, 10) === day && day >= '1970-01-01' && day <= '2100-12-31'
+}
+
+// A moment written in full, with its time zone: without one it would be read in the zone
+// of the machine.
+const MOMENT = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/
+function realMoment(at: unknown): at is string {
+  if (typeof at !== 'string') return false
+  const written = MOMENT.exec(at)
+  return written !== null && realDay(written[1]) && !Number.isNaN(Date.parse(at))
 }
 
 // One transaction as an event, or null when nothing was bought with it.
@@ -290,17 +314,12 @@ export function eventOf(tx: unknown): Record<string, unknown> | null {
   // And an amount the events table has no room for is not kept: one such row would have
   // the whole batch refused, and the bank with it, at every read.
   if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0 || amount >= 1e9) return null
-  // A day that is on the calendar: 30 February is not.
-  if (typeof day !== 'string' || !DAY.test(day)) return null
-  const midnight = new Date(`${day}T00:00:00Z`)
-  if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) return null
+  if (typeof day !== 'string' || !DAY.test(day) || !realDay(day)) return null
   const category = isObject(tx.personal_finance_category) ? tx.personal_finance_category : {}
-  const primary = typeof category.primary === 'string' ? category.primary.slice(0, 60) : null
+  const primary = label(category.primary, 60)
   if (primary && NOT_BOUGHT.includes(primary)) return null
   // The time of the purchase where the bank gives one, else the day.
-  const moment = [tx.authorized_datetime, tx.datetime].find(
-    (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(at) && !Number.isNaN(Date.parse(at)),
-  )
+  const moment = [tx.authorized_datetime, tx.datetime].find(realMoment)
   const currency = typeof tx.iso_currency_code === 'string' && /^[A-Z]{3}$/.test(tx.iso_currency_code) ? tx.iso_currency_code : null
   return {
     collector: 'api',
@@ -313,8 +332,8 @@ export function eventOf(tx: unknown): Record<string, unknown> | null {
     currency,
     payload: {
       description: words(tx.name),
-      detail: typeof category.detailed === 'string' ? category.detailed.slice(0, 80) : null,
-      channel: typeof tx.payment_channel === 'string' ? tx.payment_channel.slice(0, 20) : null,
+      detail: label(category.detailed, 80),
+      channel: label(tx.payment_channel, 20),
     },
     raw_ref: `plaid:${id}`,
   }
