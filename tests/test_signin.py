@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,6 +58,22 @@ def screen(url, *fields, status=200, captcha=False, document=None):
         url=url, fields=[dict(item) for item in fields], status=status, captcha=captcha,
         document=document or url,
     )  # fmt: skip
+
+
+_EXACT_CODE_NAME = re.compile(
+    r"^(otp|totp|code|one[-_]?time[-_]?code|(verification|security|sms|mfa)[-_]?code)$", re.I
+)
+
+
+def code_field_kind(item: dict) -> int:
+    """What signin._CODE_FIELDS_JS answers for a field: 2, 1 or 0."""
+    names = [item.get("name") or "", item.get("id") or ""]
+    if "one-time-code" in item.get("autocomplete", "").lower().split() or any(
+        _EXACT_CODE_NAME.match(name) for name in names
+    ):
+        return 2
+    return 1 if any(word in name.lower() for name in names for word in ("otp", "code", "verification")) else 0
+
 
 
 class FakeHandle:
@@ -139,15 +156,7 @@ class FakeLocator:
         if script == signin._FIELD_TYPES_JS:
             return [item["type"] for item in found]
         if script == signin._CODE_FIELDS_JS:
-            return [
-                "one-time-code" in item.get("autocomplete", "").lower().split()
-                or any(
-                    word in (item.get(key) or "").lower()
-                    for key in ("name", "id")
-                    for word in ("otp", "code", "verification")
-                )
-                for item in found
-            ]
+            return [code_field_kind(item) for item in found]
         raise AssertionError("a script the filler does not own")
 
     def element_handle(self):
@@ -693,7 +702,7 @@ class ForwardedCodeTest(unittest.TestCase):
         self.assertEqual(result.outcome, "signin_code_not_received")
         self.assertIn(result.outcome, REASON_CODES)
         self.assertEqual(result.danger_kind, "")
-        self.assertEqual(take.asks, 1 + signin.CODE_ASKS)
+        self.assertEqual(take.asks, 1 + 24)
         self.assertEqual(page.waits.count(signin.CODE_ASK_MS) * signin.CODE_ASK_MS, 120_000)
         self.assertEqual(len(page.typed), 2)  # the username and the password
         self.assertEqual(result.steps[-1]["tool"], "signin_fill_code")
@@ -726,6 +735,25 @@ class ForwardedCodeTest(unittest.TestCase):
             if take is not None:
                 self.assertEqual(take.asks, 1, name)  # only the ask before Enter
             self.assert_no_code_in(result)
+
+    def test_a_field_whose_name_only_holds_the_word_gets_no_code(self):
+        # promoCode and postcode are no code fields: the pass ends as it did before step AL.
+        for name in ("promoCode", "postcode", "couponcode"):
+            page = asked_for_a_code(code_screen=screen(CODE_URL, {"type": "text", "name": name}))
+            take = Forwarded(None, CODE_MARKER)
+            result = sign_in(page, LOGIN, HOST, take_code=take)
+            self.assertEqual(result.outcome, "unexpected_mfa", name)
+            self.assertEqual((len(page.typed), take.asks), (2, 1), name)
+
+    def test_slow_asks_end_the_wait_by_the_clock(self):
+        # Each ask takes 50 seconds of the made-up clock: the wait ends after three, not 24.
+        page = asked_for_a_code()
+        take = Forwarded()
+        ticks = iter(range(0, 10_000, 25))
+        with mock.patch.object(signin.time, "monotonic", lambda: next(ticks)):
+            result = sign_in(page, LOGIN, HOST, take_code=take)
+        self.assertEqual(result.outcome, "signin_code_not_received")
+        self.assertLess(take.asks, 1 + 24)
 
     def test_an_ask_that_fails_and_a_value_that_is_no_code_count_as_no_code_yet(self):
         page = asked_for_a_code(account())

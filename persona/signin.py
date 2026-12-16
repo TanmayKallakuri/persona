@@ -39,8 +39,9 @@ FIELD_WAIT_MS = 15_000
 SETTLE_PAUSE_MS = 2_000
 SETTLE_WAIT_MS = 15_000
 ADDRESS_CHARS = 300
-# A forwarded code is asked for this many times, this far apart: two minutes in all.
-CODE_ASKS = 24
+# A forwarded code is asked for every five seconds until two minutes have passed by the
+# clock. An ask that hangs uses up the time too, so the wait cannot outlast the welcome.
+CODE_WAIT_SECONDS = 120
 CODE_ASK_MS = 5_000
 _CODE = re.compile(r"[0-9]{4,8}")
 
@@ -69,13 +70,19 @@ _TYPE_JS = """(field, [value, host, port]) => {
 
 # The type of each matched field, in the order the fields stand on the page.
 _FIELD_TYPES_JS = "fields => fields.map((field) => field.type)"
-# For each visible field, in page order: is it a field for a one-time code.
+# For each visible field, in page order: 0 when it is no field for a one-time code, 2 when
+# it plainly is one (the browser's own autocomplete name, or a name or id that is nothing
+# but a code's name), 1 when its name or id only holds such a word (promoCode, postcode).
+# Any field above 0 ends a pass that cannot type a code. A code is typed only into a 2.
 _CODE_FIELDS_JS = r"""fields => fields.map((field) => {
   const autocomplete = (field.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
-  const named = /otp|code|verification/i;
-  return autocomplete.includes('one-time-code') || named.test(field.name || '')
-    || named.test(field.id || '');
+  const exact = /^(otp|totp|code|one[-_]?time[-_]?code|(verification|security|sms|mfa)[-_]?code)$/i;
+  const loose = /otp|code|verification/i;
+  const names = [field.name || '', field.id || ''];
+  if (autocomplete.includes('one-time-code') || names.some((name) => exact.test(name))) return 2;
+  return names.some((name) => loose.test(name)) ? 1 : 0;
 })"""
+CODE_FIELD = 2
 
 
 @dataclass
@@ -212,15 +219,19 @@ def _type(locator, value: str, host: str, port: str):
     return handle
 
 
-def _code_fields(page) -> list[bool]:
-    """For each visible field, in page order: whether it is a field for a one-time code."""
-    return [bool(flag) for flag in page.locator(VISIBLE_INPUTS).evaluate_all(_CODE_FIELDS_JS)]
+def _code_fields(page) -> list[int]:
+    """For each visible field, in page order: 0, 1 or 2 as _CODE_FIELDS_JS says."""
+    return [int(flag) for flag in page.locator(VISIBLE_INPUTS).evaluate_all(_CODE_FIELDS_JS)]
 
 
 def _forwarded_code(page, take_code: Callable[[], str | None]) -> str | None:
     """Ask for the code the user's phone forwarded until one comes or the time is up. An
-    ask that fails counts as no code yet, and its error is dropped: nothing of it is kept."""
-    for _ in range(CODE_ASKS):
+    ask that fails counts as no code yet, and its error is dropped: nothing of it is kept.
+    The time is up after two minutes of waits, or two minutes by the clock when the asks
+    themselves were slow, whichever comes first."""
+    ends = time.monotonic() + CODE_WAIT_SECONDS
+    waited_ms = 0
+    while waited_ms < CODE_WAIT_SECONDS * 1000 and time.monotonic() < ends:
         try:
             code = take_code()
         except Exception:
@@ -228,6 +239,7 @@ def _forwarded_code(page, take_code: Callable[[], str | None]) -> str | None:
         if isinstance(code, str) and _CODE.fullmatch(code):
             return code
         page.wait_for_timeout(CODE_ASK_MS)
+        waited_ms += CODE_ASK_MS
     return None
 
 
@@ -395,7 +407,7 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None)
     if any(code_fields):
         if (
             take_code is None
-            or code_fields.count(True) != 1
+            or [flag for flag in code_fields if flag] != [CODE_FIELD]
             or not _on_host(page.url, signin_host, signin_port)
         ):
             raise _Stop("unexpected_mfa")
@@ -403,12 +415,12 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None)
         code = _forwarded_code(page, take_code)
         if code is None:
             raise _Stop("signin_code_not_received")
-        code_field = page.locator(VISIBLE_INPUTS).nth(code_fields.index(True))
+        code_field = page.locator(VISIBLE_INPUTS).nth(code_fields.index(CODE_FIELD))
         _type(code_field, code, signin_host, signin_port).press("Enter")
         _settle(page)
         trace.end()
         trace.begin("signin_check", login.check_url)
-        if any(_code_fields(page)):
+        if CODE_FIELD in _code_fields(page):
             raise _Stop("signin_rejected")  # the site did not take the code: no second one
     if _captcha_visible(page):
         raise _Stop("captcha")

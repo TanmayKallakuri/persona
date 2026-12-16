@@ -4,10 +4,10 @@
 //
 // No network and no database: the database call is a stand-in.
 
-import { handle, MAX_BODY } from './core.ts'
+import { handle, MAX_TEXT } from './core.ts'
 
 const ADDRESS = 'https://project.supabase.co/functions/v1/code'
-const TOKEN = 'forwarding-token-that-must-not-leak'
+const TOKEN = 'forwarding-token-that-must-not-leak-0001'
 const TEXT = 'Your Example code is 482913. Do not share it.'
 
 function equal(actual: unknown, expected: unknown, what = ''): void {
@@ -32,26 +32,36 @@ async function send(init: RequestInit, fails = false) {
 
 const post = (body: string, token = TOKEN) =>
   ({ method: 'POST', body, headers: { authorization: `Bearer ${token}` } }) as RequestInit
+const json = (value: unknown) => JSON.stringify(value)
 
-Deno.test('a forwarded message is passed on with its token', async () => {
-  const sent = await send(post(TEXT))
+Deno.test('the text of a forwarded message is passed on with its token, and nothing else of the body', async () => {
+  const sent = await send(post(json({ text: TEXT, sender: '22395' })))
   equal([sent.status, sent.body], [204, ''])
   equal(sent.put, [[TOKEN, TEXT]])
   equal(sent.logged, [])
 })
 
 Deno.test('every POST gets the same answer, and nothing of it is logged', async () => {
-  const missing = await send({ method: 'POST', body: TEXT })
-  const empty = await send(post(''))
-  const refused = await send(post(TEXT), true)
-  for (const sent of [missing, empty, refused]) equal([sent.status, sent.body], [204, ''])
-  equal([missing.put, empty.put], [[], []])
-  equal(refused.logged, ['code: the message was not passed on'])
+  const cases = {
+    'no token': await send({ method: 'POST', body: json({ text: TEXT }) }),
+    'a short token': await send(post(json({ text: TEXT }), 'short')),
+    'plain text': await send(post(TEXT)),
+    'no text field': await send(post(json({ message: TEXT }))),
+    'a text that is no string': await send(post(json({ text: 482913 }))),
+    'an empty text': await send(post(json({ text: '' }))),
+    'a body too long to read': await send(post(json({ text: 'x'.repeat(9000) }))),
+    'a database that refused': await send(post(json({ text: TEXT })), true),
+  }
+  for (const [name, sent] of Object.entries(cases)) {
+    equal([sent.status, sent.body], [204, ''], name)
+    if (name !== 'a database that refused') equal(sent.put, [], name)
+    for (const line of sent.logged) equal(line, 'code: the message was not passed on', name)
+  }
 })
 
-Deno.test('a long body is cut before it is passed on', async () => {
-  const sent = await send(post('x'.repeat(MAX_BODY + 500)))
-  equal(sent.put[0][1].length, MAX_BODY)
+Deno.test('a long text is cut before it is passed on', async () => {
+  const sent = await send(post(json({ text: 'x'.repeat(MAX_TEXT + 500) })))
+  equal(sent.put[0][1].length, MAX_TEXT)
 })
 
 Deno.test('only POST is taken', async () => {

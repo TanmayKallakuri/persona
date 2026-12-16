@@ -15,7 +15,8 @@ import psycopg
 from test_app_door import build_database, test_dsn
 
 TOKEN = "forwarding-token-0001-" + "a" * 40
-TEXT = "Your Example code is 482913. Do not share it. Call 415-555-0010 with questions."
+TEXT = "Your Example code is 482913. Do not share it."
+OTHER_TOKEN = "another-users-token-0002-" + "b" * 40
 
 
 class SigninCodes(unittest.TestCase):
@@ -61,14 +62,18 @@ class SigninCodes(unittest.TestCase):
         self.assertEqual(self.call("select public.signin_code_take(%s)", self.user), {"code": None})
 
     def test_a_wrong_token_and_a_text_with_no_code_store_nothing_and_say_nothing(self):
-        for token, text in (("not-the-token", TEXT), (None, TEXT), (TOKEN, "no code here 12"), (TOKEN, None),
-                            (TOKEN, "a number too long 123456789")):  # fmt: skip
+        for token, text in (("not-the-token-" + "c" * 40, TEXT), ("short", TEXT), (None, TEXT),
+                            (TOKEN, "no code here 12"), (TOKEN, None),
+                            (TOKEN, "a number too long 123456789"),
+                            # Two numbers and no way to tell which is the code: none is kept.
+                            (TOKEN, "Your card ending 4321: the code is 884211"),
+                            (TOKEN, TEXT + " Call 415-555-0010 with questions.")):  # fmt: skip
             self.assertEqual(self.call("select public.signin_code_put(%s, %s)::text", token, text), "")
         self.assertEqual(self.stored(), [])
 
     def test_the_newest_code_is_taken_an_old_one_is_not_and_another_users_stays(self):
-        other = self.new_user("another-users-token")
-        self.call("select public.signin_code_put(%s, %s)", "another-users-token", "code 7777")
+        other = self.new_user(OTHER_TOKEN)
+        self.call("select public.signin_code_put(%s, %s)", OTHER_TOKEN, "code 7777")
         self.db.execute(
             "insert into public.signin_codes (user_id, code, received_at) values"
             " (%s, '1111', now() - interval '6 minutes'), (%s, '2222', now() - interval '2 minutes'),"
@@ -79,10 +84,26 @@ class SigninCodes(unittest.TestCase):
         self.assertEqual(self.stored(), [(other, "7777")])  # every code of the user is gone
         self.db.execute("insert into public.signin_codes (user_id, code, received_at) values (%s, '1111', now() - interval '6 minutes')", (self.user,))
         self.assertEqual(self.call("select public.signin_code_take(%s)", self.user), {"code": None})
-        # A code that came in clears anybody's code older than five minutes.
+        # A message with a good token clears anybody's code older than five minutes.
         self.db.execute("insert into public.signin_codes (user_id, code, received_at) values (%s, '1111', now() - interval '6 minutes')", (self.user,))
-        self.call("select public.signin_code_put(%s, %s)", "another-users-token", "code 8888")
+        self.call("select public.signin_code_put(%s, %s)", OTHER_TOKEN, "code 8888")
         self.assertEqual(self.stored(), [(other, "7777"), (other, "8888")])
+
+    def test_the_line_a_site_writes_for_the_phone_wins_over_other_numbers(self):
+        texts = {
+            "Your code expires 12/16/2026.\n\n@example.com #747723": "747723",
+            "747723 is your Example code. Ref 55501234\n@example.com #747723 %pay.example.com\n": "747723",
+            "Use 4821 to sign in.": "4821",
+        }
+        for text, code in texts.items():
+            self.call("select public.signin_code_put(%s, %s)", TOKEN, text)
+            self.assertEqual(self.call("select public.signin_code_take(%s)", self.user), {"code": code}, text)
+
+    def test_a_strangers_call_writes_nothing(self):
+        # An old code stays where it is: only a message with a good token clears it.
+        self.db.execute("insert into public.signin_codes (user_id, code, received_at) values (%s, '1111', now() - interval '6 minutes')", (self.user,))
+        self.call("select public.signin_code_put(%s, %s)", "not-the-token-" + "c" * 40, TEXT)
+        self.assertEqual(self.stored(), [(self.user, "1111")])
 
     def test_a_user_and_a_visitor_reach_neither_the_tables_nor_the_functions(self):
         for role in ("authenticated", "anon"):

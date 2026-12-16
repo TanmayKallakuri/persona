@@ -11,8 +11,8 @@
 --    token. A founder writes the row by hand for now: how a user is given an address and
 --    a token in the app is not built.
 --  - signin_codes: the code taken out of a forwarded message, and when it came. Never the
---    message. A code is gone when the welcome takes it, and anybody's code older than
---    five minutes is cleared whenever a new one comes in.
+--    message. A code is gone when the welcome takes it. One older than five minutes is
+--    never handed out, and is cleared the next time a message with a good token comes in.
 --
 -- signin_code_put answers the same way whatever it was given: a wrong token, a text with
 -- no code and a stored code all return nothing.
@@ -46,20 +46,42 @@ alter table public.signin_codes enable row level security;
 revoke all on table public.signin_codes from public, anon, authenticated, service_role;
 grant select, insert, delete on table public.signin_codes to service_role;
 
--- Called by the `code` function with what the phone sent. The code is the first run of
--- four to eight digits that stands by itself in the text. Only the code is stored.
+-- Called by the `code` function with what the phone sent. Only the code is stored.
+--
+-- Which number is the code:
+--  1. When the text ends with the line a site writes for the phone's own code filling,
+--     "@example.com #123456", the code is the number after the #.
+--  2. Otherwise the text has to hold exactly one run of four to eight digits standing by
+--     itself, and that run is the code. A text with two such numbers (a date, a card's
+--     last digits, a phone number) stores nothing: no code is better than a wrong one,
+--     because a wrong code typed at a site is a rejected sign-in and a stop.
+--
+-- A token shorter than 32 characters is no token. A stranger's call reads one row of
+-- signin_code_tokens and writes nothing.
 create function public.signin_code_put(p_token text, p_text text)
 returns void
 language plpgsql security invoker set search_path = ''
 as $$
 declare
   v_user uuid;
-  v_code text := (regexp_match(left(coalesce(p_text, ''), 2000), '(?<![0-9])[0-9]{4,8}(?![0-9])'))[1];
+  v_text text := left(coalesce(p_text, ''), 2000);
+  v_run constant text := '(?<![0-9])[0-9]{4,8}(?![0-9])';
+  v_code text;
 begin
-  delete from public.signin_codes where received_at < now() - interval '5 minutes';
+  if length(coalesce(p_token, '')) < 32 then
+    return;
+  end if;
   select t.user_id into v_user from public.signin_code_tokens t
-  where t.token_hash = encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex');
-  if v_user is null or v_code is null then
+  where t.token_hash = encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
+  if v_user is null then
+    return;
+  end if;
+  delete from public.signin_codes where received_at < now() - interval '5 minutes';
+  v_code := (regexp_match(v_text, '@\S+ #([0-9]{4,8})(?: %\S+)?\s*$'))[1];
+  if v_code is null and (select count(*) from regexp_matches(v_text, v_run, 'g')) = 1 then
+    v_code := (regexp_match(v_text, v_run))[1];
+  end if;
+  if v_code is null then
     return;
   end if;
   insert into public.signin_codes (user_id, code) values (v_user, v_code);
