@@ -3412,3 +3412,11 @@ of the candidates on Persona's own work exists.
 - Pull request 49 (step AC, draft): `persona/mail.py`, `scripts/read_mail.py`, Modal function `read_mail`, `tests/test_mail.py`, a system-message parameter on the extractor, one new sentence in rule 18. No migration, no function deploy. Gmail's `category:purchases` picks the mails (Chase left out), the extractor on Tinfoil reads each, events go to `ingest` with collector `email`, site `gmail`.
 - Not run on a real inbox. Not confirmed: that `category:purchases` works through the API for his account; how many items the extractor keeps from real receipt mails.
 - Waiting on his yes: merge 49, and the first read of his inbox on Modal.
+
+## 15 December, 7:31 pm: mail reader merged; first run kept nothing; fix merged
+
+- 7:02 pm his yes: pull request 49 merged (main `4d92741`), first read on Modal, 20 mails: 20 listed, 20 read, 17 items named, all 17 dropped by the order-page check, nothing stored, $0.02. `category:purchases` works through the API for his account.
+- Pull request 50 (step AD): for mail an item is kept when the mail shows its name word for word, the price when the mail shows it, the time is the mail's own. His yes on a card at 7:30 pm; merged, main `faaa739`.
+- The rerun of the 20 mails has NOT happened: the Mac is off the bridge. He was given the command to run it himself.
+- Sidd asked for keys to run Persona on his device. He was told where each value lives; the publishable key and project URL were given in chat at his request (public by design). No secret passed through the chat.
+- Next in line: Plaid source (secrets saved, Sandbox).
