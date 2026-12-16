@@ -22,7 +22,7 @@ import psycopg
 
 from test_app_door import DSN, build_database, profile, test_dsn
 
-# The file is PENDING_step_z_google.sql until it is applied, and then carries its version.
+# The file carries its version in its name.
 (MIGRATION,) = (Path(__file__).resolve().parent.parent / "migrations").glob("*step_z_google.sql")
 
 BACK = "exp://127.0.0.1:8081/--/google"

@@ -333,7 +333,7 @@ Migration `20261215081824_pickup`, applied on 15 December 2026. Checked after: t
 
 ## Whose login is saved for a real site (step Y)
 
-Migration `PENDING_own_login.sql`. Not applied to the project yet.
+Migration `20261216000610_own_login`, applied on 15 December 2026 (Pacific). Checked after: the twelve function bodies, the four triggers, the table and every grant in the project are the same as in a database built from the file (one md5 over 57 lines). The cut at apply changed no row: the two sites that are not practice sites had no connection.
 
 - A welcome signs in with the login saved for the site. For a practice site that is a test account. For a real site it is one person's own account, and a welcome for anybody else would keep that person's session in another user's connection.
 - `site_login_owners (site, user_id, added_by, added_at)` says whose login is saved for a real site: one user for a site. A founder writes the row by hand, in SQL, after that person saved their own login. The service role reads it and nobody but the database owner writes it. It goes with the user's account and with the site's registry row. A row for a practice site changes nothing.
@@ -354,7 +354,7 @@ Migration `PENDING_own_login.sql`. Not applied to the project yet.
 
 ## Connecting Google (step Z)
 
-Migration `PENDING_step_z_google.sql` and the Edge Function `google`. Neither is applied or deployed yet.
+Migration `20261216000857_step_z_google`, applied on 15 December 2026 (Pacific), and the Edge Function `google`, deployed the same day as version 1 with JWT checking off. Checked after: the thirteen function bodies, both triggers, both tables, their constraints and every grant are the same as in a database built from the file (one md5 over 123 lines), and the project's own `google_is_app_address` and `google_challenge` answer as the tests expect. Over HTTP, with no sign-in waiting: `start` and `callback` answer 400 with the plain sentence, another address 404, and the pipeline's door 401 without the token. A whole sign-in has not been run yet.
 
 A user connects their Google account once, on Google's own page in the system browser. Persona never sees the Google password. The backend keeps a refresh token and the pipeline reads with short-lived access tokens: no browser, no sign-in by code.
 

@@ -15,8 +15,9 @@
 --     to Google, with the challenge of this sign-in's proof key (PKCE).
 --  3. Google sends the browser back to the function's callback with a code. The function
 --     trades the code for tokens, server to server, with the verifier of the proof key,
---     and hands the refresh token to google_signin_answer. That puts it in the Vault, keeps what Google said about the
---     account with the sign-in, and makes a link code: a second random value, used once.
+--     and hands the refresh token to google_signin_answer. That puts it in the Vault,
+--     keeps what Google said about the account with the sign-in, and makes a link code:
+--     a second random value, used once.
 --  4. The function sends the browser back to the app's return address with the link code.
 --     Never a token.
 --  5. The app calls app_google_finish with the link code. Only then is the account
