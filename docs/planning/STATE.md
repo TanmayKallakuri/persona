@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 3:04 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 4:03 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2381,6 +2381,54 @@ Mac: pull main, `npm install` in `app/`, restart Expo, tap Connect Google.
 said at 1:26 am), each a step of its own. For the six password sites: sign-in and check
 addresses, hosts and read addresses per site, the second Modal secret named in
 `deploy/modal_app.py`, the owner rows, and the code step.
+
+### Steps Y and Z are merged, a follow-up is open, nothing is live (4:03 pm, 15 December)
+
+He said "dude merge and start building" at 3:46 pm.
+
+- **Main is `30c760e`.** Pull request 44 (step Y) merged at `49b2c8a` as `3357449`. Pull
+  request 45 (step Z) merged at `e1247e0` as `30c760e`. Both were green on GitHub.
+- **The Mac is back** on the bridge and on power (27% at 3:49 pm). Reviews run in
+  `~/Developer/persona-review-v` (now detached at `e1247e0`), reports in its `out/`.
+- **Second reviewer, step Y.** Round 3 (`57a447f`): "do not merge": the service role can
+  rewrite a connection row and `job_start` went by the status alone. Fixed in
+  `49b2c8a`: `job_start` asks `site_login_is_for`; a trigger keeps a connection's id,
+  user, site and profile for every role; `connection_signin` replies with the recorded
+  outcome and the welcome goes by the reply; the owner branch of the practice guard is
+  tested with an owner that is not a superuser. Round 4 (`49b2c8a`): "merge", two
+  should-fixes.
+- **Second reviewer, step Z.** Round 1 (`df5b77a`): "merge", five should-fixes. Done in
+  `e1247e0`: the return address matched letter for letter, a proof key (PKCE, S256, the
+  verifier stays in the backend, `google_signin_peek` hands the function challenge,
+  verifier and return address), plain sentences for the browser, the apply-order check,
+  `email_verified === true`, a column grant for the service role. Round 2 (`e1247e0`):
+  "merge", one should-fix (a private network address can be somebody else's machine).
+- **Pull request 46 (draft), branch `step-z2`, head `da9a9a7`, green.** Worktree `/tmp/z`.
+  The should-fixes of both last rounds, in the two `PENDING_` files while they are still
+  unapplied: a profile on `kept_session_deletions` is never given to a new connection;
+  connections signed in before step Y's migration are cut once at apply; the welcome
+  also goes by the reply's outcome; Expo Go's return address is `127.0.0.1` or
+  `localhost` only. It has not been back to the reviewer. **Not merged: needs his word.**
+- **Checks at `da9a9a7`:** `test_google.py` 25, `test_app_door.py` 32, `test_pickup.py`
+  64, purchases 23, `tests` 738, Deno 20, app 205. Planted faults: step Y 67 of 67
+  (`/tmp/faults_y.py`), step Z 119 of 119 (`/tmp/faults_z.py`, written for `e1247e0`:
+  its address faults no longer match the text), the follow-up 19 of 19
+  (`/tmp/faults_followup.py`).
+- **Live, read only at 4:03 pm:** `site_registry` and `account_connections` are owned by
+  `postgres`, which is not a superuser there. Practice sites: `automationexercise`,
+  `lambdatest-playground`, `practicesoftwaretesting` (2 connections, both signed in).
+  `amazon` and `ebay` are not practice sites and have no connection, so the cut at apply
+  changes no row.
+- **Go-live, in this order, each on his word:** merge 46; apply `PENDING_own_login.sql`
+  and rename it to its version; apply `PENDING_step_z_google.sql` and rename it; deploy
+  `google` (`index.ts`, `core.ts`, JWT checking off); on the Mac close the app, pull
+  main, `npm install` in `app/`, restart Expo, open from `exp://127.0.0.1:8081`; he taps
+  Connect Google.
+- **Known:** Expo Go on a real phone cannot connect Google (needs a build with
+  `persona://google`). Google's revoke may end the whole grant. A discarded token is not
+  revoked and unfinished sign-ins are cleared only when somebody begins one: a step of
+  its own.
+- **Next build:** the Calendar reader (by API, a table of its own), then Gmail.
 
 ## Roles
 
