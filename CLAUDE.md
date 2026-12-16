@@ -75,4 +75,8 @@
     for, and keeps, the time, the title, the place and a few flags and counts. Never a
     description, a guest's name or address, a link or an attachment: a link is taken
     out of a title and a place, and a birthday is not kept. A read is kept only for the
-    connection it was made with, and only through `google_calendar_replace`.
+    connection it was made with, and only through `google_calendar_replace`. The receipts
+    in the mail are the one thing the pipeline reads itself (`persona/mail.py`): with a
+    short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
+    a purchase, and never a mail about signing in. The text goes to the extractor on the
+    private provider and nowhere else, and nothing of a mail is printed or logged.

@@ -69,10 +69,11 @@ ORDER_ITEMS_SCHEMA = {
 }
 
 
-def messages_for(page_text: str) -> list[dict]:
-    """What the extractor is sent: the system message, and the page text between two lines."""
+def messages_for(page_text: str, system: str = SYSTEM_MESSAGE) -> list[dict]:
+    """What the extractor is sent: the system message, and the page text between two lines.
+    A source that is not a shop's page (a mail) brings a system message of its own."""
     return [
-        {"role": "system", "content": SYSTEM_MESSAGE},
+        {"role": "system", "content": system},
         {"role": "user", "content": f"<page_text>\n{page_text}\n</page_text>"},
     ]
 
@@ -308,8 +309,9 @@ class PageCall:
 
 
 def extract_page(
-    guard: SpendGuard, model: Model, caller: ModelCaller, address: str, page_text: str, today: date
-) -> PageCall:
+    guard: SpendGuard, model: Model, caller: ModelCaller, address: str, page_text: str, today: date,
+    system: str = SYSTEM_MESSAGE,
+) -> PageCall:  # fmt: skip
     """One extractor call for one page, through the spend guard. It never raises: a call
     that fails comes back with its reason code."""
     started = time.monotonic()
@@ -317,7 +319,7 @@ def extract_page(
     try:
         response: Any = guard.call(
             model,
-            lambda: caller(model.id, messages_for(page_text), ORDER_ITEMS_SCHEMA, SCHEMA_NAME),
+            lambda: caller(model.id, messages_for(page_text, system), ORDER_ITEMS_SCHEMA, SCHEMA_NAME),
         )
         call.answered = True
         call.tokens_in = response.usage.prompt_tokens
