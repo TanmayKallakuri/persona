@@ -1,36 +1,38 @@
 # HANDOFF.md
 
 ## Metadata
-- **Date / Time:** 2026-12-16 10:45 PST
-- **Repo / Branch:** `TanmayKallakuri/persona` (private) @ `step-ah` (pull request 54, draft). Planning notes are on `step-3-brief` (`docs/planning/STATE.md` and this file).
-- **Base / Relevant Commit:** `step-ah` head `cf908d8`, `main` at `b9222f9`. If either has moved, this summary is stale.
-- **Handoff Reason:** checkpoint, asked for by Phoenix
+- **Date / Time:** 2026-12-16 13:05 PST
+- **Repo / Branch:** `TanmayKallakuri/persona` (private) @ `main`. Planning notes are on `step-3-brief` (this file; `docs/planning/STATE.md` is the old 3,496-line log and is no longer added to).
+- **Base / Relevant Commit:** `main` at `6e5e749` (pull requests 54 and 55 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`. If any has moved, this summary is stale.
+- **Handoff Reason:** checkpoint after the go-live of pull request 54
 
 ## Goal & Current State
 - **Objective:** Persona builds a persona of a user from the user's own accounts during a "dream" in which the user does nothing: the user signs in once at the welcome, agents read each site, the data lands in tables, and traits are made from the tables.
-- **Status:** Ready for review. Pull request 54 is green and waits for Phoenix's yes. Nothing of it is live. The part of the pipeline he keeps describing, agents signing in to his real sites with the stored logins, is not started.
+- **Status:** In progress. Calendar, mail and Plaid Sandbox are live and the pickup now runs them and the traits after every dream. No real site is read with a stored login yet, and the first one is not chosen: see "What was learned today".
 - **Running Processes:**
-  - Modal: app `persona-pickup` is deployed (workspace `personatesting01`), `pickup` runs every 2 minutes.
-  - MacBook: Expo dev server (`npx expo start --localhost --ios`, pids 32703 and 32718, log `/tmp/persona-setup/expo.log`), iPhone 18 Pro simulator booted. Battery at 12% and discharging at 10:44 am.
-  - Cloud workspace: none. The throwaway test Postgres is stopped.
+  - Modal: app `persona-pickup` deployed from `6e5e749` (workspace `personatesting01`), `pickup` every 2 minutes.
+  - MacBook: Expo dev server (pids 32703 and 32718). The simulator is not booted.
+  - Cloud workspace: none. The throwaway Postgres (`/tmp/pg-al`) is stopped.
 
-## Completed Work
-- Google sign-in from the app and the calendar read: live. 226 events for the app user.
-- Mail receipts reader (pull requests 49, 50): live. 402 mails read, 199 `purchased` events on site `gmail`, 40 merchants.
-- Plaid, Sandbox only (pull requests 51, 52): live. Migration `20261216072041_step_ae_plaid`, Edge Function `plaid` v2. One test bank connected from the app, 120 events on site `plaid_sandbox`.
-- `plaid_sandbox` marked as practice (pull request 53, migration `20261216084934_step_ag_plaid_sandbox_is_practice`). First persona from real data: 33 traits (20 subject, 10 brand, 3 counted) from 195 labelled purchases.
-- Step AH (pull request 54, draft, NOT live): three calendar traits counted in SQL with no model, the fixes from six reviewers (mail reader, Plaid function, calendar SQL), and the Google card line in the app.
+## Completed Work (16 December, after 10:45 am)
+- Pull request 54 is LIVE: migration `20261216201106_step_ah_calendar_traits` applied (the five function bodies live have the file's md5), function `plaid` deployed (Supabase calls it version 4, byte for byte the branch's files, JWT checking off), merged, Mac pulled, Modal redeployed.
+- Pull request 55 merged and deployed: after a dream the pickup runs `read_google_calendar.py`, `read_mail.py`, `sync_plaid.py`, `traits.py` for that user, once each. Deadlines 5, 25, 5 and 15 minutes.
+- On Phoenix's word the 199 old `gmail` events were deleted and the mail read again: 402 listed, 383 read, 165 purchases kept, $0.25. A repeat read of the newest 25 mails stored 1 event, from a mail that had held none: nothing was stored twice. Now 166 `gmail` events.
+- Traits for the app user: 36 (30 labelled, 3 buying, 3 calendar).
+- Pull request 56 (DoorDash and Uber parsers) closed, not merged. Branch `step-ai` kept.
+- Pull request 57 (deploy on merge), draft: one workflow and `supabase/config.toml`. Never run.
+- Pull request 58 (a forwarded sign-in code), draft: migration, function `code`, the welcome types the code in its one pass. Review faults fixed. `CLAUDE.md` on the branch words rules 1, 10 and 15, allowed by Phoenix. Never met a real code form.
+- Pull request 59 (Netflix, sign-in only), draft, parked: Phoenix's own Netflix sign-in fails. Its wiring of the pickup to the Modal secret `persona-logins` is what a next site reuses.
 
-## Files Modified (Uncommitted / Key Paths)
-Nothing is uncommitted: the cloud worktree `/tmp/ac`, the planning clone `/home/claude/persona` and the Mac clone `~/Developer/persona` (on `main`, `b9222f9`) are all clean. Key paths in pull request 54 (18 files):
-- `supabase/migrations/PENDING_step_ah_calendar_traits.sql` — NOT applied. Adds `persona_calendar`, `traits_compute_calendar` (maker `sql:calendar_v1`), re-creates `persona_publish`, `google_calendar_forget` and `plaid_link_begin` (now returns a boolean).
-- `supabase/functions/plaid/core.ts` — NOT deployed, live is v2. One unreadable bank no longer stops the others, a transaction the events table would refuse is left out or made fit, the webhook answers 500 when a bank could not be kept, keys masked in the log.
-- `persona/mail.py` — code lines, hidden text and bare 4 to 8 digit lines are not shown to the model; an item's key is made from the mail's own line; network errors and a 401 handled.
-- `app/src/words.ts` — the Google card no longer says "Reading it is not built yet".
-- `app/src/bank.ts` — `LOOKS` 5 to 10 (the app waits 30 seconds after Plaid's page).
-- `scripts/read_mail.py`, `scripts/sync_plaid.py`, `deploy/modal_app.py` — messages and unbuffered output.
-- `tests/test_mail.py`, `supabase/functions/plaid/core_test.ts`, `supabase/tests/test_calendar_traits.py`, `supabase/tests/test_plaid.py` — tests for the above.
-- `docs/planning/STATE.md` (branch `step-3-brief`) — the full log, 3,496 lines. Read only the last sections.
+## What was learned today
+- A four-seat review (iOS automation, iOS app and App Review, backend security, web data and deploy) read the four pull requests against Apple's documentation, the App Store Review Guidelines and Supabase, Modal and Expo docs. Reddit could not be reached by any seat.
+- Under rule 12 (GET only) DoorDash and Uber cannot be read: Uber's history is a POST to `riders.uber.com/graphql`, DoorDash loads its orders through `graphql/getConsumerOrdersWithDetails` (one public report says POST).
+- Uber's developer docs list `history` as a general OAuth scope (trip times, product, city). Whether a new app is granted it is not confirmed.
+- The Shortcuts message automation can run with no tap and no notification (Apple's guide). Its request body is JSON, a form or a file. Setup is by hand. An in-app Shortcuts action needs a native build.
+- App Review: guideline 5.2.2 bears on holding other sites' passwords. Risk judged high by the review seat.
+- A WebView in the app builds in Expo Go, reads only while the app is open, and gets no Password AutoFill for a site that does not name the app.
+- Of the six sites whose logins Phoenix stored, his mail shows purchases at DoorDash only (4 of 166). His Instacart order history is empty (seen once in the cloud browser he had signed in himself). One merchant holds 44 of the 166 purchases and eight hold 109. No merchant name was read.
+- Open source worth borrowing from: `PDP-Connect/data-connectors` (Apache 2.0) for which endpoint a site reads and its schemas. Its runtime uses Patchright (rule 3). `dlt-hub/dlt` for tables per site.
 
 ## Decisions & Constraints
 
@@ -44,10 +46,9 @@ Nothing is uncommitted: the cloud worktree `/tmp/ac`, the planning clone `/home/
 - "u are not a cofounder i have a cofounder you are just a builder". Phoenix and Sidd make the product calls.
 - Call him Phoenix. No emojis, no double dashes, less AI slop.
 
-### Where the drift was
-- After "STOP OVERENGINEERING STUFF" (15 December, 6:25 pm) the hours still went to hardening: 802 Python tests, four more rounds of edge-case fixes after 2 am, a 3,496-line state file.
-- The pipeline he described on 15 December at 1:26 am (logins, then an agent reads each site, a schema per site, tables, then a dream that finds patterns across them) has no real site running. He typed his logins for six sites into the Modal secret `persona-logins`, and nothing reads it. Login-code capture, which he said "we need", is not built. API connectors (Calendar, Gmail, Plaid) were built instead.
-- The same go-live question was put to him three times while other work could have moved.
+
+### Where the earlier drift was
+- Hours went to hardening after "STOP OVERENGINEERING STUFF", the pipeline he described had no real site running, and the same go-live question was put three times. Status and plans to him are short, TLDR style.
 
 ### Product decisions in force
 - Free tiers first. Buy a service where one exists. No vendor contact.
@@ -61,6 +62,9 @@ Nothing is uncommitted: the cloud worktree `/tmp/ac`, the planning clone `/home/
 - The pipeline is hosted on Modal.
 - Parked: eBay, encryption (required before any outsider's data), pull request 48 (the mail index).
 
+- (16 December) Netflix was picked as the first real site on "you decide", then parked. Uber by OAuth is open: he registers the developer app.
+- (16 December) A forwarded sign-in code may be held until the welcome takes it and typed once by code. The wording is in pull request 58.
+
 ### Hard limits. Do not loosen.
 - `CLAUDE.md` on main has 19 rules. Read it first. The ones that bite most: 1, 2, 3, 5, 9, 10, 11, 14, 16, 17, 18, 19.
 - No password, key, token or verification code passes through a chat or a model. Phoenix types or pastes them himself. Never open the Windows `.env` or `~/.modal.toml`, never click Reveal in the Supabase dashboard, never read a Vault value.
@@ -72,6 +76,7 @@ Nothing is uncommitted: the cloud worktree `/tmp/ac`, the planning clone `/home/
 - Chase mail is never read (the Gmail search carries `-from:chase.com`).
 - No billing is added anywhere without his word.
 
+
 ### Gotchas
 - App user id: `fcac293c-cf1f-433d-8485-eca3a04acadf`. Supabase project `persona`, ref `ruvbwscqoueqjmecnrmo`.
 - A migration that is not applied yet is named `PENDING_<name>.sql`. Apply it, rename it to its version in the branch, then merge.
@@ -81,35 +86,41 @@ Nothing is uncommitted: the cloud worktree `/tmp/ac`, the planning clone `/home/
 - GitHub only through `gh api`. Push with `git -c push.negotiate=true push`.
 - SQL test files share one database: run one at a time.
 - Plaid Sandbox on Plaid's page: phone `415-555-0010`, code `123456`, then `user_good` / `pass_good`. A real phone number does not work there.
-- The 199 stored `gmail` events carry old item keys. Reading the same mails again stores all of them twice.
+
+- Supabase asks Phoenix to confirm a migration that drops something, in the Claude app, and waits two minutes. Tell him before sending it.
+- `apply_migration` and `deploy_edge_function` take the text written out in the call: a file reference is refused. Check afterwards: `md5(prosrc)` against the file's function bodies, and `get_edge_function` against the files byte for byte.
+- A draft is marked ready with `gh api -X POST repos/<owner>/<repo>/pulls/<n>/ccr/ready_for_review`. GraphQL is not available.
+- Mac commands go through Desktop Commander (`start_process`). `device_bash` is a Linux VM and has no `modal`.
+- A `modal run` from the Mac that lasts more than two minutes also runs the `pickup` schedule in its temporary app. A dream taken there is cut off when the run ends. Keep hand runs short, or start no dream during one.
+- Logs of today's Mac runs: `/tmp/persona-setup/*-1216*.log` (counts only).
+- `add_site_logins.py` is on the Mac at `~/Developer/persona-modal/`. The secret `persona-logins` holds `PERSONA_LOGIN_<SITE>_USERNAME` and `_PASSWORD` for the sites he typed. No value was read.
 
 ## Commands Run & Results
-- `env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy /tmp/venv-tf/bin/python -B -m unittest discover -s tests` -> pass, 802 tests
-- `/tmp/deno-bin/deno test --no-lock supabase/functions/` -> pass, 65 tests
-- `PERSONA_SQL_TEST_DSN=... python -B supabase/tests/<file>.py`, one file at a time -> pass: app door 32, calendar traits 13, google 25, google calendar 15, purchases 23, pickup 64, plaid 12
-- `npx tsc --noEmit` and `npx jest` in `app/` -> pass, 215 tests
-- GitHub checks on `cf908d8` -> pass, all four jobs
-- `modal run deploy/modal_app.py::read_mail --user-id <app user> --limit 500` -> "402 purchase mails listed, 402 read", 199 items kept, 1 dropped, $0.33
-- `modal run deploy/modal_app.py::sync_plaid --user-id <app user>` -> "1 banks, 192 transactions seen, 120 of them purchases, 120 new"
-- `modal run deploy/modal_app.py::make_traits --user-id <app user>` -> 195 purchases labelled in 5 calls, 4 sensitive left out, 33 traits published, $0.04
-- The QA reviewers' own test files against the fixed code -> mail 81 of 93, Plaid function 48 of 70, calendar SQL 18 of 29, plaid SQL 24 of 25. The remaining failures are behaviour changed on purpose or the accepted losses in `STATE.md`. Those files are not in the repo (`/tmp/qa1`, `/tmp/qa2`, `/tmp/qa3` in the cloud workspace only).
+- `PYTHONPATH=. python -B -m unittest discover -s tests` on `main` with 54 and 55 -> pass, 808 tests
+- GitHub checks, four jobs each -> pass on `2884e4d` (55), `e14ab28` (54), `c0c5005` (57), `ecf7b0b` (58). Not looked at for `07bc35e` (58) and `778eba4` (59).
+- `modal deploy deploy/modal_app.py` on the Mac at `6e5e749` -> deployed in 78 seconds
+- `modal run deploy/modal_app.py::read_mail --user-id <app user> --limit 500` -> 402 listed, 383 read, 165 kept, 3 dropped, $0.25
+- `modal run deploy/modal_app.py::read_mail --user-id <app user> --limit 25` -> 14 kept, 1 new, $0.02
+- `modal run deploy/modal_app.py::make_traits --user-id <app user>` -> 160 labelled in 5 calls, 5 sensitive left out, 36 traits, $0.03
+- Pull request 58: `tests` 788, `tests_browser` 51, Deno 4, SQL signin codes 7 and app door 32 on a local Postgres 16
 
 ## Immediate Next Steps
-1. Go-live of pull request 54, only on Phoenix's yes: apply `PENDING_step_ah_calendar_traits.sql` with Supabase `apply_migration` (name `step_ah_calendar_traits`), `git mv` it to its version on `step-ah` and push, deploy function `plaid` as v3 from `supabase/functions/plaid/index.ts` and `core.ts` (JWT check off), mark the pull request ready and merge it, `git pull` on the Mac and reopen Expo Go, then `modal run deploy/modal_app.py::make_traits --user-id fcac293c-cf1f-433d-8485-eca3a04acadf`.
-2. Start what was put off: our own agent on one of his six stored site logins (DoorDash, Uber, Starbucks, Instacart, Netflix, Resy). Existing pieces: `scripts/welcome.py` and `persona/signin.py` (sign-in), `scripts/understand_site.py` and `persona/site_record.py` (what a site is), `scripts/dream.py` and `persona/page_read.py` (reading), `persona/login_store.py` (logins). Needed from Phoenix: which site first, and his word on that site's read addresses and hosts.
-3. Make the dream start the reads itself. Today `read_google_calendar`, `read_mail`, `sync_plaid` and `make_traits` in `deploy/modal_app.py` are each started by hand. Simplest form: `pickup` calls them in order.
-4. Before any second mail read: delete the 199 `gmail` events for the app user (his yes), read again, run `make_traits` again.
+1. The first real site. It should be one where his purchases are. Phoenix names it, or gives his word that merchant names in his `gmail` events may be read to pick it. Then: the site in `SITES`, its registry row, the approvals on his word, the `site_login_owners` row by his own hand (rule 10), one welcome.
+2. Pull request 57, on his yes: he makes the GitHub environment `production`, limits it to `main`, and puts the four secrets there. After that a merge is the go-live and a migration is merged under its version, not as `PENDING_`.
+3. Pull request 58 needs a real iPhone and a real code form before a merge, and the app screen that hands out the forwarding address and token (an eighth `app_` function, rules 16 and 17).
+4. Uber by OAuth, once he has registered the developer app.
 5. Bank spending into traits: Plaid events have no `payload.name`, so `persona_purchases` skips them.
+6. A reader for pages that are not purchases (`viewed` events) is not built.
 
 ## Blockers & Open Questions
-- Phoenix has not answered the go-live question for pull request 54 (put to him at 2:48 am and 10:38 am).
-- Phoenix to confirm that "Where the drift was" above is what he means by what was being ignored.
-- Plaid, wrong user: someone signed in can begin a connection, send another person the start link, and that person's bank lands in the sender's account. Needs a design call. Must be closed before any outsider or production keys.
+- The first real site is not chosen (next step 1).
+- Whether any of these sites lets a cloud browser with no stealth sign in is not confirmed for a single one. No welcome has run on a real site.
+- The new mail reader kept 165 purchases where the old one kept 199, and 18 mails could not be read. Whether real purchases were lost is not confirmed: no event was read.
+- The pickup reads the newest 150 purchase mails after every dream, about $0.12, and makes the traits, about $0.03.
+- Traits use `America/Los_Angeles` for every user: the backend holds no zone per user.
+- Plaid, wrong user: someone signed in can begin a connection, send another person the start link, and that person's bank lands in the sender's account. Must be closed before any outsider or production keys.
 - Other Plaid gaps: `plaid_links` holds one try a user, a reconnected bank stores every purchase twice, changed or removed transactions are not read, no `/item/remove` on account deletion, the webhook is not verified.
 - Plaid production: his side (Trial access, that secret saved, `PLAID_ENV=production`), and the Sandbox bank removed first.
-- Login-code capture: no approach decided. He pointed to Misento and `3eif/imessage-mcp`. The previous agent's line: build on Apple's documented capabilities, do not take Misento's app apart.
-- Sidd has the Kernel key, the ingest token and the publishable key from Phoenix. To connect Google he has to be added as a test user: the Google client is in Testing.
-- Not confirmed: whether any of the 243 mails that gave no items were receipts the model passed over; whether the trait labels are good (no value was read); whether the mail run of 12:26 am showed the private model a code that stood below its label.
+- Sidd has the Kernel key, the ingest token and the publishable key. To connect Google he has to be added as a test user.
 - Before any outsider's data: a lawyer's read of each site's terms, a privacy assessment, encryption, Google's security review for Gmail read access.
-- Mac: on battery at 12%. `claude auth login` on the Mac is due before 17 December.
-- `add_site_logins.py` (the script he used to type the six logins) is not in the repo yet.
+- `claude auth login` on the Mac is due before 17 December.
