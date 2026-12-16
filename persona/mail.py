@@ -20,6 +20,7 @@ import base64
 import email.utils
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
@@ -64,7 +65,7 @@ _PIN = re.compile(r"\bPIN\b")
 # A line that speaks of a code or a password is not shown to the model, in any mail, and
 # neither is the line after it: a code often stands alone below its label.
 _SECRET_LINE = re.compile(
-    r"\bcodes?\b|verif\w*|authenticat\w*|one[- ]time|\b2fa\b|sign[- ]?in|log[- ]?in|c[oó]digo|kode|passwor[dt]|passcode|\botp\b|contrase[nñ]a|\bclave\b|mot de passe|kennwort|senha"
+    r"\bcodes?\b|verif\w*|authenticat\w*|one[- ]time|\b2fa\b|sign[- ]?in|log[- ]?in|c[oó]digo|codic[ei]|kode|\bkod\b|passwor[dt]|passcode|passphrase|\btokens?\b|\botp\b|contrase[nñ]a|\bclave\b|mot de passe|kennwort|senha"
     r"|認証|コード|パスワード|暗証|验证码|驗證碼|密码|密碼|कोड|पासवर्ड|ओटीपी|пароль|\bкод\b",
     re.IGNORECASE,
 )
@@ -265,11 +266,17 @@ def shown(text: str) -> str:
     code or a password, no empty line, and no longer than an order page may be."""
     lines = []
     after_secret = False
-    for line in text[: 10 * extract.MAX_PAGE_CHARS].replace("\r", "\n").split("\n"):
-        # The whole line is searched for the word, however long it is.
-        secret = bool(_SECRET_LINE.search(line) or _PIN.search(line))
-        # The rest is looked through up to this length: those patterns slow down on a long line.
+    # Letters nobody sees (a zero-width space inside a word) are taken out first: with
+    # them a word is not found.
+    seen = "".join(char for char in text[: 10 * extract.MAX_PAGE_CHARS] if unicodedata.category(char) != "Cf")
+    for line in seen.replace("\r", "\n").split("\n"):
+        # Links and addresses are looked for up to this length: those patterns slow down on
+        # a long line. Nothing past it is shown.
         cut = _ADDRESS.sub(" ", _LINK.sub(" ", line[:LINE_LONGEST]))
+        # The word is looked for in what is left, and in the rest of the line however long
+        # it is. A word inside a link (login, token) does not count: the link is gone.
+        rest = line[LINE_LONGEST:]
+        secret = bool(_SECRET_LINE.search(cut) or _PIN.search(cut) or _SECRET_LINE.search(rest) or _PIN.search(rest))
         cells = [cell for cell in (_BLANKS.sub(" ", cell).strip() for cell in cut.split("\t")) if cell]
         if not cells and not secret:
             continue  # an empty line is not the line after

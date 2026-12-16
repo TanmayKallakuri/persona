@@ -328,6 +328,18 @@ class ThirdRoundTest(unittest.TestCase):
         self.assertEqual(kept.items_kept, 0)
 
 
+class FourthRoundTest(unittest.TestCase):
+    def test_more_words_for_a_code_and_a_word_split_by_a_letter_nobody_sees(self):
+        for line in ("Token: 482913", "Passphrase: 482913", "Il tuo codice \u00e8 482913", "Din kod \u00e4r 482913", "Your c\u200bode is 482913", "Your co\u00adde is 482913"):
+            self.assertNotIn("482913", mail.shown(f"Order\n{line}\nFlat White\t$4.50"), line)
+        # A word inside a link is no such word: the link goes, and the line after it stays.
+        self.assertEqual(mail.shown("Flat White\t$4.50\nhttps://shop.example/login?token=abc&code=482913\nAlmond Croissant\t$3.75"), "Flat White\t$4.50\nAlmond Croissant\t$3.75")
+        # A label, its link and the code below them: none of the three is shown.
+        self.assertEqual(mail.shown("Order\nVerify here:\nhttps://shop.example/v\n482913 is valid for ten minutes\nThanks"), "Order\nThanks")
+        # A name with such a letter inside it is shown without it.
+        self.assertEqual(mail.shown("Flat\u200b White\t$4.50"), "Flat White\t$4.50")
+
+
 class ReviewFixesRunTest(World):
     def test_a_refused_first_batch_is_sent_once_more_without_the_proposal(self):
         answers = [(400, "the site is approved"), (200, json.dumps({"received": 2, "inserted": 2, "duplicates": 0}))]
