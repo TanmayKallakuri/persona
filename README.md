@@ -213,6 +213,16 @@ Not checked: the app has not been opened on an iPhone. Starting a dream from the
 
 The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 
+## Google calendar
+
+`scripts/read_google_calendar.py` asks the backend to read the calendar of a user's connected Google account, once. The `google` function does the reading and keeps what it saw in `google_calendar_events`, in place of what the last read kept. The script holds no Google token and is told counts only.
+
+```
+python scripts/read_google_calendar.py --user <uuid>
+```
+
+It prints how many events were kept and the days the read covers (a year back, two months ahead). It ends with 1, and nothing is changed, when Google is not connected for the user, the user did not let Persona read the calendar, or Google did not answer. `supabase/README.md` says what is kept of an event and what is not.
+
 ## eBay orders
 
 `scripts/import_ebay_orders.py` reads the account holder's own eBay orders through eBay's Trading API (the call `GetOrders`, buyer role) and turns each order line into a `purchased` event. It uses no model, no browser and no worker. eBay gives the last 90 days and no further back.

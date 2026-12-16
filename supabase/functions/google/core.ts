@@ -13,11 +13,15 @@
 //                                    code. Never a token.
 //   POST /google  {op, ...}          the pipeline, with the ingest token. access_token
 //                                    gives a short-lived access token for a user.
+//                                    read_calendar reads the user's calendar here and
+//                                    answers with counts (calendar.ts).
 //
 // This code writes no token, code or state to a log, and no reply to the browser holds a
 // token. A reply never repeats what Google said: it uses its own words. The platform
 // keeps its own log of requests, with their addresses: for the callback that is the
 // state and Google's code, which is used once and is traded by then.
+
+import { CALENDAR_SCOPE, readCalendar } from './calendar.ts'
 
 export const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 export const TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -37,6 +41,8 @@ export type Deps = {
   env: (name: string) => string | undefined
   rpc: (fn: string, args: Record<string, unknown>) => Promise<RpcResult>
   fetch: (input: string, init?: RequestInit) => Promise<Response>
+  // The time, when a test sets it. Otherwise the clock.
+  now?: () => Date
 }
 
 const STATE = /^[0-9a-f]{64}$/
@@ -261,13 +267,20 @@ async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Respon
     return json(400, { error: 'body must be JSON' })
   }
   if (!isObject(body)) return json(400, { error: 'body must be a JSON object' })
-  if (body.op !== 'access_token') return json(400, { error: 'op must be access_token' })
+  if (body.op !== 'access_token' && body.op !== 'read_calendar') {
+    return json(400, { error: 'op must be access_token or read_calendar' })
+  }
   const user = body.user_id
   if (typeof user !== 'string' || !UUID.test(user)) return json(400, { error: 'user_id must be a UUID' })
 
   const held = await deps.rpc('google_refresh_token', { p_user_id: user })
   if (held.error || !isObject(held.data) || typeof held.data.refresh_token !== 'string') {
     return json(409, { error: 'not_connected' })
+  }
+  const scopes: unknown[] = Array.isArray(held.data.scopes) ? held.data.scopes : []
+  // Asked for before Google is: a calendar the user did not agree to is not read.
+  if (body.op === 'read_calendar' && !scopes.includes(CALENDAR_SCOPE)) {
+    return json(409, { error: 'calendar_not_granted' })
   }
   const fresh = await tokenRequest(deps, {
     client_id: config.clientId,
@@ -287,10 +300,19 @@ async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Respon
   const access = fresh.body.access_token
   if (typeof access !== 'string' || !access) return json(502, { error: 'Google did not give a token' })
   await deps.rpc('google_token_checked', { p_user_id: user, p_valid: true })
+
+  if (body.op === 'read_calendar') {
+    // The access token stays here. The pipeline is told how much was kept, and of when.
+    const read = await readCalendar(deps, access, user)
+    if (!read.ok) {
+      return json(502, { error: read.error === 'not_kept' ? 'the calendar was not kept' : 'Google did not give the calendar' })
+    }
+    return json(200, { events: read.events, from: read.from, to: read.to, cut_short: read.cutShort })
+  }
   return json(200, {
     access_token: access,
     expires_in: typeof fresh.body.expires_in === 'number' ? fresh.body.expires_in : null,
-    scopes: Array.isArray(held.data.scopes) ? held.data.scopes : [],
+    scopes,
   })
 }
 

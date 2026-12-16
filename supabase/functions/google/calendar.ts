@@ -1,0 +1,180 @@
+// Reading the calendar of a connected Google account (step AA).
+//
+// One read asks Google for the events of the user's own calendar in a fixed window and
+// hands all of them to google_calendar_replace, which replaces what was kept for the user
+// in one transaction. The access token is used here and goes nowhere else.
+//
+// What is asked for is what is kept: when, the title, the place, and a few flags and
+// counts. The `fields` parameter leaves the rest out of Google's reply: no description,
+// no guest's name or address, no link, no attachment ever reaches this function.
+//
+// The reply to the pipeline holds counts and the window. Never an event.
+
+import type { Deps } from './core.ts'
+
+export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly'
+export const EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
+// Everything this function ever sees of an event.
+export const FIELDS =
+  'timeZone,nextPageToken,items(id,status,summary,location,start,end,recurringEventId,eventType,transparency,organizer(self),attendees(self,responseStatus),created,updated)'
+// The window of one read: a year back, and two months ahead.
+export const DAYS_BACK = 365
+export const DAYS_AHEAD = 60
+// Google gives at most 2,500 events a page. Four pages are 10,000, which is also the most
+// the database takes for one read.
+export const PAGE_SIZE = 2500
+export const MAX_PAGES = 4
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/
+// A moment as Google writes one (RFC 3339): a date, a time, and Z or an offset.
+const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/
+const ZONE = /^[A-Za-z0-9_+/-]{1,64}$/
+const KIND = /^[A-Za-z]{1,40}$/
+const ANSWERS = ['accepted', 'declined', 'tentative', 'needsAction']
+
+export type Row = {
+  event_id: string
+  series_id: string | null
+  status: string
+  title: string | null
+  place: string | null
+  all_day: boolean
+  starts_at: string | null
+  ends_at: string | null
+  start_date: string | null
+  end_date: string | null
+  time_zone: string | null
+  kind: string
+  busy: boolean
+  mine: boolean
+  guests: number
+  my_answer: string | null
+  made_at: string | null
+  changed_at: string | null
+}
+
+export type ReadResult =
+  | { ok: true; events: number; from: string; to: string; cutShort: boolean }
+  | { ok: false; error: 'google_failed' | 'not_kept' }
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// A line of text as it is kept: the ends cut, at most 500 characters, or nothing.
+function text(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const cut = Array.from(value.trim()).slice(0, 500).join('')
+  return cut === '' ? null : cut
+}
+
+// A moment Google gave, as it is kept. Google marks some old events with the year 0000,
+// which the database cannot hold: anything before 1970 is left out.
+function moment(value: unknown): string | null {
+  if (typeof value !== 'string' || !MOMENT.test(value)) return null
+  const time = Date.parse(value)
+  return Number.isFinite(time) && time >= 0 ? value : null
+}
+
+// One event of Google's reply as a row, or null when it is not one to keep: a cancelled
+// event, or one this code does not understand. `zone` is the calendar's own time zone.
+export function toRow(event: unknown, zone: unknown): Row | null {
+  if (!isObject(event)) return null
+  const { id, status, start, end } = event
+  if (typeof id !== 'string' || id === '' || id.length > 1024) return null
+  if (status !== 'confirmed' && status !== 'tentative') return null
+  if (!isObject(start) || !isObject(end)) return null
+
+  const allDay = typeof start.date === 'string'
+  let when: Pick<Row, 'starts_at' | 'ends_at' | 'start_date' | 'end_date'>
+  if (allDay) {
+    if (typeof end.date !== 'string' || !DAY.test(start.date as string) || !DAY.test(end.date)) return null
+    if (end.date < (start.date as string)) return null
+    when = { starts_at: null, ends_at: null, start_date: start.date as string, end_date: end.date }
+  } else {
+    const startsAt = moment(start.dateTime)
+    const endsAt = moment(end.dateTime)
+    if (!startsAt || !endsAt || Date.parse(endsAt) < Date.parse(startsAt)) return null
+    when = { starts_at: startsAt, ends_at: endsAt, start_date: null, end_date: null }
+  }
+
+  const named = typeof start.timeZone === 'string' ? start.timeZone : zone
+  const series = event.recurringEventId
+  const attendees = Array.isArray(event.attendees) ? event.attendees.filter(isObject) : []
+  const me = attendees.find((attendee) => attendee.self === true)
+  return {
+    event_id: id,
+    series_id: typeof series === 'string' && series !== '' && series.length <= 1024 ? series : null,
+    status,
+    title: text(event.summary),
+    place: text(event.location),
+    all_day: allDay,
+    ...when,
+    time_zone: typeof named === 'string' && ZONE.test(named) ? named : null,
+    kind: typeof event.eventType === 'string' && KIND.test(event.eventType) ? event.eventType : 'default',
+    // Google leaves transparency out for an event that blocks the time.
+    busy: event.transparency !== 'transparent',
+    mine: isObject(event.organizer) && event.organizer.self === true,
+    // The other people on the invitation, as a number.
+    guests: attendees.filter((attendee) => attendee.self !== true).length,
+    my_answer: me && typeof me.responseStatus === 'string' && ANSWERS.includes(me.responseStatus) ? me.responseStatus : null,
+    made_at: moment(event.created),
+    changed_at: moment(event.updated),
+  }
+}
+
+// One read of the user's own calendar. `access` is a fresh access token for the account.
+export async function readCalendar(deps: Deps, access: string, user: string): Promise<ReadResult> {
+  const now = (deps.now ? deps.now() : new Date()).getTime()
+  const day = 24 * 60 * 60 * 1000
+  const from = new Date(now - DAYS_BACK * day).toISOString()
+  const to = new Date(now + DAYS_AHEAD * day).toISOString()
+
+  const rows = new Map<string, Row>() // by id: an event Google lists twice is kept once
+  let pageToken = ''
+  let cutShort = false
+  for (let page = 0; ; page++) {
+    if (page === MAX_PAGES) {
+      cutShort = true
+      break
+    }
+    const query = new URLSearchParams({
+      // Each meeting of a repeating series is an event of its own, in the order they start.
+      singleEvents: 'true',
+      orderBy: 'startTime',
+      timeMin: from,
+      timeMax: to,
+      maxResults: String(PAGE_SIZE),
+      fields: FIELDS,
+    })
+    if (pageToken) query.set('pageToken', pageToken)
+    let body: unknown
+    try {
+      const response = await deps.fetch(`${EVENTS_URL}?${query.toString()}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${access}` },
+      })
+      if (!response.ok) return { ok: false, error: 'google_failed' }
+      body = await response.json()
+    } catch {
+      return { ok: false, error: 'google_failed' }
+    }
+    if (!isObject(body)) return { ok: false, error: 'google_failed' }
+    for (const event of Array.isArray(body.items) ? body.items : []) {
+      const row = toRow(event, body.timeZone)
+      if (row) rows.set(row.event_id, row)
+    }
+    if (typeof body.nextPageToken !== 'string' || body.nextPageToken === '') break
+    pageToken = body.nextPageToken
+  }
+
+  const kept = await deps.rpc('google_calendar_replace', {
+    p_user_id: user,
+    p_from: from,
+    p_to: to,
+    p_events: [...rows.values()],
+    p_cut_short: cutShort,
+  })
+  if (kept.error || !isObject(kept.data) || typeof kept.data.events !== 'number') return { ok: false, error: 'not_kept' }
+  return { ok: true, events: kept.data.events, from, to, cutShort }
+}

@@ -26,7 +26,7 @@ DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
-    "google_connections", "google_signins",
+    "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
     "persona_published", "site_login_owners", "site_stops", "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
@@ -189,6 +189,18 @@ class Door(unittest.TestCase):
             "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
             " values (%s, '1234567890', array['openid'], %s)",
             (user, vault_secret()),
+        )
+        # What one read of that account's calendar kept (step AA).
+        db.execute(
+            "insert into public.google_calendar_events"
+            " (user_id, google_sub, event_id, status, all_day, starts_at, ends_at, busy, mine, guests)"
+            " values (%s, '1234567890', 'evt-1', 'confirmed', false, now(), now() + interval '1 hour', true, true, 0)",
+            (user,),
+        )
+        db.execute(
+            "insert into public.google_calendar_reads (user_id, google_sub, read_from, read_to, events)"
+            " values (%s, '1234567890', now() - interval '1 year', now(), 1)",
+            (user,),
         )
         db.execute(
             "insert into public.google_signins"

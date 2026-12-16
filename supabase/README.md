@@ -375,6 +375,23 @@ A user connects their Google account once, on Google's own page in the system br
 - The platform's own request log keeps the address of each request. For the callback that is the state and Google's code, which is used once and is traded by then. The function's code logs nothing.
 - Tests: `supabase/tests/test_google.py` (25, against the throwaway Postgres with a stand-in for the Vault from `bootstrap.sql`) and `supabase/functions/google/core_test.ts` (20, `deno test`, with stand-ins for the environment, the database and fetch).
 
+## Reading the Google calendar (step AA)
+
+Migration `PENDING_step_aa_google_calendar.sql` and the `read_calendar` op of the Edge Function `google` (`calendar.ts`). Neither is applied or deployed yet.
+
+- `POST /functions/v1/google` with `x-ingest-token`, `{"op": "read_calendar", "user_id": ...}`: one read of the user's own calendar. The function gets an access token for the connected account, asks Google for the events, hands all of them to `google_calendar_replace` and answers `{events, from, to, cut_short}`. The access token is used inside the function and goes nowhere else. The reply holds counts and the window, never an event.
+- What is asked for is what is kept. The request names its fields (`fields=`), so Google's reply holds for each event only: its id, its status, its title and place, its start and end, the series it belongs to, Google's kind of event, whether it blocks the time, whether the user organizes it, for each guest whether it is the user and what was answered, and when it was made and changed. No description, no guest's name or address, no link, no attachment reaches the function.
+- The window: events that end after a year ago and start before two months from now, each meeting of a repeating series on its own (`singleEvents`). At most four pages of 2,500. A calendar with more is cut short and the read says so.
+- An event that is cancelled, or that the function does not understand (no id, no start or end, an end before the start, a moment that is not RFC 3339), is left out. Odd values in an event that is understood are left empty: a title is cut at 500 characters, a time before 1970 is dropped (Google marks some old events with the year 0000).
+- `google_calendar_events (user_id, google_sub, event_id, series_id, status, title, place, all_day, starts_at, ends_at, start_date, end_date, time_zone, kind, busy, mine, guests, my_answer, made_at, changed_at, read_at)`: one row for an event, as the last read saw it. An event with a time has `starts_at` and `ends_at`. One that lasts whole days has `start_date` and `end_date`, and the end date is the first day after it. `guests` is a number: who they are is not kept.
+- `google_calendar_reads (user_id, google_sub, read_from, read_to, events, cut_short, read_at)`: one row for a user, what the last read covered.
+- `google_calendar_replace(user_id, from, to, events, cut_short)`: the one way in, service role only. It deletes the user's events and inserts the read's in one transaction, so the table is never half of one read and half of another. A read with one event a column refuses keeps nothing, and what was kept before stays. The Google account is taken from the user's own connection, never from the caller, and a user with no connected account is refused.
+- The calendar goes with the account, and with the Google connection: when the connection is removed, or names another Google account, the events and the read row are deleted.
+- Who may do what: a user and a visitor hold no right on either table or on the function. The service role reads both tables, and changes the events only through a read.
+- A calendar the user did not agree to (the scope is not among the granted ones) is not asked for: 409 `calendar_not_granted`, and Google is not called at all. 409 `not_connected` and `needs_sign_in` as for `access_token`. 502 when Google does not answer or the database does not take the read: nothing is changed.
+- Not done: a dream does not start a read (a founder runs `scripts/read_google_calendar.py`); the app says nothing about the calendar; only the user's own calendar is read, not others they can see; nothing is made of the events yet.
+- Tests: `supabase/tests/test_google_calendar.py` (12), `supabase/functions/google/calendar_test.ts` (17), `tests/test_google_read.py` (9).
+
 ## eBay (step M)
 
 Migration `20261212195934_ebay_site` adds the `site_registry` row `ebay`: read through eBay's own API only, not approved for any browser read, no hosts, not a practice site. `scripts/import_ebay_orders.py` stores its `purchased` events through `ingest`, with the collector `api`. On 12 December 2026 the row exists and holds 0 events: the importer has not been run against eBay.
