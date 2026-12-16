@@ -7,7 +7,9 @@
 A user who taps Connect asks for a sign-in, and a user who taps Start dreaming opens a
 dream. Each waits in the database until a pickup takes it. The pickup runs
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream, one after the other,
-each in a process of its own. Work that was taken is never taken again.
+each in a process of its own. Work that was taken is never taken again. After a dream it
+runs the reads for that user once each, in order: scripts/read_google_calendar.py,
+scripts/read_mail.py, scripts/sync_plaid.py and scripts/traits.py.
 
 A pickup takes sign-ins only for the sites this machine holds a usable login for, so a
 machine with a login missing leaves those sign-ins waiting and takes dreams only.
