@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 4:17 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 4:32 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2459,6 +2459,46 @@ this occasion.
 - **Review worktree** `~/Developer/persona-review-v` is detached at `e1247e0`. The
   follow-up (pull request 46) has not been to the second reviewer.
 - **Next build:** the Calendar reader (step AA). Then Gmail.
+
+### Google is connected for real, and step AA (the Calendar reader) is built (4:32 pm, 15 December)
+
+- **His first sign-in worked** (4:22 pm, "okay i logged in so login looks good hows the
+  backend"). Checked by counts: one `google_connections` row, status connected, both
+  scopes granted (calendar and Gmail, read only), one secret in the Vault, no sign-in row
+  left. The app shows "Connected as" with his address. So the client id and secret are
+  right, Google takes the proof key from a web client with a secret, and Expo Go on the
+  simulator hands the return address back.
+- **The cloud workspace restarted** at about 4:20 pm. Files were kept. The test Postgres
+  has to be started again after such a restart (`mkdir -p /tmp/pgsock`, then `pg_ctl`).
+- **Step AA, pull request 47 (draft), branch `step-aa`, head `01d8d42`.** Worktree
+  `/tmp/aa`. Started by my own one-minute follow-up after the go-live, because he said
+  "merge and start building".
+  - SQL `PENDING_step_aa_google_calendar.sql`: `google_calendar_events` (one row for an
+    event: time or dates, title, place, series, kind, busy, mine, guests as a number,
+    my_answer), `google_calendar_reads` (what the last read covered),
+    `google_calendar_replace` (service role, replaces a user's events as a whole, takes
+    `google_sub` from the connection), a trigger that deletes the calendar with the
+    connection or when it names another account. Refuses to run before step Z's.
+  - Function: `calendar.ts` and the `read_calendar` op in `core.ts`. The read is done
+    inside the function: the access token does not leave it. The request names its
+    fields, so no description, no guest's name or address and no link reach it. Window:
+    365 days back, 60 ahead. At most 4 pages of 2,500. Reply: counts and the window.
+  - Python: `persona/google_read.py`, `scripts/read_google_calendar.py` (counts only),
+    and a second Modal function `read_google_calendar` with no schedule
+    (`modal run deploy/modal_app.py::read_google_calendar --user-id <uuid>`). The Mac has
+    no pipeline `.env` and no pipeline Python, so Modal is where a read is started.
+  - Rule 18 gains two sentences (reading inside the function; what is kept of an event).
+    A rule change: needs his eye.
+  - Checks: `test_google_calendar.py` 12, door 32, google 25, pickup 64, purchases 23,
+    `tests` 748, Deno 37. Planted faults 80 of 80 (`/tmp/faults_aa.py`). Second reviewer
+    started at 4:32 pm (`out/review-step-aa.txt` on the Mac).
+  - Choices that are his to change: the window, what is kept of an event, only the
+    user's own calendar.
+- **Live steps for step AA, each on his word:** apply the migration (then rename the
+  file), deploy `google` with three files (`index.ts`, `core.ts`, `calendar.ts`), one
+  `modal run` of the read for his user from the Mac.
+- **After that:** a dream starts the read by itself and the app says what was read
+  (step AB), then the Gmail reader.
 
 ## Roles
 
