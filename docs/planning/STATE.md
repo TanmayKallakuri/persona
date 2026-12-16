@@ -3455,3 +3455,11 @@ of the candidates on Persona's own work exists.
 - First read on Modal (`sync_plaid`): 1 bank, 192 transactions seen, 120 purchases, 120 new. In the database: 120 events on `plaid_sandbox`, 9 merchants, 6 categories, 24 December 2025 to 10 December 2026, none on `plaid`, cursor saved.
 - Real spending needs Plaid production access, that secret saved, and `PLAID_ENV=production`. His to do.
 - Still waiting on his word: the mail read over up to 500 receipt mails.
+
+## 16 December, 12:43 am: the year's receipt mails are read
+
+- His yes at 12:25 am for the mail read on up to 500 receipt mails. Ran on Modal 12:26 to 12:38 am: 402 purchase mails listed (all of the last year), 402 read, 0 about signing in, 0 unreadable, 159 held something bought, 199 items kept, 1 dropped, 182 new events (17 were there from the 20-mail run), 0 failed calls, $0.33.
+- In the database: 199 events, 159 mails, 40 merchant domains, 167 with a price, 17 December 2025 to 10 December 2026, none from Chase, no link or address in a name.
+- Not known: whether any of the 243 mails that gave nothing were receipts the model passed over. Counts cannot tell.
+- Launched with `modal run --detach` under `caffeinate -i` so a sleeping Mac would not end it. Side effect: the detached app also ran the `pickup` schedule next to the deployed one for those 12 minutes (jobs are claimed with `skip locked`, nothing waited). It stopped with the run. Next time: no `--detach`.
+- The script's progress lines only show at the end: stdout is block-buffered in the subprocess.
