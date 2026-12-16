@@ -365,8 +365,11 @@ class Google(unittest.TestCase):
 
     def test_the_pipeline_reads_the_token_of_a_connected_account_only(self):
         user = self.connected()
+        # With the id of the Vault secret since step AA: which connection the token is.
+        secret = self.one("select token_secret::text from public.google_connections where user_id = %s", user)
         self.assertEqual(
-            self.pipeline("select public.google_refresh_token(%s)", user), {"refresh_token": TOKEN, "scopes": SCOPES}
+            self.pipeline("select public.google_refresh_token(%s)", user),
+            {"refresh_token": TOKEN, "scopes": SCOPES, "token_secret": secret},
         )
         self.refused("not connected", self.pipeline, "select public.google_refresh_token(%s)", str(uuid.uuid4()))
         self.refused("not connected", self.pipeline, "select public.google_refresh_token(%s)", None)

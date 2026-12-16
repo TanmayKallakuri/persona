@@ -282,6 +282,11 @@ async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Respon
   if (body.op === 'read_calendar' && !scopes.includes(CALENDAR_SCOPE)) {
     return json(409, { error: 'calendar_not_granted' })
   }
+  // Which connection the token is: a read is kept only for the one it was made with.
+  const connection = held.data.token_secret
+  if (body.op === 'read_calendar' && (typeof connection !== 'string' || !UUID.test(connection))) {
+    return json(502, { error: 'the calendar was not kept' })
+  }
   const fresh = await tokenRequest(deps, {
     client_id: config.clientId,
     client_secret: config.clientSecret,
@@ -303,7 +308,7 @@ async function pipeline(req: Request, deps: Deps, config: Setup): Promise<Respon
 
   if (body.op === 'read_calendar') {
     // The access token stays here. The pipeline is told how much was kept, and of when.
-    const read = await readCalendar(deps, access, user)
+    const read = await readCalendar(deps, access, user, connection as string)
     if (!read.ok) {
       return json(502, { error: read.error === 'not_kept' ? 'the calendar was not kept' : 'Google did not give the calendar' })
     }

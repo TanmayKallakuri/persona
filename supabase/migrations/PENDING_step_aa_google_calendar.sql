@@ -7,16 +7,24 @@
 -- 1. google_calendar_events holds the events of the user's own calendar as the last read
 --    saw them: when, what it is called, where, and a few counts. Never a description, a
 --    guest's name or address, a link or an attachment: the google function does not even
---    ask Google for those.
+--    ask Google for those, and it takes links out of a title and a place, where a join
+--    link with its passcode is often pasted. The table refuses a title or a place that
+--    still holds one.
 -- 2. google_calendar_reads holds one row for a user: what the last read covered.
--- 3. google_calendar_replace is the one way in. The google function calls it once for a
---    read, with everything the read saw. The user's rows are replaced as a whole in one
---    transaction, so the table is never half of one read and half of another. It takes
---    the Google account from the user's own connection, never from its caller, and
---    refuses when no account is connected.
--- 4. The rows go with the account (on delete cascade), and with the Google connection:
---    when it is removed or names another Google account, the calendar that was read from
---    the old one goes.
+-- 3. google_calendar_replace is the one way in, for the pipeline's role too: that role
+--    reads the two tables and writes them through this function only. The google
+--    function calls it once for a read, with everything the read saw. The user's rows are
+--    replaced as a whole in one transaction, and two reads for one user wait for each
+--    other, so the table is never half of one read and half of another. It takes the
+--    Google account from the user's own connection, never from its caller.
+-- 4. A read is kept only for the connection it was read with. google_refresh_token now
+--    also says which Vault secret the token is, the google function hands that back with
+--    the events, and the read is refused when the user's connection is no longer that one
+--    (another account was connected while Google was being asked), is not connected, or
+--    no longer holds the calendar scope.
+-- 5. The rows go with the account (on delete cascade), and with the Google connection:
+--    when it is removed, names another Google account, or no longer holds the calendar
+--    scope, the calendar that was read goes.
 --
 -- Nothing here is shown in the app yet, and no dream starts a read yet: a founder starts
 -- one by hand (scripts/read_google_calendar.py).
@@ -36,16 +44,22 @@ create table public.google_calendar_events (
     constraint google_calendar_events_sub check (google_sub ~ '^[0-9]{1,40}$'),
   -- Google's id of the event. One meeting of a repeating series has an id of its own.
   event_id text not null
-    constraint google_calendar_events_id check (char_length(event_id) between 1 and 1024),
+    -- Printable characters with no blank, as Google writes an id.
+    constraint google_calendar_events_id check (char_length(event_id) between 1 and 1024 and event_id !~ '[^!-~]'),
   -- The series it belongs to, when it repeats.
   series_id text
-    constraint google_calendar_events_series check (series_id is null or char_length(series_id) between 1 and 1024),
+    constraint google_calendar_events_series check (
+      series_id is null or (char_length(series_id) between 1 and 1024 and series_id !~ '[^!-~]')),
   status text not null
     constraint google_calendar_events_status check (status in ('confirmed', 'tentative')),
+  -- A line of plain text: no link (a join link carries its passcode) and no control
+  -- character.
   title text
-    constraint google_calendar_events_title check (title is null or char_length(title) between 1 and 500),
+    constraint google_calendar_events_title check (
+      title is null or (char_length(title) between 1 and 500 and title !~ '://' and title !~ '[\u0001-\u001f\u007f]')),
   place text
-    constraint google_calendar_events_place check (place is null or char_length(place) between 1 and 500),
+    constraint google_calendar_events_place check (
+      place is null or (char_length(place) between 1 and 500 and place !~ '://' and place !~ '[\u0001-\u001f\u007f]')),
   -- An event with a time has starts_at and ends_at. One that lasts whole days has
   -- start_date and end_date, and the end date is the first day after it.
   all_day boolean not null,
@@ -56,14 +70,16 @@ create table public.google_calendar_events (
   -- The time zone the calendar shows the event in: an IANA name, as Google gives it.
   time_zone text
     constraint google_calendar_events_zone check (time_zone is null or time_zone ~ '^[A-Za-z0-9_+/-]{1,64}$'),
-  -- Google's kind of event: default, outOfOffice, focusTime, workingLocation, birthday, fromGmail.
+  -- Google's kind of event: default, outOfOffice, focusTime, workingLocation, fromGmail. A
+  -- birthday is not kept: it is called by another person's name.
   kind text not null default 'default'
-    constraint google_calendar_events_kind check (kind ~ '^[A-Za-z]{1,40}$'),
-  -- Whether the event blocks the time. Free events (a reminder, a birthday) do not.
+    constraint google_calendar_events_kind check (kind ~ '^[A-Za-z]{1,40}$' and kind <> 'birthday'),
+  -- Whether the event blocks the user's time. One marked free does not, and neither does
+  -- one the user declined.
   busy boolean not null,
   -- Whether the user set the event up.
   mine boolean not null,
-  -- How many other people are invited. A number only.
+  -- How many other people are invited. A number only, and rooms are not people.
   guests integer not null
     constraint google_calendar_events_guests check (guests between 0 and 100000),
   -- What the user answered to the invitation: accepted, declined, tentative, needsAction.
@@ -104,19 +120,45 @@ alter table public.google_calendar_events enable row level security;
 alter table public.google_calendar_reads enable row level security;
 revoke all on table public.google_calendar_events, public.google_calendar_reads
   from public, anon, authenticated, service_role;
--- The pipeline's role reads what was kept (the persona is made from it later) and writes
--- through google_calendar_replace only, which runs with its rights.
-grant select, insert, delete on table public.google_calendar_events to service_role;
-grant select, insert, update on table public.google_calendar_reads to service_role;
+-- The pipeline's role reads what was kept (the persona is made from it later). It writes
+-- through google_calendar_replace only, which runs with its owner's rights.
+grant select on table public.google_calendar_events, public.google_calendar_reads to service_role;
 
 -- ---------------------------------------------------------------------------------------
 -- One read replaces what was kept for the user.
 
+-- The reply of step Z's function, with the id of the Vault secret added: which connection
+-- the token is. The id is not the token.
+create or replace function public.google_refresh_token(p_user_id uuid)
+returns jsonb
+language plpgsql stable security invoker set search_path = ''
+as $$
+declare
+  v_connection public.google_connections%rowtype;
+  v_token text;
+begin
+  select * into v_connection from public.google_connections c
+  where c.user_id = p_user_id and c.status = 'connected';
+  if not found then
+    raise exception 'Google is not connected for this user';
+  end if;
+  select d.decrypted_secret into v_token from vault.decrypted_secrets d
+  where d.id = v_connection.token_secret;
+  if v_token is null then
+    raise exception 'Google is not connected for this user';
+  end if;
+  return jsonb_build_object(
+    'refresh_token', v_token, 'scopes', to_jsonb(v_connection.scopes),
+    'token_secret', v_connection.token_secret);
+end;
+$$;
+
 create function public.google_calendar_replace(
-  p_user_id uuid, p_from timestamptz, p_to timestamptz, p_events jsonb, p_cut_short boolean default false
+  p_user_id uuid, p_token_secret uuid, p_from timestamptz, p_to timestamptz, p_events jsonb,
+  p_cut_short boolean default false
 )
 returns jsonb
-language plpgsql security invoker set search_path = ''
+language plpgsql security definer set search_path = ''
 as $$
 declare
   v_sub text;
@@ -131,13 +173,18 @@ begin
   if jsonb_array_length(p_events) > 10000 then
     raise exception 'too many events for one read';
   end if;
-  -- Whose calendar this is comes from the user's own connection, not from the caller. The
-  -- row is locked: the account cannot change under a read that is being stored.
+  -- Whose calendar this is comes from the user's own connection, not from the caller, and
+  -- it has to be the connection the read was made with: the same token, still connected,
+  -- still allowed to read the calendar. The row is locked to the end of the transaction,
+  -- so the account cannot change under a read that is being kept, and a second read for
+  -- the same user waits here for the first.
   select c.google_sub into v_sub from public.google_connections c
   where c.user_id = p_user_id and c.status = 'connected'
-  for share;
+    and c.token_secret = p_token_secret
+    and 'https://www.googleapis.com/auth/calendar.events.readonly' = any (c.scopes)
+  for no key update;
   if v_sub is null then
-    raise exception 'Google is not connected for this user';
+    raise exception 'this is not the connection the calendar was read with';
   end if;
 
   delete from public.google_calendar_events e where e.user_id = p_user_id;
@@ -175,8 +222,10 @@ returns trigger
 language plpgsql security definer set search_path = ''
 as $$
 begin
-  -- The connection is removed, or it names another Google account now.
-  if tg_op = 'DELETE' or new.google_sub is distinct from old.google_sub then
+  -- The connection is removed, names another Google account now, or was made again
+  -- without the calendar.
+  if tg_op = 'DELETE' or new.google_sub is distinct from old.google_sub
+     or not ('https://www.googleapis.com/auth/calendar.events.readonly' = any (new.scopes)) then
     delete from public.google_calendar_events e where e.user_id = old.user_id;
     delete from public.google_calendar_reads r where r.user_id = old.user_id;
   end if;
@@ -185,9 +234,10 @@ end;
 $$;
 
 create trigger google_calendar_forget
-  after delete or update of google_sub on public.google_connections
+  after delete or update of google_sub, scopes on public.google_connections
   for each row execute function public.google_calendar_forget();
 
-revoke all on function public.google_calendar_replace(uuid, timestamptz, timestamptz, jsonb, boolean) from public, anon, authenticated;
-grant execute on function public.google_calendar_replace(uuid, timestamptz, timestamptz, jsonb, boolean) to service_role;
+-- google_refresh_token keeps the grants it had: create or replace does not change them.
+revoke all on function public.google_calendar_replace(uuid, uuid, timestamptz, timestamptz, jsonb, boolean) from public, anon, authenticated;
+grant execute on function public.google_calendar_replace(uuid, uuid, timestamptz, timestamptz, jsonb, boolean) to service_role;
 revoke all on function public.google_calendar_forget() from public, anon, authenticated, service_role;

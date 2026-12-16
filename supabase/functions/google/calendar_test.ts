@@ -14,6 +14,8 @@ const REFRESH = '1//refresh-token-that-must-not-leak'
 const ACCESS = 'ya29.access-token-that-must-not-leak'
 const SECRET = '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leak'
 const NOW = new Date('2026-12-15T20:00:00.000Z')
+// Which connection the token is: the id of its Vault secret, as the database names it.
+const CONNECTION = '5b0e6f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5c'
 
 function equal(actual: unknown, expected: unknown, what = ''): void {
   const a = JSON.stringify(actual)
@@ -67,7 +69,7 @@ function world(options: {
     INGEST_TOKEN: 'ingest-token',
   }
   const answers: Record<string, unknown | Error> = {
-    google_refresh_token: { refresh_token: REFRESH, scopes: options.scopes ?? ['openid', CALENDAR_SCOPE] },
+    google_refresh_token: { refresh_token: REFRESH, scopes: options.scopes ?? ['openid', CALENDAR_SCOPE], token_secret: CONNECTION },
     google_token_checked: { status: 'connected' },
     google_calendar_replace: { events: 1 },
     ...options.rpc,
@@ -128,16 +130,26 @@ Deno.test('who the guests are is never in a row, only how many', () => {
   ]
   const row = toRow(meeting('evt-1', { attendees: guests, description: 'SECRET-NOTES', hangoutLink: 'https://meet.example/x', creator: { email: 'c@example.com' } }), null)
   equal([row!.guests, row!.my_answer], [1, 'tentative'])
+  // A room on the invitation is not a person.
+  const rooms = [{ self: true, responseStatus: 'accepted' }, { resource: true, responseStatus: 'accepted' }, { responseStatus: 'accepted' }, { resource: false }]
+  equal(toRow(meeting('evt-1', { attendees: rooms }), null)!.guests, 2)
   const whole = JSON.stringify(row)
   for (const hidden of ['example.com', 'A Guest', 'SECRET-NOTES', 'meet.example']) truthy(!whole.includes(hidden), `${hidden} is in the row`)
   equal(Object.keys(row!).sort(), Object.keys(ROW).sort(), 'a row has the columns of the table and no other')
 })
 
 Deno.test('what Google is asked for names no description, no guest and no link', () => {
-  for (const hidden of ['description', 'email', 'displayName', 'htmlLink', 'hangoutLink', 'conferenceData', 'attachments', 'creator', 'extendedProperties', 'source']) {
-    truthy(!FIELDS.includes(hidden), `${hidden} is asked for`)
+  const names = FIELDS.split(/[^A-Za-z]+/).filter(Boolean)
+  for (const hidden of ['description', 'email', 'displayName', 'htmlLink', 'hangoutLink', 'conferenceData', 'attachments', 'creator', 'extendedProperties', 'source', 'comment', 'gadget']) {
+    truthy(!names.includes(hidden), `${hidden} is asked for`)
   }
-  truthy(FIELDS.includes('attendees(self,responseStatus)'), 'of a guest only whether it is the user, and the answer')
+  // Every name that is asked for, so that one more is a decision and not a slip.
+  equal(
+    [...new Set(names)].sort(),
+    ['attendees', 'created', 'end', 'eventType', 'id', 'items', 'location', 'nextPageToken', 'organizer', 'recurringEventId',
+      'resource', 'responseStatus', 'self', 'start', 'status', 'summary', 'timeZone', 'transparency', 'updated'],
+  )
+  truthy(FIELDS.includes('attendees(self,responseStatus,resource)'), 'of a guest only whether it is the user or a room, and the answer')
   truthy(FIELDS.includes('organizer(self)'), 'of the organizer only whether it is the user')
 })
 
@@ -145,6 +157,11 @@ Deno.test('an event that is cancelled or not understood is not a row', () => {
   const far = 'x'.repeat(1025)
   for (const [what, event] of [
     ['cancelled', meeting('a', { status: 'cancelled' })],
+    // Google makes these from the user's contacts: another person's name and day.
+    ['a birthday', meeting('a', { eventType: 'birthday', summary: 'A Friend\u2019s birthday' })],
+    ['an id with a blank', meeting('evt 1', {})],
+    ['an id with a line break', meeting('evt\n1', {})],
+    ['an id that is not plain', meeting('evt-\u00e9', {})],
     ['no status', meeting('a', { status: undefined })],
     ['no id', meeting('', {})],
     ['an id that is too long', meeting(far, {})],
@@ -164,6 +181,48 @@ Deno.test('an event that is cancelled or not understood is not a row', () => {
   }
 })
 
+Deno.test('a link is taken out of a title and a place, with what follows it', () => {
+  // People paste the join link into the place or the title. It carries the passcode.
+  const cases: Array<[string, string | null]> = [
+    ['https://us02web.zoom.example/j/8123456789?pwd=SECRETpass1', null],
+    ['Sync https://meet.example/abc-defg-hij now', 'Sync now'],
+    ['Call (zoommtg://zoom.example/join?confno=812&pwd=SECRET)', 'Call ('],
+    ['www.calendly.example/me/30min', null],
+    ['see www.meet.example now', 'see now'],
+    ['zoom.example/j/8123456789?pwd=SECRETpass1 room 4', 'room 4'],
+    ['Lunch at cafe.example/menu', 'Lunch at'],
+    ['HTTPS://MEET.EXAMPLE/X', null],
+    ['what is left ://of one', 'what is left of one'],
+    // Plain words stay as they are, and so does a number with a dot and a slash.
+    ['Cafe Strada, 2300 College Ave', 'Cafe Strada, 2300 College Ave'],
+    ['Score 3.5/5 review', 'Score 3.5/5 review'],
+    ['1:1 with Sam', '1:1 with Sam'],
+  ]
+  for (const [given, kept] of cases) {
+    const row = toRow(meeting('evt-1', { summary: given, location: given }), null)!
+    equal([row.title, row.place], [kept, kept], given)
+    truthy(!JSON.stringify(row).includes('SECRET') && !JSON.stringify(row).includes('://'), `${given}: a link is kept`)
+  }
+})
+
+Deno.test('a title or a place the database could not hold is made plain', () => {
+  const row = toRow(meeting('evt-1', { summary: 'Line one\nline\ttwo\u0000 \u0085 end\u2028', location: `half \ud83d of a pair \udc00 here` }), null)!
+  equal([row.title, row.place], ['Line one line two end', 'half of a pair here'])
+  // A whole pair is a character and stays.
+  equal(toRow(meeting('evt-1', { summary: 'Party \ud83c\udf89' }), null)!.title, 'Party \ud83c\udf89')
+  // The row goes to the database as JSON: nothing in it may be a character jsonb refuses.
+  truthy(!/[\u0000-\u001f]/.test(JSON.parse(JSON.stringify(row)).title), 'a control character is kept')
+})
+
+Deno.test('an invitation the user declined does not block their time', () => {
+  const busy = (attendees: unknown, transparency?: string) => toRow(meeting('evt-1', { attendees, transparency }), null)!.busy
+  equal(busy([{ self: true, responseStatus: 'declined' }, { responseStatus: 'accepted' }]), false)
+  equal(busy([{ self: true, responseStatus: 'accepted' }, { responseStatus: 'declined' }]), true)
+  equal(busy([{ self: true, responseStatus: 'tentative' }]), true)
+  equal(busy(undefined), true)
+  equal(busy(undefined, 'transparent'), false)
+})
+
 Deno.test('odd values are left out and the event is kept', () => {
   const row = toRow(meeting('evt-1', {
     summary: `  ${'t'.repeat(600)}  `, location: '   ', recurringEventId: 'series-9', eventType: 'focusTime',
@@ -179,6 +238,8 @@ Deno.test('odd values are left out and the event is kept', () => {
   equal(toRow(meeting('evt-1', { eventType: 'weird kind!', start: { dateTime: '2026-12-15T15:00:00-08:00' } }), 'UTC')!.kind, 'default')
   equal(toRow(meeting('evt-1', { start: { dateTime: '2026-12-15T15:00:00-08:00' } }), 'Asia/Kolkata')!.time_zone, 'Asia/Kolkata')
   equal(toRow(meeting('evt-1', { summary: 7, location: ['x'] }), null)!.title, null)
+  // A series id that is not plain is left out, and the event is kept.
+  equal(toRow(meeting('evt-1', { recurringEventId: 'series 9' }), null)!.series_id, null)
 })
 
 Deno.test('a read asks Google for one window of the user\'s own calendar and keeps it through the database', async () => {
@@ -196,7 +257,9 @@ Deno.test('a read asks Google for one window of the user\'s own calendar and kee
     singleEvents: 'true', orderBy: 'startTime', timeMin: from, timeMax: to, maxResults: String(PAGE_SIZE), fields: FIELDS,
   })
   equal(calls.map((call) => call.fn), ['google_refresh_token', 'google_token_checked', 'google_calendar_replace'])
-  equal(stored(calls)[0].args, { p_user_id: USER, p_from: from, p_to: to, p_events: [ROW], p_cut_short: false })
+  // The read is handed over with the connection it was made with: the database keeps it
+  // only if the user's connection is still that one.
+  equal(stored(calls)[0].args, { p_user_id: USER, p_token_secret: CONNECTION, p_from: from, p_to: to, p_events: [ROW], p_cut_short: false })
 })
 
 Deno.test('the reply to the pipeline holds counts and never an event or a token', async () => {
@@ -249,6 +312,27 @@ Deno.test('a calendar the user did not agree to is not asked for', async () => {
     const response = await read(deps)
     equal([response.status, await response.json()], [409, { error: 'calendar_not_granted' }])
     equal([sent, calls.map((call) => call.fn)], [[], ['google_refresh_token']], 'Google is not asked for a token either')
+  }
+})
+
+Deno.test('a read is not started when the database does not say which connection the token is', async () => {
+  for (const secret of [undefined, null, 'not-a-uuid', 7]) {
+    const { deps, calls, sent } = world({ rpc: { google_refresh_token: { refresh_token: REFRESH, scopes: [CALENDAR_SCOPE], token_secret: secret } } })
+    const response = await read(deps)
+    equal([response.status, await response.json()], [502, { error: 'the calendar was not kept' }], String(secret))
+    equal([sent, stored(calls)], [[], []], 'Google is not asked and nothing is written')
+  }
+})
+
+Deno.test('the other op is as it was: an access token, with or without a named connection', async () => {
+  for (const held of [{ refresh_token: REFRESH, scopes: ['openid'] }, { refresh_token: REFRESH, scopes: ['openid'], token_secret: CONNECTION }]) {
+    const { deps, sent } = world({ rpc: { google_refresh_token: held } })
+    const response = await handle(
+      new Request(`${BASE}/google`, { method: 'POST', headers: { 'x-ingest-token': 'ingest-token' }, body: JSON.stringify({ op: 'access_token', user_id: USER }) }),
+      deps,
+    )
+    equal([response.status, await response.json()], [200, { access_token: ACCESS, expires_in: 3599, scopes: ['openid'] }])
+    equal(asked(sent), [], 'the calendar is not read')
   }
 })
 

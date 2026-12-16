@@ -73,4 +73,6 @@
     inside the `google` function: the access token of a read does not leave it, and the
     pipeline is told counts and never an event. Of a calendar event Persona asks Google
     for, and keeps, the time, the title, the place and a few flags and counts. Never a
-    description, a guest's name or address, a link or an attachment.
+    description, a guest's name or address, a link or an attachment: a link is taken
+    out of a title and a place, and a birthday is not kept. A read is kept only for the
+    connection it was made with, and only through `google_calendar_replace`.

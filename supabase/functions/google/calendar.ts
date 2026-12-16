@@ -6,7 +6,9 @@
 //
 // What is asked for is what is kept: when, the title, the place, and a few flags and
 // counts. The `fields` parameter leaves the rest out of Google's reply: no description,
-// no guest's name or address, no link, no attachment ever reaches this function.
+// no guest's name or address, no link, no attachment ever reaches this function. People
+// paste join links into a title or a place, so links are taken out of those two as well.
+// A birthday is not kept: it is called by another person's name.
 //
 // The reply to the pipeline holds counts and the window. Never an event.
 
@@ -16,7 +18,7 @@ export const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.r
 export const EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
 // Everything this function ever sees of an event.
 export const FIELDS =
-  'timeZone,nextPageToken,items(id,status,summary,location,start,end,recurringEventId,eventType,transparency,organizer(self),attendees(self,responseStatus),created,updated)'
+  'timeZone,nextPageToken,items(id,status,summary,location,start,end,recurringEventId,eventType,transparency,organizer(self),attendees(self,responseStatus,resource),created,updated)'
 // The window of one read: a year back, and two months ahead.
 export const DAYS_BACK = 365
 export const DAYS_AHEAD = 60
@@ -29,6 +31,14 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 // A moment as Google writes one (RFC 3339): a date, a time, and Z or an offset.
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/
 const ZONE = /^[A-Za-z0-9_+/-]{1,64}$/
+// An id as Google writes one: printable, with no blank.
+const ID = /^[!-~]{1,1024}$/
+// A link: anything with a scheme, anything that starts with www., and a host with a path
+// behind it (zoom.us/j/...). What follows it up to the next blank goes too: that is where
+// a passcode sits.
+const LINK = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S*|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\/\S*/gi
+// Control characters, and half of a pair of surrogates: the database takes neither.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
 const KIND = /^[A-Za-z]{1,40}$/
 const ANSWERS = ['accepted', 'declined', 'tentative', 'needsAction']
 
@@ -61,10 +71,17 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-// A line of text as it is kept: the ends cut, at most 500 characters, or nothing.
+// A line of text as it is kept: plain words with no link in it, single blanks, at most
+// 500 characters, or nothing.
 function text(value: unknown): string | null {
   if (typeof value !== 'string') return null
-  const cut = Array.from(value.trim()).slice(0, 500).join('')
+  const plain = value
+    .replace(UNPRINTABLE, ' ')
+    .replace(LINK, ' ')
+    .replace(/:\/\//g, ' ') // whatever is left of a link the pattern did not take whole
+    .replace(/\s+/g, ' ')
+    .trim()
+  const cut = Array.from(plain).slice(0, 500).join('').trim()
   return cut === '' ? null : cut
 }
 
@@ -81,8 +98,10 @@ function moment(value: unknown): string | null {
 export function toRow(event: unknown, zone: unknown): Row | null {
   if (!isObject(event)) return null
   const { id, status, start, end } = event
-  if (typeof id !== 'string' || id === '' || id.length > 1024) return null
+  if (typeof id !== 'string' || !ID.test(id)) return null
   if (status !== 'confirmed' && status !== 'tentative') return null
+  // Google makes birthdays from the user's contacts: other people's names and days.
+  if (event.eventType === 'birthday') return null
   if (!isObject(start) || !isObject(end)) return null
 
   const allDay = typeof start.date === 'string'
@@ -102,9 +121,10 @@ export function toRow(event: unknown, zone: unknown): Row | null {
   const series = event.recurringEventId
   const attendees = Array.isArray(event.attendees) ? event.attendees.filter(isObject) : []
   const me = attendees.find((attendee) => attendee.self === true)
+  const answer = me && typeof me.responseStatus === 'string' && ANSWERS.includes(me.responseStatus) ? me.responseStatus : null
   return {
     event_id: id,
-    series_id: typeof series === 'string' && series !== '' && series.length <= 1024 ? series : null,
+    series_id: typeof series === 'string' && ID.test(series) ? series : null,
     status,
     title: text(event.summary),
     place: text(event.location),
@@ -112,19 +132,22 @@ export function toRow(event: unknown, zone: unknown): Row | null {
     ...when,
     time_zone: typeof named === 'string' && ZONE.test(named) ? named : null,
     kind: typeof event.eventType === 'string' && KIND.test(event.eventType) ? event.eventType : 'default',
-    // Google leaves transparency out for an event that blocks the time.
-    busy: event.transparency !== 'transparent',
+    // Google leaves transparency out for an event that blocks the time. An invitation
+    // the user declined does not block theirs.
+    busy: event.transparency !== 'transparent' && answer !== 'declined',
     mine: isObject(event.organizer) && event.organizer.self === true,
-    // The other people on the invitation, as a number.
-    guests: attendees.filter((attendee) => attendee.self !== true).length,
-    my_answer: me && typeof me.responseStatus === 'string' && ANSWERS.includes(me.responseStatus) ? me.responseStatus : null,
+    // The other people on the invitation, as a number. A room is not a person.
+    guests: attendees.filter((attendee) => attendee.self !== true && attendee.resource !== true).length,
+    my_answer: answer,
     made_at: moment(event.created),
     changed_at: moment(event.updated),
   }
 }
 
-// One read of the user's own calendar. `access` is a fresh access token for the account.
-export async function readCalendar(deps: Deps, access: string, user: string): Promise<ReadResult> {
+// One read of the user's own calendar. `access` is a fresh access token for the account,
+// and `connection` names the connection it was made from (the id of its Vault secret):
+// the database keeps the read only if the user's connection is still that one.
+export async function readCalendar(deps: Deps, access: string, user: string, connection: string): Promise<ReadResult> {
   const now = (deps.now ? deps.now() : new Date()).getTime()
   const day = 24 * 60 * 60 * 1000
   const from = new Date(now - DAYS_BACK * day).toISOString()
@@ -170,6 +193,7 @@ export async function readCalendar(deps: Deps, access: string, user: string): Pr
 
   const kept = await deps.rpc('google_calendar_replace', {
     p_user_id: user,
+    p_token_secret: connection,
     p_from: from,
     p_to: to,
     p_events: [...rows.values()],

@@ -5,7 +5,8 @@
 The backend does the reading: it asks Google for the events of the user's own calendar,
 from a year back to two months ahead, and keeps them in place of what the last read kept.
 This script only asks for it. It prints how many events were kept and the days the read
-covers. It never prints an event, a token or a key.
+covers. It never prints an event, a token or a key. When no answer comes back it says
+that it does not know whether the read was kept, and it does not ask again.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ def main(argv: list[str] | None = None, read=read_calendar, out=print, config=No
         done = read(google_url(config.ingest_url), config.ingest_token, args.user)
     except GoogleReadError as error:
         out(f"The google endpoint replied {error.status}: {error.reason}")
-        out("Nothing was changed.")
+        out("It is not known whether the read was kept." if error.unknown else "Nothing was changed.")
         return 1
     out(f"Calendar read: {done.events} events kept, {day(done.read_from)} to {day(done.read_to)}")
     if done.cut_short:

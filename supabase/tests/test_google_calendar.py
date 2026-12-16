@@ -8,6 +8,8 @@ Run by hand, like test_app_door.py and with the same setting:
 
 import json
 import sys
+import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -19,6 +21,8 @@ from test_app_door import DSN, build_database, test_dsn
 (MIGRATION,) = (Path(__file__).resolve().parent.parent / "migrations").glob("*step_aa_google_calendar.sql")
 FROM, TO = "2026-01-01T00:00:00Z", "2027-02-01T00:00:00Z"
 SUB = "1234567890"
+CALENDAR = "https://www.googleapis.com/auth/calendar.events.readonly"
+NOT_THE_ONE = "this is not the connection the calendar was read with"
 
 
 def timed(event_id: str = "evt-1", **changes) -> dict:
@@ -59,27 +63,42 @@ class Calendar(unittest.TestCase):
         if self.db.info.transaction_status != psycopg.pq.TransactionStatus.INERROR:
             self.db.execute("reset role")
 
-    def connected(self, sub: str = SUB, status: str = "connected") -> str:
-        """A user with a Google account in the given state."""
+    def connected(self, sub: str = SUB, status: str = "connected", scopes: tuple = ("openid", CALENDAR), db=None) -> str:
+        """A user with a Google account in the given state, who agreed to the given scopes."""
+        db = db or self.db
         user = str(uuid.uuid4())
-        self.db.execute("insert into auth.users (id) values (%s)", (user,))
-        self.db.execute(
+        db.execute("insert into auth.users (id) values (%s)", (user,))
+        db.execute(
             "insert into public.google_connections (user_id, status, google_sub, scopes, token_secret)"
-            " values (%s, %s, %s, array['openid'], gen_random_uuid())",
-            (user, status, sub),
+            " values (%s, %s, %s, %s::text[], gen_random_uuid())",
+            (user, status, sub, list(scopes)),
         )
         return user
 
-    def read(self, user: str, events: object, start: str | None = FROM, end: str | None = TO, cut_short: bool | None = False) -> dict:
-        """What the google function sends after one read, as the pipeline's own role."""
-        self.db.execute("set local role service_role")
+    def secret_of(self, user: str | None) -> str | None:
+        """Which connection the user's token is: what google_refresh_token hands the function."""
+        row = self.db.execute("select token_secret::text from public.google_connections where user_id = %s", (user,)).fetchone()
+        return row[0] if row else None
+
+    def read(
+        self, user: str | None, events: object, start: str | None = FROM, end: str | None = TO,
+        cut_short: bool | None = False, secret: str | None = "the user's own", db=None,
+    ) -> dict:  # fmt: skip
+        """What the google function sends after one read, as the pipeline's own role. The
+        secret names the connection the read was made with: by default the one the user
+        has now."""
+        if secret == "the user's own":
+            secret = self.secret_of(user) or str(uuid.uuid4())
+        db = db or self.db
+        db.execute("set local role service_role")
         try:
-            return self.one(
-                "select public.google_calendar_replace(%s, %s, %s, %s::jsonb, %s)",
-                user, start, end, None if events is None else json.dumps(events), cut_short,
-            )  # fmt: skip
+            return db.execute(
+                "select public.google_calendar_replace(%s, %s, %s, %s, %s::jsonb, %s)",
+                (user, secret, start, end, None if events is None else json.dumps(events), cut_short),
+            ).fetchone()[0]
         finally:
-            self.back_to_owner()
+            if db.info.transaction_status != psycopg.pq.TransactionStatus.INERROR:
+                db.execute("reset role")
 
     def refused(self, words: str, run, *args, **more) -> None:
         with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
@@ -180,6 +199,14 @@ class Calendar(unittest.TestCase):
             ("an answer Google does not give", timed(my_answer="maybe")),
             ("a time zone that is no name", timed(time_zone="America/Los Angeles; drop")),
             ("a kind that is no word", timed(kind="default; drop")),
+            # A join link carries its passcode, and a birthday another person's name.
+            ("a link in the title", timed(title="Sync https://zoom.example/j/123?pwd=SECRET")),
+            ("a link in the place", timed(place="zoommtg://zoom.example/join?confno=123")),
+            ("a line break in the title", timed(title="Line one\nline two")),
+            ("a tab in the place", timed(place="Room\t4")),
+            ("a birthday", timed(kind="birthday")),
+            ("an id with a blank in it", timed("evt 1")),
+            ("a series with a line break in it", timed(series_id="series\n9")),
             ("a start that is no time", timed(starts_at="tomorrow")),
             ("the same event twice", timed("twice")),
         ):
@@ -199,11 +226,13 @@ class Calendar(unittest.TestCase):
             self.refused("events must be a list", self.read, user, events)
         self.refused("too many events for one read", self.read, user, [timed(f"e{n}") for n in range(10001)])
         self.assertIsNone(self.last_read(user))
-        # No account, an account of nobody, and one Google no longer accepts.
+        # No account, an account of nobody, one Google no longer accepts, and one that
+        # did not agree to the calendar.
         nobody = str(uuid.uuid4())
         self.db.execute("insert into auth.users (id) values (%s)", (nobody,))
-        for who in (nobody, str(uuid.uuid4()), None, self.connected(status="needs_sign_in")):
-            self.refused("Google is not connected for this user", self.read, who, [timed()])
+        without = self.connected(scopes=("openid", "https://www.googleapis.com/auth/gmail.readonly"))
+        for who in (nobody, str(uuid.uuid4()), None, self.connected(status="needs_sign_in"), without):
+            self.refused(NOT_THE_ONE, self.read, who, [timed()])
         self.assertEqual(self.one("select count(*) from public.google_calendar_events"), 0)
         # A read without the last word is one that was not cut short.
         self.read(user, [timed()], cut_short=None)
@@ -217,19 +246,92 @@ class Calendar(unittest.TestCase):
         ).fetchall()
         self.assertEqual(row, [("42", user, True)])
 
+    def test_a_read_is_kept_only_for_the_connection_it_was_made_with(self):
+        """Google is asked for seconds. A user who connects another account in that time
+        must not get the first account's events under the second."""
+        user, other = self.connected("111"), self.connected("999")
+        made_with = self.secret_of(user)
+        self.read(user, [timed("before")])
+        # Another connection's secret, none, and one that is nobody's.
+        for secret in (self.secret_of(other), None, str(uuid.uuid4())):
+            self.refused(NOT_THE_ONE, self.read, user, [timed("stolen")], secret=secret)
+        self.assertEqual(self.kept(user), ["before"])
+        # The user connects another Google account while the read is under way: the
+        # calendar that was kept goes, and the read that comes back late is refused.
+        self.db.execute(
+            "update public.google_connections set google_sub = '222', token_secret = gen_random_uuid() where user_id = %s", (user,)
+        )
+        self.refused(NOT_THE_ONE, self.read, user, [timed("from-111")], secret=made_with)
+        self.assertEqual((self.kept(user), self.last_read(user)), ([], None))
+        # The same account connected again has a new token: the old read is refused too.
+        self.read(user, [timed("from-222")])
+        self.db.execute("update public.google_connections set token_secret = gen_random_uuid() where user_id = %s", (user,))
+        self.refused(NOT_THE_ONE, self.read, user, [timed("late")], secret=made_with)
+        self.assertEqual(self.kept(user), ["from-222"])
+        self.assertEqual(self.one("select distinct google_sub from public.google_calendar_events where user_id = %s", user), "222")
+
+    def test_the_function_is_told_which_connection_a_token_is(self):
+        user = self.connected()
+        token = "1//made-up-refresh-token-" + "x" * 30
+        secret = self.one("select vault.create_secret(%s, %s, 'test')::text", token, "test-" + uuid.uuid4().hex)
+        self.db.execute("update public.google_connections set token_secret = %s where user_id = %s", (secret, user))
+        self.db.execute("set local role service_role")
+        told = self.one("select public.google_refresh_token(%s)", user)
+        self.back_to_owner()
+        self.assertEqual(told, {"refresh_token": token, "scopes": ["openid", CALENDAR], "token_secret": secret})
+        # And a read made with it is kept.
+        self.assertEqual(self.read(user, [timed()], secret=told["token_secret"]), {"events": 1})
+
+    def test_two_reads_for_one_user_wait_for_each_other(self):
+        """Each replaces the whole calendar. Run side by side they would mix, or one
+        would fail on an event both hold."""
+        admin = psycopg.connect(test_dsn(), autocommit=True)
+        self.addCleanup(admin.close)
+        user = self.connected(db=admin)
+        self.addCleanup(admin.execute, "delete from auth.users where id = %s", (user,))
+        first, second = psycopg.connect(test_dsn()), psycopg.connect(test_dsn())
+        self.addCleanup(first.close)
+        self.addCleanup(second.close)
+        self.read(user, [timed("a"), timed("shared", title="First")], db=first)  # not committed yet
+        done: list = []
+
+        def late():
+            done.append(self.read(user, [timed("shared", title="Second"), timed("z")], db=second))
+            second.commit()
+
+        thread = threading.Thread(target=late)
+        thread.start()
+        time.sleep(0.5)
+        self.assertEqual(done, [], "the second read waits while the first is not committed")
+        first.commit()
+        thread.join(timeout=20)
+        self.assertEqual(done, [{"events": 2}])
+        rows = admin.execute(
+            "select event_id, title from public.google_calendar_events where user_id = %s order by 1", (user,)
+        ).fetchall()
+        self.assertEqual(rows, [("shared", "Second"), ("z", "Coffee")])
+        self.assertEqual(admin.execute("select events from public.google_calendar_reads where user_id = %s", (user,)).fetchone(), (2,))
+
     # -- when the calendar goes ----------------------------------------------------------
 
     def test_the_calendar_goes_with_the_connection_and_with_another_account_in_its_place(self):
-        gone, moved, same, other = self.connected(), self.connected(), self.connected(), self.connected()
-        for user in (gone, moved, same, other):
+        gone, moved, same, other, unticked = (self.connected() for _ in range(5))
+        for user in (gone, moved, same, other, unticked):
             self.read(user, [timed(), whole_day()])
         self.db.execute("delete from public.google_connections where user_id = %s", (gone,))
         self.db.execute("update public.google_connections set google_sub = '555' where user_id = %s", (moved,))
-        # The same account connected again, a status, a check: the calendar stays.
+        # The same account connected again, this time without the calendar.
+        self.db.execute(
+            "update public.google_connections set scopes = array['openid', 'https://www.googleapis.com/auth/gmail.readonly']"
+            " where user_id = %s",
+            (unticked,),
+        )
+        self.assertEqual((self.kept(unticked), self.last_read(unticked)), ([], None))
+        # The same account connected again with the calendar, a status, a check: it stays.
         self.db.execute(
             "update public.google_connections set google_sub = google_sub, status = 'needs_sign_in', checked_at = now(),"
-            " token_secret = gen_random_uuid() where user_id = %s",
-            (same,),
+            " token_secret = gen_random_uuid(), scopes = array[%s, 'openid', 'email'] where user_id = %s",
+            (CALENDAR, same),
         )
         self.assertEqual([self.kept(gone), self.kept(moved)], [[], []])
         self.assertEqual([self.last_read(gone), self.last_read(moved)], [None, None])
@@ -273,7 +375,7 @@ class Calendar(unittest.TestCase):
                 ("select count(*) from public.google_calendar_events", "table"),
                 ("select count(*) from public.google_calendar_reads", "table"),
                 ("delete from public.google_calendar_events", "table"),
-                ("select public.google_calendar_replace(%s, now() - interval '1 day', now(), '[]'::jsonb)", "function"),
+                ("select public.google_calendar_replace(%s, gen_random_uuid(), now() - interval '1 day', now(), '[]'::jsonb)", "function"),
                 ("select public.google_calendar_forget()", "function"),
             ):
                 with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
@@ -290,10 +392,19 @@ class Calendar(unittest.TestCase):
         self.db.execute("set local role service_role")
         self.assertEqual(self.one("select title from public.google_calendar_events where user_id = %s", user), "Coffee")
         self.back_to_owner()
+        self.db.execute("set local role service_role")
+        self.assertEqual(self.one("select events from public.google_calendar_reads where user_id = %s", user), 1)
+        self.back_to_owner()
         for query in (
             "update public.google_calendar_events set title = 'Changed' where user_id = %s",
             "update public.google_calendar_events set user_id = gen_random_uuid() where user_id = %s",
+            "delete from public.google_calendar_events where user_id = %s",
+            "insert into public.google_calendar_events (user_id, google_sub, event_id, status, all_day, starts_at, ends_at, busy, mine, guests)"
+            " values (%s, '666', 'by-hand', 'confirmed', false, now(), now(), true, true, 0)",
             "delete from public.google_calendar_reads where user_id = %s",
+            "update public.google_calendar_reads set events = 0 where user_id = %s",
+            "insert into public.google_calendar_reads (user_id, google_sub, read_from, read_to, events)"
+            " values (%s, '666', now() - interval '1 day', now(), 0)",
             "select public.google_calendar_forget()",
         ):
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():

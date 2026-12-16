@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from persona.config import Config
+from persona import google_read
 from persona.google_read import CalendarRead, GoogleReadError, google_url, read_calendar
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -78,12 +79,53 @@ class ReadCalendarTest(unittest.TestCase):
                 self.assertEqual(len(self.calls), 1)  # a failed read is not sent again
 
     def test_a_connection_that_fails_is_told_without_its_details(self):
-        self.reply = httpx.ConnectError(f"could not reach {URL} with {TOKEN}")
-        with self.assertRaises(GoogleReadError) as caught:
-            self.read()
-        self.assertEqual((caught.exception.status, caught.exception.reason), (0, "the connection failed (ConnectError)"))
-        self.assertNotIn(TOKEN, str(caught.exception))
-        self.assertEqual(len(self.calls), 1)
+        for error in (httpx.ConnectError(f"could not reach {URL} with {TOKEN}"), httpx.ConnectTimeout("x"), httpx.InvalidURL("x")):
+            self.setUp()
+            self.reply = error
+            with self.assertRaises(GoogleReadError) as caught:
+                self.read()
+            said = (caught.exception.status, caught.exception.reason, caught.exception.unknown)
+            self.assertEqual(said, (0, f"the connection failed ({type(error).__name__})", False))
+            self.assertNotIn(TOKEN, str(caught.exception))
+            self.assertEqual(len(self.calls), 1)
+
+    def test_a_request_that_went_out_and_got_no_answer_may_have_been_kept(self):
+        """The function goes on after the caller gave up: the read is not known to have failed."""
+        for error in (httpx.ReadTimeout(f"slow {TOKEN}"), httpx.ReadError("cut"), httpx.RemoteProtocolError("closed"), httpx.WriteTimeout("x")):
+            self.setUp()
+            self.reply = error
+            with self.assertRaises(GoogleReadError) as caught:
+                self.read()
+            said = (caught.exception.status, caught.exception.reason, caught.exception.unknown)
+            self.assertEqual(said, (0, f"no answer came ({type(error).__name__})", True))
+            self.assertNotIn(TOKEN, str(caught.exception))
+            self.assertEqual(len(self.calls), 1)  # and it is not asked again
+
+    def test_a_read_is_waited_for_longer_than_the_platform_lets_it_run(self):
+        self.assertGreater(google_read.READ_TIMEOUT_SECONDS, 150)
+        seen = {}
+
+        class Client:
+            def __init__(self, **options):
+                seen.update(options)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def post(self, url, json, headers):
+                seen.update(url=url, json=json, headers=headers)
+                return httpx.Response(200, text="{}")
+
+        real, google_read.httpx.Client = google_read.httpx.Client, Client
+        try:
+            self.assertEqual(google_read.http_post(URL, TOKEN, {"op": "read_calendar"}), (200, "{}"))
+        finally:
+            google_read.httpx.Client = real
+        self.assertEqual((seen["timeout"], seen["trust_env"]), (google_read.READ_TIMEOUT_SECONDS, False))
+        self.assertEqual(seen["headers"]["x-ingest-token"], TOKEN)
 
     def test_a_reply_that_is_no_count_of_a_read_is_not_taken_for_one(self):
         for body in (
@@ -132,6 +174,12 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(printed, ["The google endpoint replied 409: Google is not connected for this user.", "Nothing was changed."])
         self.assertNotIn(TOKEN, "\n".join(printed))
+
+    def test_a_read_with_no_answer_is_not_called_unchanged(self):
+        code, printed, calls = self.run_script(["--user", USER], GoogleReadError(0, "no answer came (ReadTimeout)", unknown=True))
+        self.assertEqual(code, 1)
+        self.assertEqual(printed, ["The google endpoint replied 0: no answer came (ReadTimeout)", "It is not known whether the read was kept."])
+        self.assertEqual(len(calls), 1)
 
     def test_a_user_that_is_no_uuid_is_refused_before_anything_is_sent(self):
         for argv in (["--user", "me"], ["--user", ""], []):
