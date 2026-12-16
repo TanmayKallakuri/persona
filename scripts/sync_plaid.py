@@ -21,7 +21,7 @@ from persona.google_read import google_url, http_post
 
 REASONS = {
     "not_connected": "No bank is connected for this user.",
-    "Plaid did not give the transactions": "Plaid did not give the transactions. Nothing was changed for that bank.",
+    "no bank could be read": "No bank could be read to the end. The next read starts where the last full one stopped.",
 }
 
 

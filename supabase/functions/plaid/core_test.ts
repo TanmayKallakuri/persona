@@ -297,7 +297,7 @@ Deno.test('a read that breaks off keeps nothing and leaves the cursor where it w
   })
   equal(await w.pipeline(), {
     status: 502,
-    body: { error: 'Plaid did not give the transactions', banks: 0, failed: 1, seen: 0, kept: 0, new: 0, cut_short: false },
+    body: { error: 'no bank could be read', banks: 0, failed: 1, seen: 0, kept: 0, new: 0, cut_short: false },
   })
   equal(w.rpcs.map((entry) => entry.fn), ['plaid_link_held', 'plaid_items_held'])
 })

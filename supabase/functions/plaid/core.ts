@@ -392,8 +392,9 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
     told.seen += seen
     told.kept += events.length
   }
-  // With no bank read at all, the read failed.
-  if (told.banks === 0 && told.failed > 0) return json(502, { error: 'Plaid did not give the transactions', ...told })
+  // With no bank read at all, the read failed. Why is in the log: Plaid refused, or the
+  // database did.
+  if (told.banks === 0 && told.failed > 0) return json(502, { error: 'no bank could be read', ...told })
   return json(200, told)
 }
 
