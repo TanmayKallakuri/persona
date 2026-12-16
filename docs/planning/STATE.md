@@ -3463,3 +3463,11 @@ of the candidates on Persona's own work exists.
 - Not known: whether any of the 243 mails that gave nothing were receipts the model passed over. Counts cannot tell.
 - Launched with `modal run --detach` under `caffeinate -i` so a sleeping Mac would not end it. Side effect: the detached app also ran the `pickup` schedule next to the deployed one for those 12 minutes (jobs are claimed with `skip locked`, nothing waited). It stopped with the run. Next time: no `--detach`.
 - The script's progress lines only show at the end: stdout is block-buffered in the subprocess.
+
+## 16 December, 12:58 am: the first persona from real data
+
+- His "go ahead" at 12:47 am: mark `plaid_sandbox` as practice, add the Modal function for the trait maker, run it. Migration `20261216084934_step_ag_plaid_sandbox_is_practice` applied; live flags: gmail false, plaid false, plaid_sandbox true. Pull request 53 (step AG, `make_traits`) merged on his card yes, main `b9222f9`.
+- Trait maker on Modal for user `fcac293c…`, 12:53 to 12:57 am: read 0 searches and 199 purchases, labelled 195 in 5 calls, 4 sensitive (left out), 0 not labelled; 20 subject traits, 10 brand traits; published 3 counted and 30 labelled traits from 195 purchases in 156 orders. `deepseek-v4-1-flash`, 4,247 tokens in, 27,606 out, $0.04. In the database: 33 traits, 1 publish.
+- The app user has no searches: the Amazon searches belong to the earlier user id.
+- Counts only were read. No trait value was looked at.
+- Not built: traits from the calendar, traits from bank spending (amounts), a dream that starts the reads and the traits itself.
