@@ -14,6 +14,8 @@ What the container holds:
 - the main environment (pyproject.toml) and the worker's own environment, .venv-bu;
 - the Modal secret `persona`: the four keys and the practice store's test login. A
   person puts it there with deploy/make_modal_secret.py. This file never reads a value;
+- for the pickup only, the Modal secret `persona-logins`: the usernames and passwords of
+  real sites, typed in by the person whose accounts they are;
 - a Volume for the spend guard's daily total, so the cap holds from one start to the next.
 
 One more function is started by a founder by hand and has no schedule:
@@ -54,6 +56,9 @@ REPO = Path(__file__).resolve().parent.parent
 HOME = "/persona"  # the code's folder in the container
 STATE = "/state"  # where the Volume is mounted
 SECRET = "persona"
+# The usernames and passwords of real sites, typed by their owner into a secret of their
+# own. Only the pickup is given it, and a welcome is handed only its own site's login.
+SITE_LOGINS = "persona-logins"
 
 # Everything that goes into the image, by name. Nothing else in the folder is sent.
 FOLDERS = ("persona", "scripts", "worker")
@@ -94,11 +99,15 @@ image = build_image() if modal.is_local() else modal.Image.debian_slim(python_ve
 @app.function(
     image=image,
     schedule=modal.Period(minutes=EVERY_MINUTES),
-    secrets=[modal.Secret.from_name(SECRET)],
+    secrets=[modal.Secret.from_name(SECRET), modal.Secret.from_name(SITE_LOGINS)],
     volumes={STATE: state},
     env={
         # The welcome reads the login from the secret: there is no credential store here.
         "PERSONA_LOGINS_FROM": "environment",
+        # Where Netflix is signed in to and where a sign-in is checked. Addresses, not
+        # secrets: the username and the password come from SITE_LOGINS.
+        "PERSONA_LOGIN_NETFLIX_SIGNIN_URL": "https://www.netflix.com/login",
+        "PERSONA_LOGIN_NETFLIX_CHECK_URL": "https://www.netflix.com/viewingactivity",
         # The container starts clean each time, so the day's spend total lives on the Volume.
         "PERSONA_SPEND_FILE": f"{STATE}/spend.json",
     },

@@ -77,8 +77,13 @@ class ModalAppTest(unittest.TestCase):
         self.assertNotIn("os.environ", SOURCE)
         self.assertNotIn("print(", SOURCE)
         keywords = function_keywords()
-        self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET)]")
-        self.assertEqual(constant("SECRET"), "persona")
+        # The pickup alone is given the real sites' logins, in a secret of their own.
+        self.assertEqual(
+            ast.unparse(keywords["secrets"]),
+            "[modal.Secret.from_name(SECRET), modal.Secret.from_name(SITE_LOGINS)]",
+        )
+        self.assertEqual((constant("SECRET"), constant("SITE_LOGINS")), ("persona", "persona-logins"))
+        self.assertEqual(SOURCE.count("from_name(SITE_LOGINS)"), 1)
 
     def test_the_function_runs_alone_on_a_schedule_and_is_never_run_twice(self):
         keywords = function_keywords()
@@ -114,7 +119,24 @@ class ModalAppTest(unittest.TestCase):
         from persona.spend import SPEND_FILE
 
         env = {ast.literal_eval(key): ast.unparse(value) for key, value in zip(function_keywords()["env"].keys, function_keywords()["env"].values)}
-        self.assertEqual(env, {LOGINS_FROM: "'environment'", SPEND_FILE: "f'{STATE}/spend.json'"})
+        from persona.login_store import login_variables
+        from persona.mapping import SITES
+
+        # Netflix's two addresses are no secrets and are on its own host. Its username and
+        # its password are in no line of this file.
+        names = login_variables("netflix")
+        self.assertEqual(
+            env,
+            {
+                LOGINS_FROM: "'environment'",
+                SPEND_FILE: "f'{STATE}/spend.json'",
+                names["signin_url"]: "'https://www.netflix.com/login'",
+                names["check_url"]: "'https://www.netflix.com/viewingactivity'",
+            },
+        )
+        self.assertEqual(SITES["netflix"], "https://www.netflix.com/")
+        self.assertNotIn(names["username"], SOURCE)
+        self.assertNotIn(names["password"], SOURCE)
         self.assertEqual(ast.unparse(function_keywords()["volumes"]), "{STATE: state}")
         # The total is kept even when the pickup fails or raises.
         body = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == "pickup").body

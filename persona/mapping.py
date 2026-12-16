@@ -20,6 +20,9 @@ SITES = {
     "lambdatest-playground": "https://ecommerce-playground.lambdatest.io/",
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
+    # A real site: the saved login is one person's own account (rule 10). Nothing opens
+    # it until a founder has approved its read addresses and hosts and named its owner.
+    "netflix": "https://www.netflix.com/",
 }
 
 ROLE = "site_mapper"
