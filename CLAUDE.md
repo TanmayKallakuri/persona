@@ -1,6 +1,8 @@
 # Persona: rules for coding agents
 1. Never commit, print or log API keys, passwords, cookies or verification codes. `.env` and
-   `*.csv` stay git-ignored.
+   `*.csv` stay git-ignored. One code is stored: a sign-in code a user's phone forwards is
+   kept in `signin_codes`, the code alone and never its message, until the welcome takes
+   it. It is never handed out more than five minutes after it came.
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
    run stops.
@@ -20,6 +22,10 @@
     printed, logged, stored, put in an error or passed to a model. Coding agents never run
     `scripts/set_login.py`, never pipe input into it, and never read a password from the
     login store.
+    When the site answers the password with one field for a one-time code, the welcome
+    types the code the user's phone forwarded, once, by code, on that same host. A code
+    is never printed, logged, put in an error or passed to a model. Any other code form
+    ends the sign-in.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
@@ -51,7 +57,8 @@
     `scripts/forget_kept_sessions.py`, for a connection whose row is gone. When a
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
-    repeated by code.
+    repeated by code. The code step of rule 10 is part of that one pass: a code the site
+    does not take is not followed by a second.
 16. The phone app reaches the backend only as the signed-in user, through the seven `app_`
     functions. It never holds the ingest token, and no `app_` function takes a user id
     from its caller. A signed-in user is given no direct read of any table.
