@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 5:40 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 6:04 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2701,6 +2701,55 @@ with the extractor, are the step after, and a model on his real mail needs his w
 
 **Then:** tests, planted faults, second reviewer on the Mac, draft pull request, and the
 go-live question (migration, function version 3 with `_shared`, first read).
+
+### No vendor sign-in screens; Plaid stays; step AB is a draft pull request (6:04 pm, 15 December)
+
+**What he said between 5:43 and 5:50 pm:**
+- "okay i have the plaid client ID and secret". He saved them himself in Supabase's
+  function secrets at 5:50 pm ("plaid is saved"): `PLAID_CLIENT_ID`, `PLAID_SECRET` (the
+  Sandbox secret), `PLAID_ENV` = `sandbox`. I opened the Secrets page in his Chrome on his
+  word, typed the three names and the word `sandbox`, pressed nothing, and he pasted the
+  two values and saved. I saw the three names in the list afterwards and never a value.
+  Both Chrome tabs of mine are closed (the old Google Cloud one too).
+- "pipedream is paused": his screenshot shows "New sign-ups are temporarily paused".
+  Spotify, Strava, Reddit and GitHub wait. Nango's free plan to be checked when their
+  turn comes (task 72).
+- On Knot, after I said the user links the account in Knot's screen: "nahhh we can't
+  have them login into another platform like this, find someting like this". **A product
+  rule: no other company's sign-in screen is put in front of the user.** Knot is out.
+- I told him Plaid has the same shape (the bank sign-in is on Plaid's page, and bank
+  data has no other route) and what gets orders with no vendor screen: Gmail, our own
+  agent with the login saved at the welcome, and Deck's "Linkless" mode (saved login
+  handed over by API; it would need rule 10 and rule 3 changed).
+- **Card answers:** "Keep Plaid" and "Gmail and our own agent (Recommended)". So: Plaid
+  for card spending (one Plaid screen at the welcome), no Deck, and the six stored site
+  logins go to our own agent (task 74).
+
+**Step AB: pull request 48 (draft), branch `step-ab`, first commit `f56ab70`.**
+Built as designed above. Changes to the design while building:
+- No pattern for the line separators: they are blanks to the cleaner's patterns already.
+- `gmail_read_open` both begins a read and admits a later page (one call before Google
+  is asked on every page). The database decides when a read is full (50,000).
+- Subjects: also dropped when the header was not decoded (`=?UTF-8?B?...?=`), and every
+  kept subject has runs of 4+ digits taken out. The table refuses 4 digits in a row.
+- `sent_at` has to be finite (Postgres takes words like "infinity" for a time).
+- The runner asks a failed page of mail again after 2, 10 and 30 seconds, never after a
+  4xx. The calendar is still asked once.
+- `CLAUDE.md`: rule 18 gains the mail sentences, new rule 19 is the layer, with his
+  "no other company's screen" in it (own page of the source, or Plaid's for a bank).
+- Checks at the first commit: gmail SQL 19, calendar 15, google 25, door 32, pickup 64,
+  purchases 23, `tests` 761, Deno 69 (70 with a test added after the commit).
+- Running now: `/tmp/faults_ab.py` (211 planted faults, log `/tmp/faults_ab.log`) and the
+  second reviewer on the Mac (`out/review-step-ab.txt`, prompt beside it, on `f56ab70`).
+  Uncommitted in `/tmp/ab`: the separators pattern removed, a test that pins what is
+  asked of Gmail, a test for a mark after a read ended.
+- Not applied, not deployed. Go-live needs his word: the migration, `google` version 3
+  (it now imports `../_shared/source_rules.ts`: check the deploy tool takes that path),
+  `GMAIL_SKIP_DOMAINS` (his rule for me is no Chase mail: ask him), the first read.
+
+**Next after AB:** the Plaid adapter (task 71) against Sandbox: Hosted Link opened like
+Google sign-in, access token in the Vault, `/transactions/sync` with its cursor, behind
+the same rules.
 
 ## Roles
 
