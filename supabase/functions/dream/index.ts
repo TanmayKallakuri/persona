@@ -8,8 +8,8 @@
 //
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
-// connection_account_name, pickup_claim). This file only checks the token and passes the
-// call on.
+// connection_account_name, signin_code_take, pickup_claim). This file only checks the token
+// and passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -147,6 +147,12 @@ Deno.serve(async (req: Request) => {
       fn = 'connection_account_name'
       args = { p_connection_id: value('connection_id'), p_name: value('name') }
       break
+    case 'signin_code_take':
+      // Sent by the welcome only, while a site waits for a code: the code the user's phone
+      // forwarded to the code function, or null. It is taken once and is in no log.
+      fn = 'signin_code_take'
+      args = { p_user_id: value('user_id') }
+      break
     case 'kept_sessions_pending':
       // Sent by the runner: the Kernel profiles to delete for users who deleted everything.
       fn = 'kept_sessions_pending'
@@ -167,7 +173,8 @@ Deno.serve(async (req: Request) => {
         error:
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
           'connection_open, connection_signin_started, connection_signin, ' +
-          'connection_account_name, kept_sessions_pending, kept_session_done, claim',
+          'connection_account_name, signin_code_take, kept_sessions_pending, ' +
+          'kept_session_done, claim',
       })
   }
 

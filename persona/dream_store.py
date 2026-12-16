@@ -210,6 +210,13 @@ class DreamStore:
         if reply["stored"] is not True:
             raise DreamStoreError(200, "the reply does not say the name was stored")
 
+    def signin_code_take(self, user_id: str) -> str | None:
+        """The sign-in code the user's phone forwarded, or None when none waits. The
+        backend hands a code out once. The code is never printed and is in no error: an
+        error holds the endpoint's own words."""
+        code = self._object({"op": "signin_code_take", "user_id": user_id}, "code")["code"]
+        return code if isinstance(code, str) else None
+
     def connection_signin(
         self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None
     ) -> dict:

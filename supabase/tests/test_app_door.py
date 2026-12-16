@@ -27,7 +27,8 @@ DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "danger_ledger", "dreams", "event_labels", "events",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "persona_published", "plaid_items", "plaid_links", "site_login_owners", "site_stops", "trace_steps", "traits",
+    "persona_published", "plaid_items", "plaid_links", "signin_code_tokens", "signin_codes", "site_login_owners",
+    "site_stops", "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
@@ -216,6 +217,12 @@ class Door(unittest.TestCase):
         db.execute(
             "insert into public.plaid_links (user_id, state) values (%s, %s)", (user, uuid.uuid4().hex + uuid.uuid4().hex)
         )
+        # A forwarding token and a sign-in code that was forwarded and not taken (step AL).
+        db.execute(
+            "insert into public.signin_code_tokens (user_id, token_hash) values (%s, %s)",
+            (user, uuid.uuid4().hex + uuid.uuid4().hex),
+        )
+        db.execute("insert into public.signin_codes (user_id, code) values (%s, '482913')", (user,))
         return user, [first, second]
 
     def rows_of(self, user: str, db=None) -> dict[str, int]:

@@ -93,12 +93,15 @@ class FakeHandle:
 
 
 class FakeLocator:
-    def __init__(self, page, selector, only_first=False):
-        self.page, self.selector, self.only_first = page, selector, only_first
+    def __init__(self, page, selector, only_first=False, index=None):
+        self.page, self.selector, self.only_first, self.index = page, selector, only_first, index
 
     @property
     def first(self):
         return FakeLocator(self.page, self.selector, only_first=True)
+
+    def nth(self, index):
+        return FakeLocator(self.page, self.selector, index=index)
 
     def _matches(self):
         fields = self.page.screen.fields
@@ -114,6 +117,8 @@ class FakeLocator:
             found = [{"type": "frame"}] if self.page.screen.captcha else []
         else:
             raise AssertionError(f"a selector the filler does not own: {self.selector}")
+        if self.index is not None:
+            return found[self.index : self.index + 1]
         return found[:1] if self.only_first else found
 
     def _one(self):
@@ -133,8 +138,8 @@ class FakeLocator:
         found = self._matches()
         if script == signin._FIELD_TYPES_JS:
             return [item["type"] for item in found]
-        if script == signin._CODE_FIELD_JS:
-            return any(
+        if script == signin._CODE_FIELDS_JS:
+            return [
                 "one-time-code" in item.get("autocomplete", "").lower().split()
                 or any(
                     word in (item.get(key) or "").lower()
@@ -142,7 +147,7 @@ class FakeLocator:
                     for word in ("otp", "code", "verification")
                 )
                 for item in found
-            )
+            ]
         raise AssertionError("a script the filler does not own")
 
     def element_handle(self):
@@ -167,6 +172,7 @@ class FakePage:
         self.opened: list[str] = []
         self.typed: list[tuple] = []
         self.pressed: list[tuple] = []
+        self.waits: list[int] = []
 
     @property
     def url(self):
@@ -181,7 +187,7 @@ class FakePage:
         return FakeLocator(self, selector)
 
     def wait_for_timeout(self, milliseconds):
-        pass
+        self.waits.append(milliseconds)
 
     def wait_for_load_state(self, state, timeout):
         pass
@@ -632,6 +638,107 @@ class FillerTest(FillerCase):
             "signin_not_confirmed", "signin_error", "no_login_stored",
         ):  # fmt: skip
             self.assertIn(code, REASON_CODES)
+
+
+CODE_MARKER = "482913"
+CODE_URL = f"https://{HOST}/auth/totp"
+CODE_TOOLS = TOOLS[:4] + ["signin_fill_code", "signin_check"]
+
+
+def asked_for_a_code(*after_the_code, code_screen=None, **changes):
+    """A one-step form whose Enter is answered with a page that asks for a code."""
+    return one_step(after_enter=[code_screen or screen(CODE_URL, CODE), *after_the_code], **changes)
+
+
+class Forwarded:
+    """take_code as the welcome gives it: each ask hands out the next answer, then None.
+    An answer that is an exception is raised."""
+
+    def __init__(self, *answers):
+        self.answers, self.asks = list(answers), 0
+
+    def __call__(self):
+        self.asks += 1
+        answer = self.answers.pop(0) if self.answers else None
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class ForwardedCodeTest(unittest.TestCase):
+    """Step AL: the site asks for a code, and the one the user's phone forwarded is typed."""
+
+    def assert_no_code_in(self, result):
+        self.assertNotIn(CODE_MARKER, repr(result))
+        self.assertNotIn(CODE_MARKER, json.dumps(result.steps))
+
+    def test_the_forwarded_code_is_typed_once_and_the_sign_in_is_confirmed(self):
+        page = asked_for_a_code(account())
+        # The first ask is made before Enter: a code from before this sign-in is dropped.
+        take = Forwarded("111111", None, CODE_MARKER)
+        result = sign_in(page, LOGIN, HOST, take_code=take)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual(take.asks, 3)
+        self.assertEqual(page.typed[-1], (HOST, "text", CODE_MARKER))
+        self.assertNotIn("111111", [entry[2] for entry in page.typed])
+        self.assertEqual([row["tool"] for row in result.steps], CODE_TOOLS)
+        self.assertEqual([row["allowed"] for row in result.steps], [True] * 6)
+        self.assertEqual(result.steps[4]["args_redacted"], {})
+        self.assert_no_code_in(result)
+
+    def test_no_code_in_two_minutes_ends_the_pass_with_nothing_typed_in_the_field(self):
+        page = asked_for_a_code()
+        take = Forwarded()
+        result = sign_in(page, LOGIN, HOST, take_code=take)
+        self.assertEqual(result.outcome, "signin_code_not_received")
+        self.assertIn(result.outcome, REASON_CODES)
+        self.assertEqual(result.danger_kind, "")
+        self.assertEqual(take.asks, 1 + signin.CODE_ASKS)
+        self.assertEqual(page.waits.count(signin.CODE_ASK_MS) * signin.CODE_ASK_MS, 120_000)
+        self.assertEqual(len(page.typed), 2)  # the username and the password
+        self.assertEqual(result.steps[-1]["tool"], "signin_fill_code")
+        self.assertEqual(result.steps[-1]["reason_code"], "signin_code_not_received")
+
+    def test_a_code_the_site_does_not_take_is_not_followed_by_a_second(self):
+        page = asked_for_a_code(screen(CODE_URL, CODE))
+        take = Forwarded(None, CODE_MARKER, "222222")
+        result = sign_in(page, LOGIN, HOST, take_code=take)
+        self.assertEqual(result.outcome, "signin_rejected")
+        self.assertEqual(take.asks, 2)
+        self.assertEqual([entry[2] for entry in page.typed].count(CODE_MARKER), 1)
+        self.assertNotIn(CHECK_URL, page.opened)
+        self.assert_no_code_in(result)
+
+    def test_any_other_code_form_ends_unexpected_mfa_as_before(self):
+        cases = {
+            "no way to ask": (asked_for_a_code(), None),
+            "two code fields": (asked_for_a_code(code_screen=screen(CODE_URL, CODE, CODE)), Forwarded()),
+            "a code form on another host": (
+                asked_for_a_code(code_screen=screen(f"{OTHER}/totp", CODE)), Forwarded()
+            ),
+            "a backend that cannot be asked": (asked_for_a_code(), Forwarded(RuntimeError(CODE_MARKER))),
+        }  # fmt: skip
+        for name, (page, take) in cases.items():
+            result = sign_in(page, LOGIN, HOST, take_code=take)
+            self.assertEqual(result.outcome, "unexpected_mfa", name)
+            self.assertEqual(len(page.typed), 2, name)
+            self.assertEqual(page.waits.count(signin.CODE_ASK_MS), 0, name)
+            if take is not None:
+                self.assertEqual(take.asks, 1, name)  # only the ask before Enter
+            self.assert_no_code_in(result)
+
+    def test_an_ask_that_fails_and_a_value_that_is_no_code_count_as_no_code_yet(self):
+        page = asked_for_a_code(account())
+        take = Forwarded(None, RuntimeError("made-up"), "12", "abc123", CODE_MARKER)
+        result = sign_in(page, LOGIN, HOST, take_code=take)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual([entry[2] for entry in page.typed][2:], [CODE_MARKER])
+
+    def test_an_error_while_the_code_is_typed_keeps_only_its_class_name(self):
+        page = asked_for_a_code(raise_on_type="text")  # the browser's error quotes the code
+        result = sign_in(page, LOGIN, HOST, take_code=Forwarded(None, CODE_MARKER))
+        self.assertEqual((result.outcome, result.error_class), ("signin_error", "RuntimeError"))
+        self.assert_no_code_in(result)
 
 
 ORDERS_URL = f"https://{HOST}/account/invoices"

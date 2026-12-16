@@ -184,7 +184,11 @@ def run_welcome(
                     except DreamStoreError as error:
                         refused = error
                     if started:
-                        signed = signin(signin_page, login, host_of(SITES[site]))
+                        signed = signin(
+                            signin_page, login, host_of(SITES[site]),
+                            # The code the user's phone forwarded, when the site asks for one.
+                            take_code=lambda: store.signin_code_take(user_id),
+                        )  # fmt: skip
                         outcome, steps = signed.outcome, signed.steps
                         if outcome == SIGNED_IN:
                             # While the page is still the site's. A name that cannot be

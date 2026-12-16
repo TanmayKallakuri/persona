@@ -36,6 +36,7 @@ CDP_URL = "wss://cdp.invalid/devtools/browser/made-up?token=FAKE-CDP-TOKEN"
 CONNECTION = "77777777-2222-4333-8444-555555555555"
 PROFILE = "persona-" + "6a7b" * 8
 RUN = "99999999-2222-4333-8444-555555555555"
+FORWARDED = "482913"  # a sign-in code the user's phone forwarded
 LOGIN = Login(
     username=USERNAME,
     password=MARKER,
@@ -118,6 +119,8 @@ class WelcomeCase(unittest.TestCase):
         self.logins = MemoryLoginStore()
         self.logins.set(SITE, LOGIN)
         self.signed = SignInResult(SIGNED_IN, rows())
+        self.asks_for_code = False  # whether the made-up sign-in asks for a forwarded code
+        self.taken = None
         self.tab = FakeTab(self)
         self.open_reply: tuple[int, dict] = (200, {
             "connection_id": CONNECTION, "site": SITE, "profile_name": PROFILE,
@@ -178,6 +181,10 @@ class WelcomeCase(unittest.TestCase):
             if self.echo and reply.get("started") is True:
                 reply["claim"] = self.echo(body.get("claim"))  # the backend gives back the claim it checked
             return self.start_reply[0], json.dumps(reply)
+        if body["op"] == "signin_code_take":
+            # Asked by the sign-in, for the welcome's own user.
+            self.assertEqual(body, {"op": "signin_code_take", "user_id": USER})
+            return 200, json.dumps({"code": FORWARDED})
         if body["op"] == "connection_account_name":
             # Only after the session is kept and recorded, and with the name the page showed.
             self.assertEqual(self.events[-1], "result recorded")
@@ -250,11 +257,12 @@ class WelcomeCase(unittest.TestCase):
         if self.fails_on == "the disconnect":
             raise RuntimeError(f"made-up failure with {CDP_URL}")
 
-    def signin(self, page, login, site_host):
+    def signin(self, page, login, site_host, take_code=None):
         self.assertIs(page, self.tab)
         self.assertEqual(site_host, SITE_HOST)
         self.assertIs(login, LOGIN)
         self.events.append("sign-in")
+        self.taken = take_code() if self.asks_for_code else None
         return self.signed
 
     def wait(self, seconds: float) -> None:
@@ -582,7 +590,7 @@ class WelcomeTest(WelcomeCase):
         self.assertEqual((self.kept, self.recorded()[0]["outcome"]), ([], "session_not_kept"))
 
     def test_an_error_before_anything_is_typed_is_raised_and_records_nothing(self):
-        def raising(page, login, site_host):
+        def raising(page, login, site_host, take_code=None):
             raise RuntimeError("made-up failure before the sign-in ended")
 
         with self.assertRaises(RuntimeError):
@@ -674,7 +682,7 @@ class WelcomeTest(WelcomeCase):
                 self.assert_nothing_leaked()
 
     def test_a_connection_that_drops_after_the_start_is_a_sign_in_error(self):
-        def dropping(page, login, site_host):
+        def dropping(page, login, site_host, take_code=None):
             self.events.append("sign-in")
             raise BrowserConnectError("The Kernel browser dropped the connection.")
 
@@ -723,7 +731,7 @@ class WelcomeTest(WelcomeCase):
                 self.assert_nothing_leaked()
 
     def test_a_welcome_stopped_while_it_signs_in_records_nothing_and_the_start_mark_stays(self):
-        def interrupted(page, login, site_host):
+        def interrupted(page, login, site_host, take_code=None):
             self.events.append("sign-in")
             raise KeyboardInterrupt
 
@@ -797,6 +805,15 @@ class WelcomeTest(WelcomeCase):
              "Kernel did not confirm: proxy (default)", "Stopped. Nothing was opened."],
         )  # fmt: skip
 
+    def test_the_sign_in_is_given_a_way_to_ask_for_the_users_forwarded_code(self):
+        self.asks_for_code = True
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(self.taken, FORWARDED)
+        self.assertEqual([body for body in self.calls if body["op"] == "signin_code_take"],
+                         [{"op": "signin_code_take", "user_id": USER}])  # fmt: skip
+        # The code is in no line the welcome prints and in nothing it sends.
+        self.assertNotIn(FORWARDED, "\n".join(self.printed) + json.dumps(self.calls))
+
     def test_a_result_the_backend_refuses_is_said_plainly(self):
         self.signin_status = 400
         self.assertEqual(self.welcome(), 1)
@@ -834,6 +851,17 @@ class ConnectionOpsTest(unittest.TestCase):
         store, calls = self.store(200, {"connection_id": CONNECTION, "profile_name": PROFILE})
         self.assertEqual(store.connection_open(USER, SITE)["profile_name"], PROFILE)
         self.assertEqual(calls, [{"op": "connection_open", "user_id": USER, "site": SITE}])
+
+    def test_signin_code_take_gives_the_code_or_none_and_no_error_holds_one(self):
+        store, calls = self.store(200, {"code": FORWARDED})
+        self.assertEqual(store.signin_code_take(USER), FORWARDED)
+        self.assertEqual(calls, [{"op": "signin_code_take", "user_id": USER}])
+        for reply in ({"code": None}, {"code": 482913}):
+            self.assertIsNone(self.store(200, reply)[0].signin_code_take(USER))
+        for status, reply in ((200, {}), (400, {"error": "op must be one of open"})):
+            with self.assertRaises(DreamStoreError) as raised:
+                self.store(status, reply)[0].signin_code_take(USER)
+            self.assertNotIn(FORWARDED, str(raised.exception))
 
     def test_connection_signin_leaves_out_an_empty_trace(self):
         store, calls = self.store(200, {"status": "new", "stopped": False})

@@ -3,19 +3,27 @@ a kept session is still signed in.
 
 Signing in runs in the main process with no gateway and no worker started, so no model
 call can happen while a password is typed. It types only on the host of the sign-in
-address a person saved with the login. One pass: no retry, no second form, nothing solved.
+address a person saved with the login. One pass: no retry, nothing solved, and no second
+form but the one code field of step AL below.
 It is the welcome's step. A dream never signs in: it calls check_session, which opens one
 approved address and types nothing.
 
-The password appears in nothing this module returns or raises. An error from the page is
-turned into the outcome `signin_error`, carrying only the error's class name, because a
-browser error can quote what was being typed.
+Step AL: when the site answers the password with one field for a one-time code, and the
+welcome was given a way to ask for the code the user's phone forwarded (take_code), the
+code is waited for and typed once, in the same pass and on the same host. Without
+take_code, or with any other code form, the pass ends `unexpected_mfa` as before.
+
+The password and the code appear in nothing this module returns or raises. An error from
+the page is turned into the outcome `signin_error`, carrying only the error's class name,
+because a browser error can quote what was being typed.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -31,6 +39,10 @@ FIELD_WAIT_MS = 15_000
 SETTLE_PAUSE_MS = 2_000
 SETTLE_WAIT_MS = 15_000
 ADDRESS_CHARS = 300
+# A forwarded code is asked for this many times, this far apart: two minutes in all.
+CODE_ASKS = 24
+CODE_ASK_MS = 5_000
+_CODE = re.compile(r"[0-9]{4,8}")
 
 PASSWORD_FIELD = 'input[type="password"]:visible'
 TEXT_FIELD = 'input[type="text"]:visible, input[type="email"]:visible, input:not([type]):visible'
@@ -57,8 +69,8 @@ _TYPE_JS = """(field, [value, host, port]) => {
 
 # The type of each matched field, in the order the fields stand on the page.
 _FIELD_TYPES_JS = "fields => fields.map((field) => field.type)"
-# Is any of the visible fields a field for a one-time code.
-_CODE_FIELD_JS = r"""fields => fields.some((field) => {
+# For each visible field, in page order: is it a field for a one-time code.
+_CODE_FIELDS_JS = r"""fields => fields.map((field) => {
   const autocomplete = (field.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
   const named = /otp|code|verification/i;
   return autocomplete.includes('one-time-code') || named.test(field.name || '')
@@ -200,6 +212,25 @@ def _type(locator, value: str, host: str, port: str):
     return handle
 
 
+def _code_fields(page) -> list[bool]:
+    """For each visible field, in page order: whether it is a field for a one-time code."""
+    return [bool(flag) for flag in page.locator(VISIBLE_INPUTS).evaluate_all(_CODE_FIELDS_JS)]
+
+
+def _forwarded_code(page, take_code: Callable[[], str | None]) -> str | None:
+    """Ask for the code the user's phone forwarded until one comes or the time is up. An
+    ask that fails counts as no code yet, and its error is dropped: nothing of it is kept."""
+    for _ in range(CODE_ASKS):
+        try:
+            code = take_code()
+        except Exception:
+            code = None
+        if isinstance(code, str) and _CODE.fullmatch(code):
+            return code
+        page.wait_for_timeout(CODE_ASK_MS)
+    return None
+
+
 def _stayed_open(page, address: str, site_host: str) -> bool:
     """Is the page on the site's host and the address's port, on the address's own path,
     with no password field showing. A page that sends a visitor who is not signed in to
@@ -278,12 +309,16 @@ def check_session(page, address: str, site_host: str) -> SignInResult:
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 
 
-def sign_in(page, login: Login, site_host: str) -> SignInResult:
-    """Sign the page's browser in with the login. Returns the outcome and the trace rows."""
+def sign_in(
+    page, login: Login, site_host: str, take_code: Callable[[], str | None] | None = None
+) -> SignInResult:
+    """Sign the page's browser in with the login. Returns the outcome and the trace rows.
+    take_code, when given, returns the sign-in code the user's phone forwarded, or None
+    while none has come. It is asked only when the site shows one field for a code."""
     trace = _Trace(page)
     error_class = ""
     try:
-        outcome = _one_pass(page, login, site_host, trace)
+        outcome = _one_pass(page, login, site_host, trace, take_code)
     except _Stop as stop:
         outcome = str(stop)
     except Exception as error:
@@ -293,7 +328,7 @@ def sign_in(page, login: Login, site_host: str) -> SignInResult:
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 
 
-def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
+def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None) -> str:
     # 1 to 3: open the sign-in address. Nothing is typed on another host or on a block.
     trace.begin("signin_open", login.signin_url)
     signin_host = host_of(login.signin_url)
@@ -343,14 +378,38 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
     trace.end()
 
     trace.begin("signin_submit")
+    if take_code is not None:
+        # A code that was forwarded before this sign-in is not this sign-in's code: it is
+        # taken and dropped. A backend that cannot be asked means no code can come.
+        try:
+            take_code()
+        except Exception:
+            take_code = None
     password_field.press("Enter")
     _settle(page)
     trace.end()
 
-    # 6: read the outcome.
+    # 6: read the outcome. A site that asks for a code gets the forwarded one, once.
     trace.begin("signin_check", login.check_url)
-    if page.locator(VISIBLE_INPUTS).evaluate_all(_CODE_FIELD_JS):
-        raise _Stop("unexpected_mfa")
+    code_fields = _code_fields(page)
+    if any(code_fields):
+        if (
+            take_code is None
+            or code_fields.count(True) != 1
+            or not _on_host(page.url, signin_host, signin_port)
+        ):
+            raise _Stop("unexpected_mfa")
+        trace.begin("signin_fill_code")  # the open step is this one now
+        code = _forwarded_code(page, take_code)
+        if code is None:
+            raise _Stop("signin_code_not_received")
+        code_field = page.locator(VISIBLE_INPUTS).nth(code_fields.index(True))
+        _type(code_field, code, signin_host, signin_port).press("Enter")
+        _settle(page)
+        trace.end()
+        trace.begin("signin_check", login.check_url)
+        if any(_code_fields(page)):
+            raise _Stop("signin_rejected")  # the site did not take the code: no second one
     if _captcha_visible(page):
         raise _Stop("captcha")
     if page.locator(PASSWORD_FIELD).count() > 0:
