@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 4:03 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 4:17 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2429,6 +2429,36 @@ He said "dude merge and start building" at 3:46 pm.
   revoked and unfinished sign-ins are cleared only when somebody begins one: a step of
   its own.
 - **Next build:** the Calendar reader (by API, a table of its own), then Gmail.
+
+### Connect Google is live, and waits for his first tap (4:17 pm, 15 December)
+
+His card answer at about 4:03 pm: "Yes, all four (Recommended)" (merge 46, apply both
+migrations, deploy the google function, update the app on the Mac). That word was for
+this occasion.
+
+- **Main is `de8fa9a`** (pull request 46 merged at `d39c1d8`). Open: pull request 3 only.
+- **Migrations applied:** `20261216000610_own_login`, then `20261216000857_step_z_google`,
+  from the files. Checked after each against a database built from the file: one md5
+  over 57 catalog lines (step Y: twelve functions, four triggers, the table, grants) and
+  one over 123 (step Z: thirteen functions, two triggers, two tables, constraints,
+  grants, and what `google_is_app_address` and `google_challenge` answer). Both equal.
+  The queries are `/tmp/verify_y.sql` and `/tmp/verify_z.sql`.
+- **Function `google` deployed:** version 1, JWT checking off. From the Mac with curl,
+  no sign-in waiting: `start` and `callback` 400 with the plain sentence, another
+  address 404, the pipeline's door 401 without the token. So the two Google values are
+  set and the function reaches the database with its key.
+- **The Mac:** on power. Clone at `de8fa9a`, `npm ci` done in `app/`, Expo restarted
+  with `npx expo start --ios --localhost` (log `/tmp/persona-setup/expo4.log`), which
+  opens the simulator from `exp://127.0.0.1:8081`. Without `--localhost` Expo opens it
+  from the LAN address (`exp://10.0.0.199:8081`), and then Connect Google is refused.
+  Screenshot `/tmp/persona-setup/google-home.png`: the Google card says "Not connected"
+  with a Connect Google button.
+- **Not proven yet:** a whole sign-in. It needs him: the tap, his Google sign-in, the
+  consent. Open at that point: whether the client id and secret are the right way
+  round, whether Expo Go hands the return address back to `openAuthSessionAsync`.
+- **Review worktree** `~/Developer/persona-review-v` is detached at `e1247e0`. The
+  follow-up (pull request 46) has not been to the second reviewer.
+- **Next build:** the Calendar reader (step AA). Then Gmail.
 
 ## Roles
 
