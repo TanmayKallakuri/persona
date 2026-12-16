@@ -244,7 +244,7 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 
 Persona asks no user for an export, so a user's persona has to come from what the reader stores, and that is purchases. Before this step only a search could be labelled and every trait was counted from searches.
 
-- `persona_purchases` gives a user's purchases that have an item name, outside practice sites. A bank purchase has no item name and is named by its merchant (step AO, `PENDING_step_ao_bank_names.sql`, not applied); one stored with a day only is not counted as a time of day. `persona_words` gives those and the searches that have words: what a model may label.
+- `persona_purchases` gives a user's purchases that have an item name, outside practice sites. A bank purchase has no item name and is named by its merchant (step AO, `20261216223551_step_ao_bank_names.sql`, applied on 16 December); one stored with a day only is not counted as a time of day. `persona_words` gives those and the searches that have words: what a model may label.
 - With the label scope set, `persona_events` keeps a purchase only when it carries a label of state `labelled`. A purchase with no name cannot be labelled, so it is left out, and it is in none of the three left-out numbers: those count searches with words and purchases with a name. A search is treated as before: one with no words is kept.
 - `inputs` returns `{"items": [...]}` in place of `{"searches": [...]}`. Each item has `id`, `kind` (`searched` or `purchased`), `words`, `month`, `slot`, `sitting` and `label`. A purchase the session reader stored has no slot, and its month is the month of the date the page showed, in no time zone. Only a search has a sitting.
 - `labels` takes a label for a purchase.
