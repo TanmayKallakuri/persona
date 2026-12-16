@@ -3420,3 +3420,13 @@ of the candidates on Persona's own work exists.
 - The rerun of the 20 mails has NOT happened: the Mac is off the bridge. He was given the command to run it himself.
 - Sidd asked for keys to run Persona on his device. He was told where each value lives; the publishable key and project URL were given in chat at his request (public by design). No secret passed through the chat.
 - Next in line: Plaid source (secrets saved, Sandbox).
+
+## 15 December, 7:50 pm: Plaid step (AE) is pull request 51, a draft
+
+- Built while the Mac was off the bridge. Branch `step-ae`, head `50c85f3`. Not applied, not deployed.
+- Shape: the app begins as the signed-in user (`app_plaid_begin`, seventh app function) and opens `/functions/v1/plaid/start?state=` in the system browser; Plaid's Hosted Link page; Plaid's `SESSION_FINISHED` call to `/plaid/webhook` has the function ask Plaid (`/link/token/get`), trade the public token and put the access token into the Vault (`plaid_item_keep`); `sync` (ingest token) reads `/transactions/sync` and writes purchases as events on site `plaid`, or `plaid_sandbox` for the test bank; a sync also takes up a finished page whose call never came.
+- A first design had the app call the function with its session token. Dropped: the app's rule tests allow no call to a function, so the Google pattern was used.
+- Rules 16 and 17 changed (seven functions, two start addresses), new rule 19.
+- Not tried against Plaid. Request shapes from Plaid's docs (Hosted Link, `/link/token/get`, `/transactions/sync`). Plaid's page does not close by itself: that needs `is_mobile_app`, a custom-scheme completion address and a registered universal link.
+- For real bank data he needs Plaid production (Trial) access and the production secret saved with `PLAID_ENV=production`.
+- Mail rerun (20 mails, after pull request 50) still waits for the Mac.
