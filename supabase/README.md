@@ -377,7 +377,7 @@ A user connects their Google account once, on Google's own page in the system br
 
 ## Reading the Google calendar (step AA)
 
-Migration `PENDING_step_aa_google_calendar.sql` and the `read_calendar` op of the Edge Function `google` (`calendar.ts`). Neither is applied or deployed yet.
+Migration `20261216012455_step_aa_google_calendar`, applied on 15 December 2026 (Pacific), and the `read_calendar` op of the Edge Function `google` (`calendar.ts`), deployed when this step was merged. Checked after the migration: the three function bodies, the trigger, the two tables with their columns, checks, index and comments, and every grant in the project are the same as in a database built from the files (one md5 over 78 catalog lines).
 
 - `POST /functions/v1/google` with `x-ingest-token`, `{"op": "read_calendar", "user_id": ...}`: one read of the user's own calendar. The function gets an access token for the connected account, asks Google for the events, hands all of them to `google_calendar_replace` and answers `{events, from, to, cut_short}`. The access token is used inside the function and goes nowhere else. The reply holds counts and the window, never an event.
 - What is asked for is what is kept. The request names its fields (`fields=`), so Google's reply holds for each event only: its id, its status, its title and place, its start and end, the series it belongs to, Google's kind of event, whether it blocks the time, whether the user organizes it, for each guest whether it is the user or a room and what was answered, and when it was made and changed. No description, no guest's name or address, no link, no attachment reaches the function.
