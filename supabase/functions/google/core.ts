@@ -42,10 +42,9 @@ export type Deps = {
 const STATE = /^[0-9a-f]{64}$/
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/
 // The app's own address, as the database also checks it (google_is_app_address): the
-// built app's, or Expo Go's on this machine or this network. Never a web page, and
-// never a host somebody else chose.
-const RETURN_TO =
-  /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost|10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):[0-9]{2,5}\/--\/google)$/
+// built app's, or Expo Go's on the machine it runs on. Never a web page, and never a
+// host somebody else could be.
+const RETURN_TO = /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/google)$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function json(status: number, body: unknown): Response {

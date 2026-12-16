@@ -15,8 +15,9 @@
 --     to Google, with the challenge of this sign-in's proof key (PKCE).
 --  3. Google sends the browser back to the function's callback with a code. The function
 --     trades the code for tokens, server to server, with the verifier of the proof key,
---     and hands the refresh token to google_signin_answer. That puts it in the Vault, keeps what Google said about the
---     account with the sign-in, and makes a link code: a second random value, used once.
+--     and hands the refresh token to google_signin_answer. That puts it in the Vault,
+--     keeps what Google said about the account with the sign-in, and makes a link code:
+--     a second random value, used once.
 --  4. The function sends the browser back to the app's return address with the link code.
 --     Never a token.
 --  5. The app calls app_google_finish with the link code. Only then is the account
@@ -29,8 +30,8 @@
 -- signed in as the one who began, so the connection is never made and the token is thrown
 -- away. That holds only while the return address can be nobody's but the app's on the
 -- phone that holds the browser. So it is the built app's own address, or Expo Go's on
--- the same machine or the same network, and never a host the one who began could choose
--- (google_is_app_address). Expo Go's addresses come out before the app ships.
+-- the same machine, and never a host the one who began could choose
+-- (google_is_app_address). Expo Go's address comes out before the app ships.
 --
 -- Why the proof key. The verifier is made here and never leaves the backend. Google
 -- trades a code only for the verifier whose challenge the code was asked with, so a code
@@ -65,16 +66,15 @@ begin
 end;
 $$;
 
--- The app's own return address: the built app's, or Expo Go's on this machine or on this
--- network (the private address ranges). The same pattern is in the google function and
--- in the app.
+-- The app's own return address: the built app's, or Expo Go's on the machine it runs on
+-- (the simulator). Not an address on the network: on a shared network that can be
+-- somebody else's machine. The same pattern is in the google function and in the app.
 create function public.google_is_app_address(p_address text)
 returns boolean
 language sql immutable set search_path = ''
 as $$
-  select coalesce(p_address ~ ('^(persona://google'
-    || '|exp://(127\.0\.0\.1|localhost|10(\.[0-9]{1,3}){3}|192\.168(\.[0-9]{1,3}){2}'
-    || '|172\.(1[6-9]|2[0-9]|3[01])(\.[0-9]{1,3}){2}):[0-9]{2,5}/--/google)$'), false)
+  select coalesce(
+    p_address ~ '^(persona://google|exp://(127\.0\.0\.1|localhost):[0-9]{2,5}/--/google)$', false)
 $$;
 
 -- The S256 challenge of a proof key (RFC 7636): SHA-256 of the verifier, as base64url

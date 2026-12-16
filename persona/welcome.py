@@ -250,10 +250,11 @@ def run_welcome(
         if stopped is not None:
             raise stopped
         return 1
-    if outcome == SIGNED_IN and recorded.get("status") != SIGNED_IN:
+    said = recorded.get("outcome")
+    if outcome == SIGNED_IN and (recorded.get("status") != SIGNED_IN or said not in (None, SIGNED_IN)):
         # The backend has the last word. It asks once more whose login this is, and it
         # did not record this sign-in as signed in: what it recorded is what happened.
-        said = recorded.get("outcome")
+        # (A backend that names no outcome is gone by its status alone.)
         outcome = _code(said) if said != SIGNED_IN else "unknown"
     out(f"Welcome sign-in: {site}, {_code(outcome)}, steps {len(steps)}")
     out(f"Connection status: {_code(recorded.get('status'))}")

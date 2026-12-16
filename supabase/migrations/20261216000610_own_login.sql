@@ -34,7 +34,8 @@
 --    question as well, where the profile is handed to a reader: a status written by
 --    hand does not get a kept session loaded for a user the row does not name. And a
 --    connection keeps its user, its site and its profile for good, so a kept session is
---    never moved to another user by changing its row.
+--    never moved to another user by changing its row, and a profile whose connection is
+--    gone is never given to a new one.
 -- 7. A practice site's login is for every user, so calling a real site a practice site
 --    would undo all of this. Only the database owner says which sites are practice
 --    sites, and only the owner renames a site: every other role is refused. When a site
@@ -153,11 +154,19 @@ create trigger site_registry_practice_cut
 -- A connection is one user's link to one site, and its profile holds that user's kept
 -- session. None of these changes after the row is made, for any role: a row moved to
 -- another user would take the kept session with it. Nothing in the pipeline changes them.
+-- And a profile that belonged to a connection that is gone is never given to a new one:
+-- its kept session may still be at Kernel, whatever the deletion list says was done.
 create function public.account_connections_identity_guard()
 returns trigger
 language plpgsql security invoker set search_path = ''
 as $$
 begin
+  if tg_op = 'INSERT' then
+    if exists (select 1 from public.kept_session_deletions k where k.profile_name = new.profile_name) then
+      raise exception 'this profile belonged to a connection that is gone';
+    end if;
+    return new;
+  end if;
   if new.id is distinct from old.id or new.user_id is distinct from old.user_id
      or new.site is distinct from old.site
      or new.profile_name is distinct from old.profile_name then
@@ -168,7 +177,7 @@ end;
 $$;
 
 create trigger account_connections_identity_guard
-  before update on public.account_connections
+  before insert or update on public.account_connections
   for each row execute function public.account_connections_identity_guard();
 
 -- ---------------------------------------------------------------------------------------
@@ -629,3 +638,7 @@ revoke all on function public.site_login_owners_cut() from public, anon, authent
 revoke all on function public.site_registry_practice_guard() from public, anon, authenticated, service_role;
 revoke all on function public.site_registry_practice_cut() from public, anon, authenticated, service_role;
 revoke all on function public.account_connections_identity_guard() from public, anon, authenticated, service_role;
+
+-- Connections that were signed in before this migration get the same cut, once: a real
+-- site with nobody named has nobody signed in.
+select public.site_login_cut(s.site) from public.site_registry s where not s.practice;

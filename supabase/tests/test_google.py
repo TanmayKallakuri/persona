@@ -22,7 +22,7 @@ import psycopg
 
 from test_app_door import DSN, build_database, profile, test_dsn
 
-# The file is PENDING_step_z_google.sql until it is applied, and then carries its version.
+# The file carries its version in its name.
 (MIGRATION,) = (Path(__file__).resolve().parent.parent / "migrations").glob("*step_z_google.sql")
 
 BACK = "exp://127.0.0.1:8081/--/google"
@@ -164,15 +164,17 @@ class Google(unittest.TestCase):
             "exp://evil.example:8081/--/google", "exp://127.0.0.1.evil.example:8081/--/google",
             "exp://8.8.8.8:8081/--/google", "exp://172.15.0.1:8081/--/google", "exp://172.32.0.1:8081/--/google",
             "exp://192.169.1.1:8081/--/google", "exp://11.0.0.1:8081/--/google", "exp://10.0.0:8081/--/google",
+            # An address on the network: on shared Wi-Fi that can be somebody else's laptop.
+            "exp://192.168.1.20:8081/--/google", "exp://10.0.0.7:8081/--/google", "exp://172.16.5.4:8081/--/google",
+            "exp://127.0.0.2:8081/--/google", "exp://0.0.0.0:8081/--/google",
+            # The app's address with something in front of it, or after it.
+            "https://evil.example/persona://google", "xpersona://google", "aexp://127.0.0.1:8081/--/google",
+            "persona://google.evil.example", "exp://127.0.0.1:8081/--/google/x",
         ):  # fmt: skip
             self.refused("the return address is not the app's", self.begin, user, back)
         self.assertIsNone(self.signin(user))
-        # The built app, and Expo Go on this machine or on this network.
-        for back in (
-            "persona://google", "exp://127.0.0.1:8081/--/google", "exp://localhost:19000/--/google",
-            "exp://10.0.0.7:8081/--/google", "exp://192.168.1.20:8081/--/google",
-            "exp://172.16.5.4:8081/--/google", "exp://172.31.255.255:8081/--/google",
-        ):  # fmt: skip
+        # The built app, and Expo Go on the machine it runs on.
+        for back in ("persona://google", "exp://127.0.0.1:8081/--/google", "exp://localhost:19000/--/google"):
             self.assertEqual(self.peek(self.begin(user, back))["return_to"], back)
         # The column holds the same line, whoever writes the row.
         self.begin(user)

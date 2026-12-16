@@ -270,6 +270,10 @@ Deno.test('the browser is only ever sent back to the app itself', async () => {
     'exp://8.8.8.8:8081/--/google', 'exp://172.32.0.1:8081/--/google', 'exp://192.169.1.1:8081/--/google',
     'exp://user@127.0.0.1:8081/--/google', 'exps://127.0.0.1:8081/--/google', 'persona://google/more',
     'persona://evil', 'PERSONA://google', 'persona://google\n',
+    'https://evil.example/persona://google', 'xpersona://google', 'aexp://127.0.0.1:8081/--/google',
+    // An address on the network: on shared Wi-Fi that can be somebody else's laptop.
+    'exp://192.168.1.20:8081/--/google', 'exp://10.0.0.7:8081/--/google', 'exp://172.16.5.4:8081/--/google',
+    'exp://127.0.0.2:8081/--/google',
   ]) {
     const { deps, calls, sent } = world({ rpc: { google_signin_peek: peek(back) } })
     for (const path of [`/google/callback?state=${STATE}&code=4/code`, `/google/callback?state=${STATE}&error=access_denied`, `/google/start?state=${STATE}`]) {
@@ -278,11 +282,8 @@ Deno.test('the browser is only ever sent back to the app itself', async () => {
     }
     equal([calls.filter((call) => call.fn !== 'google_signin_peek'), sent], [[], []], `${String(back)}: nothing is traded or ended`)
   }
-  // The built app, and Expo Go on this machine or on this network.
-  for (const back of [
-    'persona://google', 'exp://localhost:19000/--/google', 'exp://10.0.0.7:8081/--/google',
-    'exp://192.168.1.20:8081/--/google', 'exp://172.16.5.4:8081/--/google', 'exp://172.31.255.255:8081/--/google',
-  ]) {
+  // The built app, and Expo Go on the machine it runs on.
+  for (const back of ['persona://google', 'exp://localhost:19000/--/google', 'exp://127.0.0.1:8081/--/google']) {
     const { deps } = world({ rpc: { google_signin_peek: peek(back) } })
     const cancelled = await handle(get(`/google/callback?state=${STATE}&error=access_denied`), deps)
     equal(cancelled.headers.get('Location'), `${back}?google=cancelled`)

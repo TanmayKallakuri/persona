@@ -134,6 +134,7 @@ class WelcomeCase(unittest.TestCase):
         # What the backend says of a sign-in the site confirmed, when it does not record it
         # as signed in: the fields it puts in place of its usual reply.
         self.not_taken: dict | None = None
+        self.names_outcome = True  # a backend from before step Y sends the status alone
         self.restricted = True
         self.not_confirmed: str | None = None
         self.connects = True
@@ -192,7 +193,9 @@ class WelcomeCase(unittest.TestCase):
             "connection_id": body["connection_id"], "status": "signed_in" if signed_in else "new",
             "outcome": body["outcome"], "stopped": body["outcome"] in STOP_OUTCOMES, "stored": {},
         }  # fmt: skip
-        if signed_in and self.not_taken is not None:
+        if not self.names_outcome:
+            del reply["outcome"]
+        elif signed_in and self.not_taken is not None:
             del reply["outcome"]
             reply.update({"status": "new", **self.not_taken})
         return 200, json.dumps(reply)
@@ -324,11 +327,22 @@ class WelcomeTest(WelcomeCase):
                 self.assertNotIn("Lovelace", json.dumps(body))
         self.assert_nothing_leaked()
 
+    def test_a_backend_that_names_no_outcome_is_gone_by_its_status(self):
+        """The backend that is live before step Y's migration is applied."""
+        self.names_outcome = False
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(
+            self.printed,
+            [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in", "Account name: not read"],
+        )
+
     def test_a_sign_in_the_backend_did_not_record_as_signed_in_is_not_called_one(self):
         """The backend asks last whose login this is. Its record is what happened."""
         for not_taken, said in (
             ({"outcome": "login_not_this_users"}, "login_not_this_users"),
             ({"outcome": "login_not_this_users", "status": "needs_sign_in"}, "login_not_this_users"),
+            # A status that was signed_in before, and an outcome that says this one did not count.
+            ({"outcome": "login_not_this_users", "status": "signed_in"}, "login_not_this_users"),
             ({}, "unknown"),  # a backend that does not say what it recorded
             ({"outcome": "signed_in"}, "unknown"),  # one that says both things
             ({"outcome": f"Not Taken {MARKER}"}, "unknown"),  # not a code: never printed

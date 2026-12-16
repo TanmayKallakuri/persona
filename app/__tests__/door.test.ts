@@ -251,14 +251,17 @@ describe('Google', () => {
       // A host somebody else could run an app on.
       'exp://evil.test:8081/--/google', 'exp://8.8.8.8:8081/--/google', 'exp://172.32.0.1:8081/--/google',
       'exp://127.0.0.1.evil.test:8081/--/google', 'persona://other', 'persona://google/more',
+      'https://evil.test/persona://google', 'xpersona://google', 'aexp://127.0.0.1:8081/--/google',
+      // An address on the network: on shared Wi-Fi that can be somebody else's laptop.
+      'exp://192.168.1.20:8081/--/google', 'exp://10.0.0.7:8081/--/google', 'exp://172.20.1.1:8081/--/google',
     ]) {
       await expect(makeDoor(rpc).googleBegin(back)).rejects.toMatchObject({ code: 'google_failed' });
     }
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  test('the built app\u2019s address, and Expo Go\u2019s on this machine or network, are sent', async () => {
-    for (const back of ['persona://google', 'exp://localhost:19000/--/google', 'exp://192.168.1.20:8081/--/google', 'exp://10.0.0.7:8081/--/google', 'exp://172.20.1.1:8081/--/google']) {
+  test('the built app\u2019s address, and Expo Go\u2019s on the machine it runs on, are sent', async () => {
+    for (const back of ['persona://google', 'exp://localhost:19000/--/google', 'exp://127.0.0.1:8081/--/google']) {
       const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
       await expect(makeDoor(rpc).googleBegin(back)).resolves.toBe(STATE);
       expect(rpc).toHaveBeenCalledWith('app_google_begin', { p_return_to: back });
