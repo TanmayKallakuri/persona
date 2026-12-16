@@ -3,7 +3,7 @@
 ## Metadata
 - **Date / Time:** 2026-12-16 13:30 PST
 - **Repo / Branch:** `TanmayKallakuri/persona` (private) @ `main`. Planning notes are on `step-3-brief` (this file; `docs/planning/STATE.md` is the old 3,496-line log and is no longer added to).
-- **Base / Relevant Commit:** `main` at `6e5e749` (pull requests 54 and 55 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`, 60 `step-an` `9af2ffc`. If any has moved, this summary is stale.
+- **Base / Relevant Commit:** `main` at `814ccc8` (pull requests 54, 55 and 61 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`, 60 `step-an` `9af2ffc`. If any has moved, this summary is stale.
 - **Handoff Reason:** checkpoint after the first real sites were picked (pull request 60)
 
 ## Goal & Current State
@@ -113,7 +113,7 @@
 2. Pull request 57, on his yes: he makes the GitHub environment `production`, limits it to `main`, and puts the four secrets there. After that a merge is the go-live and a migration is merged under its version, not as `PENDING_`.
 3. Pull request 58 needs a real iPhone and a real code form before a merge, and the app screen that hands out the forwarding address and token (an eighth `app_` function, rules 16 and 17).
 4. Uber by OAuth, once he has registered the developer app.
-5. Bank spending into traits: built in draft pull request 61 (`step-ao` `b02f07a`, `PENDING_step_ao_bank_names.sql`, not applied). `persona_purchases` names a bank purchase by its merchant. SQL tests pass on a local Postgres (plaid 13, purchases 23, calendar 13, app door 32). GitHub checks not looked at. No effect until a real bank is connected.
+5. DONE. Bank spending into traits: pull request 61 merged on Phoenix's yes (`main` at `814ccc8`), migration applied as `20261216223551_step_ao_bank_names`. Checked live: the function has the new body, grants unchanged, 166 purchases before and after. No Modal redeploy needed (SQL only). No effect until a real bank is connected.
 6. A reader for pages that are not purchases (`viewed` events) is not built.
 
 ## Blockers & Open Questions
