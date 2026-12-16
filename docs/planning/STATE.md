@@ -1,7 +1,7 @@
 # Where the work stands
 
 Written by the planning chat for itself, so the work can be picked up after its memory of
-the conversation is cut. Last updated: 15 December 2026, 5:01 pm Pacific (clock checked with `date`).
+the conversation is cut. Last updated: 15 December 2026, 5:12 pm Pacific (clock checked with `date`).
 
 The build spec is the Claude Doc "Persona build spec". This file is the working state
 around it: what is in flight, what waits on a person, and how the reviews are done.
@@ -2530,6 +2530,42 @@ this occasion.
 - **His to decide:** the window (a year back, two months ahead); what is kept of an
   event; birthdays left out; whether a calendar stays after he takes access away at
   Google.
+
+### He wants existing tools used before anything more is built (5:12 pm, 15 December)
+
+At 5:09 pm, in place of an answer to the step AA go-live question: "i want you to be
+smart here rather than building toold to read such stuff search on the web and github
+becasue people do build stuff". So: no new reader is built by hand before what exists
+has been looked at. Pull request 47 is finished and still waits for his word.
+
+What a web search found (read in the vendors' own pages, not tried):
+- **Knot, TransactionLink.** Item-level order history, past and ongoing, from a user's
+  linked merchant accounts through an SDK. Its sample list: Walmart, Amazon, DoorDash,
+  Uber Eats, Instacart, Target, Costco, Gopuff, Shop Pay. Its SubscriptionManager covers
+  subscriptions (Hulu, Disney+, HBO Max and others). Development environment free. A
+  paid plan starts through their sales team: that is a contact, which he ruled out
+  earlier ("we are not contacting anyone"). His call.
+- **Deck.** Hosted browser agents that sign in with the user's permission and read or
+  write on "any portal", two-factor and CAPTCHAs handled by them, 100,000+ sources, a
+  self-serve page that says no sales talk is needed. It would stand in for Kernel,
+  Browser Use and our welcome. Rule 3 (no CAPTCHA solving) is a founders' question here.
+- **Reclaim Protocol.** The user signs in inside the app on their own phone and the SDK
+  hands back checked data points (an order history is one). React Native package with
+  an Expo sample. Needs a build of the app, not Expo Go.
+- **Nango** (open source, free self-hosted sign-in handling and API proxy, 800+ APIs)
+  and **Pipedream Connect** (free while developing, 3,000+ connectors): for sources that
+  have a real API (Spotify, Strava, Reddit, GitHub). Would replace hand-built OAuth for
+  each. Google is already done by hand and live.
+- **Gmail purchases.** Nylas's inbox order extraction (ExtractAI) is retired. What is
+  left is small open source: `receiptor` (Gmail token in, receipts out, structured with
+  OpenAI) and `openreceipt` (parsers for mail files).
+- **Unofficial libraries** such as `amazon-orders` (Python, signs in with the password,
+  parses the site, can solve CAPTCHAs with add-ons, "may break at any time"): same risk
+  as our own browser path, and against rule 3 with the add-ons.
+- **Personal-data collectors** (HPI, Timelinize, Meta's personal-timeline): built on
+  exports the user downloads, which he ruled out. Useful for table shapes only.
+- Not found or not checked: Starbucks, Resy, Lyft, Netflix viewing history in any of
+  them; Knot's and Deck's prices; which sites Reclaim covers today.
 
 ## Roles
 
