@@ -3430,3 +3430,12 @@ of the candidates on Persona's own work exists.
 - Not tried against Plaid. Request shapes from Plaid's docs (Hosted Link, `/link/token/get`, `/transactions/sync`). Plaid's page does not close by itself: that needs `is_mobile_app`, a custom-scheme completion address and a registered universal link.
 - For real bank data he needs Plaid production (Trial) access and the production secret saved with `PLAID_ENV=production`.
 - Mail rerun (20 mails, after pull request 50) still waits for the Mac.
+
+## 15 December, 11:31 pm: Plaid is live in Sandbox; the mail reader stored its first events
+
+- His "go ahead" at 11:19 pm for: merge 51, apply its migration, deploy the plaid function. Done: migration `20261216072041_step_ae_plaid` applied, function `plaid` version 1 deployed (JWT checking off), pull request 51 merged, main `720ed35`.
+- Live checks from the Mac: start with a bad or unknown state 400 with the plain sentence, webhook from a stranger 200 `{}`, sync with no or a wrong token 401, another path 404. Grants live: `app_plaid_begin` for authenticated, the rest service role only, RLS on both tables.
+- Nothing has called Plaid yet. The first call is his tap on Connect a bank in the simulator (Sandbox login typed by him on Plaid's page).
+- Mail rerun (his yes of 7:30 pm) ran at 11:25 pm: 20 purchase mails read, 9 held something bought, 17 items kept, 0 dropped, 17 new events, $0.02. In the database: 17 events, 9 mails, 7 merchant domains, 11 with a price, 3 to 10 December.
+- Expo had stopped on the Mac. Restarted (`npx expo start --localhost --ios`, log `/tmp/persona-setup/expo.log`); Expo Go had to be terminated and reopened to load the new bundle. The Bank card shows.
+- Stale: the Google card still says "Reading it is not built yet."
