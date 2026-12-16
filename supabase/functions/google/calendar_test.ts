@@ -52,7 +52,7 @@ const ROW = {
 }
 
 type Call = { fn: string; args: Record<string, unknown> }
-type Sent = { url: string; method: string; authorization: string | null; body: string }
+type Sent = { url: string; method: string; authorization: string | null; body: string; redirect: string | undefined }
 
 function world(options: {
   scopes?: string[]
@@ -87,7 +87,7 @@ function world(options: {
     },
     fetch: (input, init) => {
       const headers = new Headers(init?.headers)
-      sent.push({ url: input, method: init?.method ?? 'GET', authorization: headers.get('Authorization'), body: String(init?.body ?? '') })
+      sent.push({ url: input, method: init?.method ?? 'GET', authorization: headers.get('Authorization'), body: String(init?.body ?? ''), redirect: init?.redirect })
       if (input === TOKEN_URL) {
         return Promise.resolve(options.token ? options.token() : new Response(JSON.stringify({ access_token: ACCESS, expires_in: 3599 }), { status: 200 }))
       }
@@ -266,7 +266,7 @@ Deno.test('a read asks Google for one window of the user\'s own calendar and kee
   const day = 24 * 60 * 60 * 1000
   const from = new Date(NOW.getTime() - DAYS_BACK * day).toISOString()
   const to = new Date(NOW.getTime() + DAYS_AHEAD * day).toISOString()
-  equal([response.status, await response.json()], [200, { events: 1, from, to, cut_short: false }])
+  equal([response.status, await response.json()], [200, { kept: 1, from, to, cut_short: false, next: null }])
 
   equal(sent.map((request) => request.url.split('?')[0]), [TOKEN_URL, EVENTS_URL])
   const asking = new URL(sent[1].url)
@@ -307,7 +307,7 @@ Deno.test('a calendar of several pages is read to its end and kept as one read',
     rpc: { google_calendar_replace: { events: 4 } },
     calendar: (_url, n) => new Response(JSON.stringify(pages[n]), { status: 200 }),
   })
-  equal((await (await read(deps)).json()).events, 4)
+  equal((await (await read(deps)).json()).kept, 4)
   equal(asked(sent).map((request) => new URL(request.url).searchParams.get('pageToken')), [null, 'page-2', 'page-3'])
   equal(stored(calls).length, 1, 'one read, one write')
   const kept = stored(calls)[0].args.p_events as Array<{ event_id: string; title: string }>
@@ -396,7 +396,7 @@ Deno.test('an empty calendar is a read of nothing', async () => {
     rpc: { google_calendar_replace: { events: 0 } },
     calendar: () => new Response(JSON.stringify({ timeZone: 'UTC' }), { status: 200 }),
   })
-  equal((await (await read(deps)).json()).events, 0)
+  equal((await (await read(deps)).json()).kept, 0)
   equal(stored(calls)[0].args.p_events, [])
 })
 

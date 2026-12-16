@@ -392,9 +392,36 @@ Migration `20261216012455_step_aa_google_calendar`, applied on 15 December 2026 
 - The calendar goes with the account, and with the Google connection: when the connection is removed, names another Google account, or is made again without the calendar scope, the events and the read row are deleted.
 - Who may do what: a user and a visitor hold no right on either table or on the function. The service role reads both tables and cannot insert, change or delete a row of either by hand.
 - A calendar the user did not agree to (the scope is not among the granted ones) is not asked for: 409 `calendar_not_granted`, and Google is not called at all. 409 `not_connected` and `needs_sign_in` as for `access_token`. 502 when Google does not answer or the database does not take the read: nothing is changed.
-- The caller waits 170 seconds for a read (`persona/google_read.py`), longer than the platform lets the function run. When the request went out and no answer came, or the backend failed in any way but the function's own two 502 replies (which are sent before anything is written), the script says that it does not know whether the read was kept, and does not ask again.
-- Not done: a dream does not start a read (a founder runs `scripts/read_google_calendar.py`); the app says nothing about the calendar; only the user's own calendar is read, not others they can see; nothing is made of the events yet.
-- Tests: `supabase/tests/test_google_calendar.py` (15), `supabase/functions/google/calendar_test.ts` (23), `tests/test_google_read.py` (13), and one in `tests/test_modal_host.py` for the function that starts a read by hand on Modal.
+- The caller waits 170 seconds for a read (`persona/sources.py`), longer than the platform lets the function run. When the request went out and no answer came, or the backend failed in any way but the function's own two 502 replies (which are sent before anything is written), the script says that it does not know whether the read was kept, and does not ask again.
+- Not done: a dream does not start a read (a founder runs `scripts/read_source.py --source google_calendar`); the app says nothing about the calendar; only the user's own calendar is read, not others they can see; nothing is made of the events yet.
+- Tests: `supabase/tests/test_google_calendar.py` (15), `supabase/functions/google/calendar_test.ts` (23), `tests/test_sources.py` (22, with the mail), and one in `tests/test_modal_host.py` for the function that starts a read by hand on Modal.
+- Since step AB the reply is `{kept, from, to, cut_short, next}` with `next` null: the shape every read has. The line cleaner and the read-only fetch moved to `supabase/functions/_shared/source_rules.ts`.
+
+## The rules every source shares, and the index of the mail (step AB)
+
+Migration `PENDING_step_ab_gmail_index.sql`, the shared file `supabase/functions/_shared/source_rules.ts`, and the `read_mail` op of the Edge Function `google` (`mail.ts`). Not applied and not deployed yet.
+
+**The rules (`_shared/source_rules.ts`).** A source is a place a user's data comes from, whoever provides it.
+- `readOnly(fetch, hosts)` is the one fetch a read of a source uses: a GET over https to the hosts the source names, with no port, no name in the address and no body, and a redirect is an error. Anything else is refused before a request is made. The calendar reads through it (`www.googleapis.com`) and so does the mail (`gmail.googleapis.com`). The trade for a token is not a read and stays on the plain fetch in `core.ts`.
+- `plainLine(value, longest)` is how a line of text is kept: links, mail addresses and characters that cannot be shown are taken out, blanks are single, and only the first 2,000 characters are looked through.
+- Every read answers `{kept, from, to, cut_short, next}`. `next` is a cursor the function makes, or null when the read is done. The pipeline hands it back and does not look inside.
+- View `source_reads` (user, source, provider, kept, window, cut_short, done, read_at) puts every source's own reads table side by side. It runs with the rights of whoever asks.
+
+**The mail (`mail.ts`, `gmail_messages`, `gmail_reads`).** An index: no body, no attachment, no address, no person's name.
+- `POST /functions/v1/google` with `x-ingest-token`, `{"op": "read_mail", "user_id": ...}` begins a read and does its first page. The reply names `read_id` and `next`, and every later call sends both back. One call is one page of one stage: `all:` (a hundred mails), `purchases:` and `reservations:` (ids only, Gmail's own marks), and the call that finds nothing left ends the read.
+- What is asked for is what is kept. A mail is fetched with `format=metadata`, six named headers (From, Subject, List-Unsubscribe, List-Id, Precedence, Auto-Submitted) and a `fields` list that leaves Gmail's snippet of the text out. Nothing else of a mail reaches the function.
+- Kept of a mail: Gmail's ids, when Google took it in, the domain behind the @ of the sender, whether the user sent it, whether it is bulk mail, Gmail's category, inbox / unread / starred / important, and Gmail's own marks for a purchase and a reservation.
+- A subject line is kept only for what a company sends to many (bulk mail, or Gmail's categories promotions, updates and forums), as `plainLine` leaves it, with runs of four or more digits taken out, 200 characters. Never for mail between people, for the user's own mail, or for social mail. The table refuses each of those.
+- Rule 5: a subject that reads like a sign-in mail (a code, a password reset, a security notice) makes the row `kind = 'auth'` with no subject. The word list is English and wide on purpose. In another language the digits still go, the words stay.
+- A header Google did not decode (`=?UTF-8?B?...?=`) is not kept: what it says cannot be judged.
+- `GMAIL_SKIP_DOMAINS` (a function setting, comma separated) names senders whose mail is never kept, with their subdomains.
+- A read takes many calls, so it cannot be one transaction. `gmail_read_open` begins a read or says a page belongs to the one in progress, `gmail_read_keep` takes a page (a page sent twice is written over), `gmail_read_mark` sets the two marks, `gmail_read_finish` ends it and deletes the rows it did not see. Until then the rows of the read before stay. Beginning a new read gives up the one in progress: its pages are refused (`read_replaced`, 409).
+- Each of the four keeps to the connection the mail was read with: connected, the same Vault secret, still holding the mail scope. They run as their owner, and the service role only reads the two tables.
+- A read takes 50,000 mails and is then marked cut short. The window is 365 days back.
+- The index goes with the account, and with the Google connection: removed, another Google account, or made again without the mail scope.
+- 409 `mail_not_granted` when the scope is not among the granted ones, and Google is not asked. 502 `Google did not give the mail` or `the mail was not kept`: that page kept nothing, and the pipeline asks for it again.
+- Known limits: a person's name a sender writes into a bulk subject stays. A mail from before the window that Gmail's search still lists is dropped by its time. Nothing is made of the index yet, no body is read, and no model sees any of it.
+- Tests: `supabase/tests/test_gmail_index.py` (19), `supabase/functions/google/mail_test.ts` (20), `supabase/functions/_shared/source_rules_test.ts` (6), `tests/test_sources.py` (22).
 
 ## eBay (step M)
 

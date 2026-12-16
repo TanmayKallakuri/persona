@@ -213,17 +213,18 @@ Not checked: the app has not been opened on an iPhone. Starting a dream from the
 
 The home screen does one thing the user asked for at a time: while a site is being connected, a dream started or a pull answered, another tap, pull or half-minute look is ignored. Leaving the home screen for the Account tab and coming back starts it fresh. While a dream runs the state is read again every half minute, as long as the home screen is showing. One missed look says nothing; a second in a row shows what went wrong, and the next good look takes that away. What the user was told about their own tap stays until they do something.
 
-## Google calendar
+## Reading a source
 
-`scripts/read_google_calendar.py` asks the backend to read the calendar of a user's connected Google account, once. The `google` function does the reading and keeps what it saw in `google_calendar_events`, in place of what the last read kept. The script holds no Google token and is told counts only.
+A source is a place a user's data comes from: the Google calendar and Gmail today. Every source is read the same way. A backend function does the reading and keeps what it is allowed to keep, and the pipeline only asks, a page at a time, and is told counts. `persona/sources.py` lists the sources and holds the one runner.
 
 ```
-python scripts/read_google_calendar.py --user <uuid>
+python scripts/read_source.py --source google_calendar --user <uuid>
+python scripts/read_source.py --source gmail --user <uuid>
 ```
 
-On Modal, where the pipeline's keys are, the same read is started by hand with `modal run deploy/modal_app.py::read_google_calendar --user-id <uuid>`.
+On Modal, where the pipeline's keys are, the same read is started by hand with `modal run deploy/modal_app.py::read_source --source gmail --user-id <uuid>`.
 
-It prints how many events were kept and the days the read covers (a year back, two months ahead). It ends with 1, and nothing is changed, when Google is not connected for the user, the user did not let Persona read the calendar, or Google did not answer. `supabase/README.md` says what is kept of an event and what is not.
+It prints how much was kept and the days the read covers, and for a long read a line every twenty pages. The calendar is one call: it ends with 1, and nothing is changed, when Google is not connected for the user, the user did not agree to it, or Google did not answer. The mail is hundreds of calls. A page that fails is asked for again after 2, 10 and 30 seconds, and a read that still stops says how far it came: what it kept so far stays, and so do the rows of the read before. The script holds no token of Google's and is never sent a row. `supabase/README.md` says what is kept of an event and of a mail, and what is not.
 
 ## eBay orders
 

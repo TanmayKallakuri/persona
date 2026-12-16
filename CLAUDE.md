@@ -75,4 +75,23 @@
     for, and keeps, the time, the title, the place and a few flags and counts. Never a
     description, a guest's name or address, a link or an attachment: a link is taken
     out of a title and a place, and a birthday is not kept. A read is kept only for the
-    connection it was made with, and only through `google_calendar_replace`.
+    connection it was made with, and only through `google_calendar_replace`. Of a mail
+    Persona asks Google for six named headers and never for a body or an attachment,
+    and keeps when it came, the sender's domain, Gmail's own labels and marks, and for
+    mail a company sent in bulk its subject line as plain words with long runs of
+    digits taken out. Never an address or a person's name, and never the subject of
+    mail between people, of the user's own mail or of social mail. A mail about signing
+    in is kept as a time and a domain only. A read of the mail is kept only for the
+    connection it was made with, and only through the four `gmail_read_` functions.
+19. A source is a place a user's data comes from, whoever provides it, and every source
+    is read under the same rules. It is only read: a source's function reaches its
+    provider through `readOnly` (`supabase/functions/_shared/source_rules.ts`), a GET
+    over https to the hosts the source names and nothing else. What is kept is named
+    field by field in the source's own table, and a line of text is kept only as
+    `plainLine` leaves it. A provider's token is kept only in the Vault and used only
+    inside the function. The pipeline starts a read through `persona/sources.py`, is
+    told counts and a cursor, and is never sent a row. A connection that no longer
+    works waits for the user: code never signs in again in its place. The user signs in
+    to a source only on its own page, or for a bank on Plaid's: no other company's
+    screen is put in front of the user. A source or a provider is added only on a
+    founder's word.
