@@ -379,6 +379,10 @@ A user connects their Google account once, on Google's own page in the system br
 
 `20261216072041_step_ae_plaid.sql` (applied to the live project on 15 December) adds `plaid_links` (a bank connection a user began: the state of the start address, then the Plaid page), `plaid_items` (a connected bank; its access token is in the Vault, named by `token_secret`), the app's seventh function `app_plaid_begin`, and the functions the `plaid` function calls: `plaid_link_peek`, `plaid_link_begin`, `plaid_link_user`, `plaid_link_held`, `plaid_item_keep`, `plaid_items_held`, `plaid_synced`, all for the service role only. `app_state` tells the app of the bank by its name. It also adds the lines `plaid` and `plaid_sandbox` to `site_registry`. The function `plaid` is deployed with JWT checking off, like `google`: its doors go by a state the app's user made, by a link token the backend holds, or by the ingest token.
 
+## Plaid's test bank is a practice site (step AG)
+
+`20261216084934_step_ag_plaid_sandbox_is_practice.sql` (applied to the live project on 16 December) sets `practice` on the line `plaid_sandbox`, so that its made-up spending is left out of every persona. A founder's word, 16 December 2026.
+
 ## Reading the Google calendar (step AA)
 
 Migration `20261216012455_step_aa_google_calendar`, applied on 15 December 2026 (Pacific), and the `read_calendar` op of the Edge Function `google` (`calendar.ts`), deployed when this step was merged. Checked after the migration: the three function bodies, the trigger, the two tables with their columns, checks, index and comments, and every grant in the project are the same as in a database built from the files (one md5 over 78 catalog lines).

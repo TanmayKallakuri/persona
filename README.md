@@ -217,6 +217,10 @@ The home screen does one thing the user asked for at a time: while a site is bei
 
 `scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model, and links, mail addresses and lines about a code are taken out of the rest. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
 
+## The traits, on Modal
+
+`modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles` runs `scripts/traits.py` on the host: the trait maker model labels the user's stored searches and purchases, and one publish stores the traits. It prints counts.
+
 ## Card and bank spending (Plaid)
 
 The `plaid` function has three doors. The app, signed in as the user, begins with `app_plaid_begin` and opens the function's `start` address in the system browser: Plaid makes a page of its own (Hosted Link) and the user picks the bank and signs in there. When the page is finished Plaid calls the function's `webhook` address, the function asks Plaid what happened, and the bank's access token goes into the Vault. `sync` is for the pipeline: it asks Plaid for the transactions since the last read and keeps what was bought as events (collector `api`, site `plaid`, or `plaid_sandbox` for Plaid's test bank). Money in, transfers, loan payments and pending transactions are not kept.
