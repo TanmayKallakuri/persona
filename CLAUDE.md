@@ -52,7 +52,8 @@
     `scripts/forget_kept_sessions.py`, for a connection whose row is gone. When a
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
-    repeated by code.
+    repeated by code. The user asks for a new sign-in from the app, with a tap on that
+    site: that is one new pass, by the welcome, into the same profile.
 16. The phone app reaches the backend only as the signed-in user, through the seven `app_`
     functions and the `chat` function. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is

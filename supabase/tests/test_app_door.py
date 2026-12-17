@@ -430,6 +430,57 @@ class Door(unittest.TestCase):
         self.assertEqual(again, first)
         self.assertEqual(self.rows_of(user)["account_connections"], 1)
 
+    def test_a_tap_on_a_site_that_was_signed_out_asks_for_one_new_sign_in(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")  # signed in, with a kept session
+        before = self.db.execute(
+            "select id::text, profile_name, signed_in_at from public.account_connections where user_id = %s", (user,)
+        ).fetchone()
+        # A tap on a site that is signed in asks for nothing.
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "signed_in"})
+        # A dream found the session signed out.
+        self.db.execute("update public.account_connections set status = 'needs_sign_in' where user_id = %s", (user,))
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "new"})
+        row = self.db.execute(
+            "select id::text, profile_name, signed_in_at, status, signin_asked_at is not null, signin_claim, signin_claimed_at,"
+            " signin_started_at, signin_outcome from public.account_connections where user_id = %s", (user,)
+        ).fetchone()
+        # The same connection and the same profile, asked for and not yet taken or started.
+        self.assertEqual(row, (*before, "new", True, None, None, None, None))
+        asked = self.one("select signin_asked_at from public.account_connections where user_id = %s", user)
+        # A second tap asks for nothing more.
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "new"})
+        self.assertEqual(self.one("select signin_asked_at from public.account_connections where user_id = %s", user), asked)
+        self.assertEqual(self.rows_of(user)["account_connections"], 1)
+        # A pickup is handed it, as it is a first sign-in.
+        self.db.execute("reset role")
+        self.db.execute("set local role service_role")
+        claimed = self.one("select public.pickup_claim(array['shop-a'])")
+        self.db.execute("reset role")
+        work = claimed["work"]
+        self.assertEqual((work["kind"], work["user_id"], work["site"]), ("welcome", user, "shop-a"))
+        # And the welcome it is handed to may start its one pass on that claim.
+        self.db.execute("set local role service_role")
+        started = self.one("select public.connection_signin_started(%s, %s)", before[0], work["claim"])
+        self.db.execute("reset role")
+        self.assertEqual((started["started"], started["claim"]), (True, work["claim"]))
+
+    def test_a_sign_in_that_failed_or_a_site_that_is_stopped_is_not_asked_for_again(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        # A sign-in that ended with no session: the app cannot ask again.
+        self.db.execute(
+            "update public.account_connections set status = 'new', signin_started_at = now(), signin_outcome = 'signin_form_unclear'"
+            " where user_id = %s", (user,)
+        )
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "signin_failed"})
+        self.assertEqual(self.one("select signin_outcome from public.account_connections where user_id = %s", user), "signin_form_unclear")
+        # A site that was signed out and is stopped is refused, and stays as it is.
+        self.db.execute("update public.account_connections set status = 'needs_sign_in' where user_id = %s", (user,))
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')", (user,))
+        self.refused(user, "select public.app_connect('shop-a')", "this site is stopped")
+        self.assertEqual(self.one("select status from public.account_connections where user_id = %s", user), "needs_sign_in")
+
     def test_connect_refuses_a_site_that_is_not_approved_or_is_stopped(self):
         user, _ = self.full_user()
         self.refused(user, "select public.app_connect('shop-c')", "not approved")
