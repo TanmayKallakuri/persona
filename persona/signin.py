@@ -166,16 +166,24 @@ def _settle(page) -> None:
         pass  # a page that never goes quiet is read as it stands
 
 
+def _now_ms() -> float:
+    """The clock of the wait for the site's answer. The tests put a clock of their own here."""
+    return time.monotonic() * 1000
+
+
 def _wait_for_answer(page, pressed_at: str) -> bool:
-    """After Enter in the password field: look at the page until the site has answered,
-    for ANSWER_WAIT_MS at most. Returns whether the answer came after the first look.
+    """After Enter in the password field: look at the page until the site has answered.
+    The last look starts ANSWER_WAIT_MS after the first at the latest, however long a look
+    takes. Returns whether the answer came after the first look.
 
     A form that is still shown while its request is on the way looks like a form the site
     refused, and a rejection stops the site. So the outcome is read only once the password
     field is gone, the page has left `pressed_at` (its address when Enter was pressed), a
     code field or a CAPTCHA shows, or the time is up. It only looks: nothing is typed,
     pressed or opened. What the answer is, the step that follows decides."""
-    for look in range(ANSWER_WAIT_MS // ANSWER_LOOK_MS):
+    deadline = _now_ms() + ANSWER_WAIT_MS
+    first = True
+    while True:
         try:
             answered = bool(
                 page.locator(PASSWORD_FIELD).count() == 0
@@ -186,9 +194,12 @@ def _wait_for_answer(page, pressed_at: str) -> bool:
         except PlaywrightError:
             answered = False  # a page on its way to another cannot be looked at yet
         if answered:
-            return look > 0
-        page.wait_for_timeout(ANSWER_LOOK_MS)
-    return False  # no answer in time: the page is read as it stands
+            return not first
+        left = deadline - _now_ms()
+        if left <= 0:
+            return False  # no answer in time: the page is read as it stands
+        page.wait_for_timeout(min(ANSWER_LOOK_MS, left))
+        first = False
 
 
 def _wait_for(page, selector: str) -> None:
