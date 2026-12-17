@@ -14,7 +14,7 @@ import re
 from typing import Callable
 from urllib.parse import urljoin
 
-from persona.guards import approved_address, order_page
+from persona.guards import approved_address, read_page
 
 
 def first_job(messages: list) -> str:
@@ -123,8 +123,8 @@ class ReaderWalk:
             return self._reply({"wait": {"seconds": WAIT_SECONDS}})
         state = _browser_state(_first_user_text(messages))
         current = _current_address(state)
-        if self._turn == _AFTER_WAIT and order_page(current, self._addresses):
-            # An order page is read before the next page is opened.
+        if self._turn == _AFTER_WAIT and read_page(current, self._addresses):
+            # An order page or a saved-items page is read before the next page is opened.
             self._turn = _AFTER_EXTRACT
             return self._reply({"extract": {"query": EXTRACT_QUERY}})
         self._turn = _AFTER_OPEN

@@ -71,6 +71,8 @@ An event with the same user, site, type, item and time as a stored one is skippe
 
 A purchase read from a signed-in account (`collector` `session`, `type` `purchased`) is one order line, and is stored once for its user, site and `item_ref`, whatever its time. The reading job builds that `item_ref` in code from the order page's own address and the item's name, so a later read of the same line adds nothing even when the extractor read another date. The first read stands: a wrong date in it is not corrected by a later one.
 
+A saved item read from a signed-in account's favourites or wish list (`collector` `session`, `type` `saved`) is stored once for its user, site and `item_ref` in the same way, with the day of the read as its time. `persona_words` gives the saved items that have a name, so they are labelled with the searches and purchases, and `persona_events` under a label scope keeps a saved item only when it is labelled (step AP, `20261217035717_step_ap_saved_items.sql`, applied on 16 December).
+
 ## Writing trace steps, danger rows and site records
 
 Same endpoint, same header. Any mix of the four parts can go in one request, and `site` is always required. If one part is refused, nothing in the request is written.
