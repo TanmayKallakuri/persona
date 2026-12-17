@@ -13,9 +13,11 @@ import {
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
 
-export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
+export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank }: {
   door: Door;
   onSessionEnded: () => void;
+  /** Told each time a dream is seen running. The chat comes with it. */
+  onDreaming?: () => void;
   /** One Google sign-in in the system browser, from the tap to its end. */
   connectGoogle: () => Promise<GoogleOutcome>;
   /** One try at connecting a bank on Plaid's page, from the tap to the closed browser.
@@ -35,6 +37,8 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   // Held in a ref, so that a parent that hands over a new function does not start a new read.
   const ended = useRef(onSessionEnded);
   ended.current = onSessionEnded;
+  const dreamSeen = useRef(onDreaming);
+  dreamSeen.current = onDreaming;
 
   const failed = useCallback((error: unknown, fromLook: boolean) => {
     const code = error instanceof DoorError ? error.code : 'unknown';
@@ -89,6 +93,7 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
+    dreamSeen.current?.();
     // The light takes the screen without a sound, so a screen reader is told. Queued: the
     // button that had the focus is going away, and an iPhone drops what is said while it
     // moves the focus.
