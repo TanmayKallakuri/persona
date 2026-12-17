@@ -1,4 +1,5 @@
-"""Step J: scripts/traits.py with fakes. No network, no model."""
+"""Step J: scripts/traits.py with fakes. No network, no model. Step AV: the notes the
+chat kept are made events first, and a note is an item like the rest."""
 
 import contextlib
 import dataclasses
@@ -91,8 +92,10 @@ def answer_by_words(call_number: int, messages: list) -> str:
 
 
 class FakeStore:
-    def __init__(self, searches=SEARCHES, fail_at=None, left_out=2, orders=0):
+    def __init__(self, searches=SEARCHES, fail_at=None, left_out=2, orders=0, notes=(0, 0)):
         self.calls: list[tuple] = []
+        self.noted: list[tuple] = []  # the notes calls, kept apart from the calls after them
+        self.kept_notes = notes  # how many notes the user holds, and how many this call makes events
         self.searches = searches  # the items the backend hands out: searches and purchases
         self.fail_at = fail_at
         self.left_out = left_out
@@ -105,6 +108,12 @@ class FakeStore:
 
     def names(self) -> list[str]:
         return [call[0] for call in self.calls]
+
+    def notes(self, user_id):
+        self.noted.append(("notes", user_id, len(self.calls)))
+        if self.fail_at == "notes":
+            raise PersonaStoreError(403, "made-up-error-text")
+        return {"notes": self.kept_notes[0], "made": self.kept_notes[1]}
 
     def inputs(self, user_id, tz, maker, version, page):
         self._do("inputs", user_id, tz, maker, version, page)
@@ -188,7 +197,12 @@ class ScriptCase(unittest.TestCase):
         ):
             code = script.main(list(argv))
         self.assertEqual(err.getvalue(), "")
-        return code, out.getvalue()
+        # A run starts with the notes line (step AV). It is kept here, and the tests read
+        # what the run printed after it.
+        self.notes_line, printed = "", out.getvalue()
+        if printed.startswith("Notes: "):
+            self.notes_line, _, printed = printed.partition("\n")
+        return code, printed
 
 
 class TraitsScriptTest(ScriptCase):
@@ -238,6 +252,61 @@ class TraitsScriptTest(ScriptCase):
         self.assertEqual([model_id for model_id, _ in self.asked], [MODEL_ID])
         # The call was priced by the spend guard.
         self.assertGreater(SpendGuard(path=self.spend_path).total_today(), 0)
+
+    def test_the_notes_are_made_events_before_anything_is_read_and_only_counts_are_printed(self):
+        store = FakeStore(notes=(7, 2))
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.notes_line, "Notes: 7 kept, 2 made events now")
+        self.assertEqual(len(printed.splitlines()), 5)
+        # One call, for the user, before the first page was asked for.
+        self.assertEqual(store.noted, [("notes", USER, 0)])
+        self.assertEqual(store.names(), ["inputs", "labels", "publish"])
+
+    def test_a_notes_reply_with_no_counts_prints_zeros(self):
+        store = FakeStore(notes=("seven", None))
+        self.assertEqual(self.run_script(store)[0], 0)
+        self.assertEqual(self.notes_line, "Notes: 0 kept, 0 made events now")
+
+    def test_when_the_notes_call_is_refused_nothing_is_read_and_no_model_is_called(self):
+        store = FakeStore(fail_at="notes")
+        code, printed = self.run_script(store)
+        self.assertEqual((code, printed), (1, "The backend refused the call: 403\n"))
+        self.assertEqual((store.calls, self.asked), ([], []))
+
+    def test_notes_and_items_looked_at_are_labelled_with_the_rest_and_a_note_is_cited(self):
+        """The backend hands the notes out first, the sensitive one leading. Each goes to
+        the model as a line that says what it is, and its id stands behind the trait."""
+        items = [
+            {"id": "id-20", "kind": "said", "words": "private matter of the person", "month": "2026-03",
+             "slot": None, "sitting": None, "label": None},
+            {"id": "id-21", "kind": "said", "words": "The person collects every zorblat lantern", "month": "2026-03",
+             "slot": None, "sitting": None, "label": None},
+            dict(SEARCHES[0], kind="searched"),
+            dict(SEARCHES[2], kind="searched"),
+            {"id": "id-22", "kind": "viewed", "words": "quibblex lantern, large", "month": "2026-03",
+             "slot": None, "sitting": None, "label": None},
+        ]  # fmt: skip
+        store = FakeStore(searches=items, notes=(2, 2))
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.asked[0][1][-1]["content"].splitlines(),
+            [
+                "0: said: private matter of the person",
+                "1: said: The person collects every zorblat lantern",
+                "2: zorblat lantern",
+                "3: quibblex lantern",
+                "4: viewed: quibblex lantern, large",
+            ],
+        )
+        self.assertEqual([entry["state"] for entry in store.calls[1][4]], ["sensitive"] + ["labelled"] * 4)
+        traits = {t["name"]: t for t in store.calls[2][5]}
+        # The note first, then the other items newest first. The sensitive note is in no trait.
+        self.assertEqual(traits["interest:camping lanterns"]["evidence"], ["id-21", "id-22", "id-2", "id-0"])
+        self.assertEqual(traits["brand:zorblat"]["evidence"], ["id-21", "id-0"])
+        for word in NEVER_PRINTED + ("collects", "matter", "said", "viewed", "id-2"):
+            self.assertNotIn(word, (self.notes_line + printed).lower())
 
     def test_the_role_used_is_trait_maker(self):
         self.run_script(FakeStore())

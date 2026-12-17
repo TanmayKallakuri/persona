@@ -1,4 +1,5 @@
-"""Step AQ: the chat's notes, tested against a throwaway Postgres.
+"""Step AQ: the chat's notes, and step AV: a note becomes an event and can stand behind a
+trait. Tested against a throwaway Postgres.
 
 Run by hand, like test_app_door.py and with the same setting:
 
@@ -15,6 +16,8 @@ import psycopg
 from test_app_door import build_database, test_dsn
 
 MODEL = "deepseek-v4-1-flash"
+MAKER = "model:test-model"
+VERSION = 3
 
 
 class ChatNotes(unittest.TestCase):
@@ -101,6 +104,197 @@ class ChatNotes(unittest.TestCase):
         self.db.execute("delete from auth.users where id = %s", (self.user,))
         self.assertEqual(self.one("select count(*) from public.chat_notes where user_id = %s", self.user), 0)
 
+    # -- step AV: the notes feed the dream ---------------------------------------------
+
+    def note(self, text: str, sensitive: bool, at: str, user: str | None = None) -> str:
+        """One kept note with its time, made into an event. Returns the event's id."""
+        note = self.one(
+            "insert into public.chat_notes (user_id, text, sensitive, model, created_at) values (%s, %s, %s, %s, %s) returning id",
+            user or self.user, text, sensitive, MODEL, at,
+        )  # fmt: skip
+        self.one("select public.chat_notes_to_events(%s)", user or self.user)
+        return str(self.one("select id from public.events where payload->>'note_id' = %s", str(note)))
+
+    def event(self, kind: str, payload: dict, at: str, site: str = "shop-a") -> str:
+        return str(
+            self.one(
+                "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
+                " values (%s, %s, 'session', %s, %s, %s, %s) returning id",
+                self.user, site, kind, at, uuid.uuid4().hex, json.dumps(payload),
+            )
+        )  # fmt: skip
+
+    def label(self, ids: list[str], state: str = "labelled") -> None:
+        labels = [{"id": i, "state": state, "subject": "running" if state == "labelled" else None, "brand": None} for i in ids]
+        self.one("select public.labels_store(%s, %s, %s, %s)", self.user, MAKER, VERSION, json.dumps(labels))
+
+    def inputs(self, page: int = 0) -> dict:
+        return self.one("select public.trait_inputs_page(%s, 'UTC', %s, %s, %s)", self.user, MAKER, VERSION, page)
+
+    def test_a_note_becomes_one_event_and_only_once(self):
+        other = self.new_user(dream=True)
+        self.assertEqual(self.one("select public.chat_notes_to_events(%s)", self.user), {"notes": 0, "made": 0})
+        self.put([{"text": "The person has asthma.", "sensitive": True}, {"text": "The person likes tea.", "sensitive": False}])
+        self.put([{"text": "Their note.", "sensitive": False}], other)
+        self.assertEqual(self.one("select public.chat_notes_to_events(%s)", self.user), {"notes": 2, "made": 2})
+        self.assertEqual(self.one("select public.chat_notes_to_events(%s)", self.user), {"notes": 2, "made": 0})
+        rows = self.db.execute(
+            "select e.site, e.collector, e.type, e.occurred_at = c.created_at, e.item_ref = c.id::text,"
+            "       e.payload = jsonb_build_object('text', c.text, 'sensitive', c.sensitive, 'note_id', c.id)"
+            " from public.events e join public.chat_notes c on c.id::text = e.payload->>'note_id'"
+            " where e.user_id = %s",
+            (self.user,),
+        ).fetchall()
+        self.assertEqual(rows, [("chat", "chat", "said", True, True, True)] * 2)
+        # A note kept later is the only one made an event by the next call.
+        self.put([{"text": "The person runs every morning.", "sensitive": False}])
+        self.assertEqual(self.one("select public.chat_notes_to_events(%s)", self.user), {"notes": 3, "made": 1})
+        self.assertEqual(self.one("select count(*) from public.events where user_id = %s", self.user), 3)
+        # Another user's notes are left alone.
+        self.assertEqual(self.one("select count(*) from public.events where user_id = %s", other), 0)
+        # The line chat is no site a person connects or a dream reads.
+        approved = self.one("select approved_at is not null or practice from public.site_registry where site = 'chat'")
+        self.assertIs(approved, False)
+
+    def test_a_second_event_for_one_note_is_refused(self):
+        event = self.note("The person likes tea.", False, "2026-12-01T10:00:00Z")
+        with self.assertRaises(psycopg.errors.UniqueViolation), self.db.transaction():
+            self.db.execute(
+                "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
+                " select user_id, site, collector, type, now(), 'again', payload from public.events where id = %s",
+                (event,),
+            )
+
+    def test_the_words_hold_what_was_said_and_what_was_viewed(self):
+        self.db.execute("reset role")
+        self.db.execute("insert into public.site_registry (site, practice) values ('practice-shop', true)")
+        self.db.execute("set local role service_role")
+        said = self.note("  The person likes tea. ", False, "2026-12-01T10:00:00Z")
+        viewed = self.event("viewed", {"name": " Desk lamp "}, "2026-12-02T00:00:00Z")
+        saved = self.event("saved", {"name": "Tea kettle"}, "2026-12-02T00:00:00Z")
+        self.event("viewed", {}, "2026-12-02T00:00:00Z")  # no name: nothing to label
+        self.event("viewed", {"name": "   "}, "2026-12-02T00:00:00Z")
+        self.event("viewed", {"name": "Practice lamp"}, "2026-12-02T00:00:00Z", site="practice-shop")
+        # A said event that is not a kept note's is not among the words.
+        self.event("said", {"text": "Not from the chat."}, "2026-12-02T00:00:00Z")
+        words = self.db.execute(
+            "select id::text, kind, words, has_time from public.persona_words(%s) order by kind", (self.user,)
+        ).fetchall()
+        self.assertEqual(
+            words,
+            [(said, "said", "The person likes tea.", False), (saved, "saved", "Tea kettle", False), (viewed, "viewed", "Desk lamp", False)],
+        )  # fmt: skip
+        # Another user is given none of them.
+        self.assertEqual(self.one("select count(*) from public.persona_words(%s)", self.new_user(dream=True)), 0)
+
+    def test_a_said_event_with_no_note_of_the_same_user_behind_it_is_not_handed_out(self):
+        """The ingest path can store a said event. Without a note of this user it is no note."""
+        other = self.new_user(dream=True)
+        theirs = self.one(
+            "insert into public.chat_notes (user_id, text, model) values (%s, 'Their note.', %s) returning id", other, MODEL
+        )
+
+        def stored(payload: dict) -> str:
+            return str(
+                self.one(
+                    "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
+                    " values (%s, 'chat', 'chat', 'said', now(), %s, %s) returning id",
+                    self.user, uuid.uuid4().hex, json.dumps(payload),
+                )
+            )  # fmt: skip
+
+        made_up = [
+            stored({"text": "No note id.", "sensitive": True}),
+            stored({"text": "A null note id.", "sensitive": True, "note_id": None}),
+            stored({"text": "Not an id.", "sensitive": True, "note_id": "x"}),
+            stored({"text": "No such note.", "sensitive": True, "note_id": str(uuid.uuid4())}),
+            stored({"text": "Another user's note.", "sensitive": True, "note_id": str(theirs)}),
+        ]
+        real = self.note("The person likes tea.", False, "2026-12-01T10:00:00Z")
+        self.assertEqual(self.db.execute("select id::text from public.persona_words(%s)", (self.user,)).fetchall(), [(real,)])
+        self.assertEqual([item["id"] for item in self.inputs()["items"]], [real])
+        self.assertEqual(self.db.execute("select id::text from public.persona_events(%s)", (self.user,)).fetchall(), [(real,)])
+        # None of them can be given a label, so none can stand behind a trait.
+        for event in made_up:
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.label([event])
+            self.assertIn("a label names an event that is not", str(caught.exception))
+        # The other user is handed nothing of it either: their note is no event yet.
+        self.assertEqual(self.one("select count(*) from public.persona_words(%s)", other), 0)
+
+    def test_the_trait_maker_is_handed_the_notes_first_the_sensitive_ones_before_the_others(self):
+        search = self.event("searched", {"keywords": "desk lamp"}, "2026-11-01T10:00:00Z")
+        viewed = self.event("viewed", {"name": "Desk lamp"}, "2026-12-09T00:00:00Z")
+        old_plain = self.note("The person likes tea.", False, "2026-12-01T10:00:00Z")
+        old_sensitive = self.note("The person has asthma.", True, "2026-12-02T10:00:00Z")
+        new_plain = self.note("The person runs every morning.", False, "2026-12-03T10:00:00Z")
+        new_sensitive = self.note("The person is saving for a house.", True, "2026-12-04T10:00:00Z")
+        items = self.inputs()["items"]
+        self.assertEqual(
+            [(item["id"], item["kind"]) for item in items],
+            [(new_sensitive, "said"), (old_sensitive, "said"), (new_plain, "said"), (old_plain, "said"),
+             (search, "searched"), (viewed, "viewed")],
+        )  # fmt: skip
+        # A note is in a month and in no part of the week, and its mark is not handed out.
+        self.assertEqual(
+            items[0],
+            {"id": new_sensitive, "kind": "said", "words": "The person is saving for a house.", "month": "2026-12",
+             "slot": None, "sitting": None, "label": None},
+        )  # fmt: skip
+
+    def test_the_notes_stay_first_from_page_to_page(self):
+        self.db.execute(
+            "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
+            " select %s, 'shop-a', 'export', 'searched', timestamptz '2026-01-01' + n * interval '1 hour', 'search-' || n,"
+            "        jsonb_build_object('keywords', 'search ' || n) from generate_series(1, 201) n",
+            (self.user,),
+        )
+        notes = [self.note(f"Note {n}.", n == 0, f"2026-12-0{n + 1}T10:00:00Z") for n in range(2)]
+        first, second = self.inputs(0), self.inputs(1)
+        self.assertEqual((first["total"], first["pages"]), (203, 2))
+        self.assertEqual([item["id"] for item in first["items"][:2]], notes)
+        self.assertEqual([item["kind"] for item in first["items"][2:]], ["searched"] * 198)
+        self.assertEqual([item["words"] for item in second["items"]], ["search 199", "search 200", "search 201"])
+        self.assertEqual(len({item["id"] for item in first["items"] + second["items"]}), 203)
+
+    def test_a_note_stands_behind_a_trait_only_when_it_is_labelled(self):
+        kept = self.note("The person runs every morning.", False, "2026-12-01T10:00:00Z")
+        private = self.note("The person has asthma.", True, "2026-12-02T10:00:00Z")
+        viewed = self.event("viewed", {"name": "Running shoes"}, "2026-12-03T00:00:00Z")
+        search = self.event("searched", {"keywords": "running shoes"}, "2026-12-03T09:00:00Z")
+        self.event("viewed", {"name": "Desk lamp"}, "2026-12-03T00:00:00Z")  # not labelled yet
+        self.label([kept, viewed, search])
+        self.label([private], state="sensitive")
+
+        def publish(evidence: list[str]) -> dict:
+            trait = {"name": "interest:running", "kind": "interest", "value": {"items": len(evidence)},
+                     "confidence": 0.5, "evidence": evidence}  # fmt: skip
+            return self.one("select public.persona_publish(%s, 'UTC', %s, %s, %s)", self.user, MAKER, VERSION, json.dumps([trait]))
+
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            publish([kept, private])
+        self.assertIn("a trait holds evidence that its labels do not support", str(caught.exception))
+        self.assertEqual(publish([kept, viewed])["left_out"], {"sensitive": 1, "unknown": 0, "unlabelled": 1})
+        evidence = self.one("select evidence::text[] from public.traits where user_id = %s and name = 'interest:running'", self.user)
+        self.assertEqual(sorted(evidence), sorted([kept, viewed]))
+        # With the label scope set, only the labelled ones are among the events.
+        self.db.execute("select set_config('persona.label_scope', %s, true)", (f"{MAKER}|{VERSION}",))
+        scoped = self.db.execute("select id::text from public.persona_events(%s)", (self.user,)).fetchall()
+        self.assertEqual(sorted(row[0] for row in scoped), sorted([kept, viewed, search]))
+        self.db.execute("select set_config('persona.label_scope', '', true)")
+        self.assertEqual(self.one("select count(*) from public.persona_events(%s)", self.user), 5)
+        # The persona that is read back shows no word of a note.
+        read = json.dumps(self.one("select public.persona_read_scoped(%s)", self.user))
+        self.assertIn("interest:running", read)
+        self.assertNotIn("runs every morning", read)
+        self.assertNotIn("asthma", read)
+
+    def test_a_deleted_account_takes_the_events_of_its_notes_with_it(self):
+        self.note("The person likes tea.", True, "2026-12-01T10:00:00Z")
+        self.db.execute("reset role")
+        self.db.execute("delete from auth.users where id = %s", (self.user,))
+        self.assertEqual(self.one("select count(*) from public.events where type = 'said' and user_id = %s", self.user), 0)
+
     def test_nobody_but_the_backend_reaches_any_of_it(self):
         self.db.execute("reset role")
         for role in ("anon", "authenticated"):
@@ -109,6 +303,7 @@ class ChatNotes(unittest.TestCase):
                 f"select public.chat_begin('{self.user}')",
                 f"select public.chat_notes_put('{self.user}', 'm', '[]')",
                 f"select * from public.chat_notes_for_dream('{self.user}')",
+                f"select public.chat_notes_to_events('{self.user}')",
             ):
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=f"{role}: {query}"), self.db.transaction():
                     self.db.execute(f"set local role {role}")

@@ -152,7 +152,7 @@ export function welcomeLines(name: string | null, dream: Dream | null): Welcome 
   const kept =
     dream.itemsKept === 0
       ? ''
-      : ` and found ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought`;
+      : ` and kept ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} from ${dream.sitesRead === 1 ? 'it' : 'them'}`;
   return {
     title: first ? `Welcome, ${first}` : 'Welcome',
     read: `Persona finished a dream. It read ${sites}${kept}.`,

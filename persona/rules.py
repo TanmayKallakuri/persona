@@ -124,7 +124,8 @@ class ReaderWalk:
         state = _browser_state(_first_user_text(messages))
         current = _current_address(state)
         if self._turn == _AFTER_WAIT and read_page(current, self._addresses):
-            # An order page or a saved-items page is read before the next page is opened.
+            # An order page, a saved-items page or a recently viewed page is read before
+            # the next page is opened.
             self._turn = _AFTER_EXTRACT
             return self._reply({"extract": {"query": EXTRACT_QUERY}})
         self._turn = _AFTER_OPEN

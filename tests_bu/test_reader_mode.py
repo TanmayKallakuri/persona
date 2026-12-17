@@ -333,6 +333,17 @@ class ReaderGuardTest(unittest.TestCase):
         self.refused(session, "address_not_approved", "extract", query="read")
         self.assertEqual(len(self.posted), 1)
 
+    def test_extract_on_a_confirmed_recently_viewed_page_posts_the_text(self):
+        viewed = f"https://{HOST}/account/recently-viewed"
+        self.state.read_addresses.append(viewed)
+        session = FakeSession(url="about:blank")
+        self.act(session, "navigate", url=viewed)
+        self.act(session, "wait", seconds=3)
+        self.act(session, "extract", query="read")
+        self.assertEqual(self.posted, [(viewed, PAGE_TEXT)])
+        # It is read, and it is not counted as an order page.
+        self.assertEqual((self.state.pages_opened, self.state.order_pages), (1, set()))
+
     def test_extract_on_a_confirmed_order_page_posts_the_text_once(self):
         session = self.open_order_page()
         self.assertEqual((self.state.pages_opened, self.state.confirmed_page), (0, ""))

@@ -243,6 +243,15 @@ SAVED_SEGMENTS = frozenset(
 )
 
 
+def _names_list(url: str, names: frozenset) -> bool:
+    """Whether a path segment of the address is one of the names."""
+    try:
+        segments = urlsplit(url).path.casefold().split("/")
+    except ValueError:
+        return False
+    return any(segment in names for segment in segments)
+
+
 def saved_page(url: object, read_addresses: object) -> bool:
     """Whether an address is a saved-items page of the list: an approved address that is
     not an order page and has a path segment naming a list of saved items."""
@@ -250,16 +259,36 @@ def saved_page(url: object, read_addresses: object) -> bool:
         return False
     if not approved_address(url, read_addresses):
         return False
-    try:
-        segments = urlsplit(url).path.casefold().split("/")
-    except ValueError:
+    return _names_list(url, SAVED_SEGMENTS)
+
+
+# Path segments that name a list of things a person looked at on a shop. The whole
+# segment has to be one of these: "history" alone is an order history on many shops.
+VIEWED_SEGMENTS = frozenset(
+    {"recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history"}
+)
+
+
+def viewed_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is a recently viewed page of the list: an approved address that
+    is not an order page or a saved-items page and has a path segment naming a list of
+    viewed items. A page is of one kind only: an order page first, then a saved-items
+    page, then this."""
+    if not isinstance(url, str) or order_page(url, read_addresses):
         return False
-    return any(segment in SAVED_SEGMENTS for segment in segments)
+    if saved_page(url, read_addresses) or not approved_address(url, read_addresses):
+        return False
+    return _names_list(url, VIEWED_SEGMENTS)
 
 
 def read_page(url: object, read_addresses: object) -> bool:
-    """Whether a page's text is read: an order page or a saved-items page."""
-    return order_page(url, read_addresses) or saved_page(url, read_addresses)
+    """Whether a page's text is read: an order page, a saved-items page or a recently
+    viewed page."""
+    return (
+        order_page(url, read_addresses)
+        or saved_page(url, read_addresses)
+        or viewed_page(url, read_addresses)
+    )
 
 
 def is_link(element: dict) -> bool:
