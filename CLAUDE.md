@@ -94,9 +94,13 @@
     ours, no log, no reply to the app or the pipeline, and never passed to a model. It
     is used only inside the `plaid` function, which asks Plaid for the transactions and
     writes what was bought as events. The pipeline is told counts. What Plaid's own call
-    to the function says is never taken on its word: Plaid is asked. Nothing of an
-    account is kept: no number, no balance, no holder's name. Plaid's test bank writes
-    to the line `plaid_sandbox` and never to `plaid`.
+    to the function says is never taken on its word: Plaid is asked. The call is checked
+    against Plaid's signature before anything of it is read, and one that fails the check
+    changes nothing. Nothing of an account is kept: no number, no balance, no holder's
+    name. Plaid's test bank writes to the line `plaid_sandbox` and never to `plaid`. When
+    a bank goes from Persona, or a try ends with a bank nobody attached, its token waits
+    in the Vault until the `plaid` function has told Plaid to remove the Item, and is
+    deleted then.
 20. The chat answers a signed-in user who has started a dream. The `chat` function asks
     Supabase Auth whose token it was handed, and only then passes the message on. The
     model is called on the pipeline's host, with a model from `chat_models` in

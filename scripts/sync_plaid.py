@@ -2,9 +2,9 @@
 
     python scripts/sync_plaid.py --user <uuid>
 
-The backend does the reading: the plaid function asks Plaid for the transactions since
-the last read and keeps what was bought as events. This script only asks for it and
-prints counts. It never prints a transaction, a token or a key.
+The backend does the reading: the plaid function asks Plaid what was added, changed and
+removed since the last read and keeps what was bought as events. This script only asks
+for it and prints counts. It never prints a transaction, a token or a key.
 """
 
 from __future__ import annotations
@@ -67,6 +67,9 @@ def main(argv: list[str] | None = None, post=http_post, out=print, config=None) 
         return 1
     banks, seen, kept, new = counts
     out(f"Plaid read: {banks} banks, {seen} transactions seen, {kept} of them purchases, {new} new.")
+    changed, removed = (reply.get(key) for key in ("changed", "removed"))
+    if all(isinstance(count, int) and not isinstance(count, bool) for count in (changed, removed)) and (changed > 0 or removed > 0):
+        out(f"{changed} purchases kept before were changed and {removed} removed.")
     failed = reply.get("failed")
     if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
         out(f"{failed} banks could not be read. Nothing was changed for them.")

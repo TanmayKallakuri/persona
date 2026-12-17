@@ -27,7 +27,8 @@ DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "chat_notes", "danger_ledger", "dreams", "event_labels", "events",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "persona_published", "plaid_items", "plaid_links", "site_login_owners", "site_stops", "test_users", "trace_steps", "traits",
+    "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "site_login_owners", "site_stops", "test_users",
+    "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
@@ -227,6 +228,12 @@ class Door(unittest.TestCase):
             " values (%s, %s, 'persona://bank', now(), repeat('0', 64), 'item-0002', %s)",
             (user, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
         )
+        # The bank's transaction that names the event (step AY).
+        db.execute(
+            "insert into public.plaid_transactions (user_id, site, transaction_id, item_id, event_id)"
+            " values (%s, 'plaid', 'transaction-0001', 'item-0001', %s)",
+            (user, event),
+        )
         return user, [first, second]
 
     def rows_of(self, user: str, db=None) -> dict[str, int]:
@@ -247,6 +254,20 @@ class Door(unittest.TestCase):
             "select count(*) from public.kept_session_deletions where profile_name = any(%s) and done_at is null",
             (names,),
         ).fetchone()[0]
+
+    def plaid_secrets(self, user: str) -> list:
+        """The Vault ids of the tokens of a user's bank and of the bank that waits for the app."""
+        return [
+            row[0]
+            for row in self.db.execute(
+                "select token_secret from public.plaid_items where user_id = %s"
+                " union all select token_secret from public.plaid_links where user_id = %s",
+                (user, user),
+            ).fetchall()
+        ]
+
+    def plaid_queued(self, secrets: list) -> int:
+        return self.one("select count(*) from public.plaid_item_removals where token_secret = any(%s)", secrets)
 
     # -- who may do what ---------------------------------------------------------------
 
@@ -279,7 +300,7 @@ class Door(unittest.TestCase):
 
     def test_a_signed_in_user_reads_no_table(self):
         user, _ = self.full_user()
-        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions"):
+        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals"):
             self.refused(user, f"select count(*) from public.{table}", "permission denied")
 
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
@@ -639,6 +660,7 @@ class Door(unittest.TestCase):
         other, other_profiles = self.full_user()
         before = self.rows_of(other)
         self.assertTrue(all(count >= 1 for count in self.rows_of(mine).values()))
+        banks = {user: self.plaid_secrets(user) for user in (mine, other)}
         self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
         self.assertEqual(set(self.rows_of(mine).values()), {0})
         self.assertEqual(self.rows_of(other), before)
@@ -649,6 +671,15 @@ class Door(unittest.TestCase):
             "select column_name from information_schema.columns where table_name = 'kept_session_deletions' order by 1"
         ).fetchall()
         self.assertEqual([c[0] for c in columns], ["done_at", "id", "profile_name", "requested_at"])
+        # The deleted account's bank, and its bank that waited for the app, are queued for
+        # Plaid (step AY). The other user's are not. The same: nothing of the user.
+        self.assertEqual((len(banks[mine]), self.plaid_queued(banks[mine]), self.plaid_queued(banks[other])), (2, 2, 0))
+        # A queued token stays in the Vault until Plaid was told. Nothing else of the account does.
+        self.assertEqual(self.one("select count(*) from vault.secrets where id = any(%s)", banks[mine]), 2)
+        columns = self.db.execute(
+            "select column_name from information_schema.columns where table_name = 'plaid_item_removals' order by 1"
+        ).fetchall()
+        self.assertEqual([c[0] for c in columns], ["id", "requested_at", "token_secret"])
         # The token outlives the account: a second call deletes nothing and fails nothing.
         self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
         self.assertEqual(self.rows_of(other), before)
