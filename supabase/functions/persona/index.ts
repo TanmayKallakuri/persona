@@ -5,9 +5,10 @@
 // this function because it does its own check below. The database secret key never
 // leaves this function.
 //
-// The rules live in the database functions (trait_inputs_page, labels_store,
-// persona_publish, persona_read_scoped). This file only checks the token and passes the
-// call on. Traits change only through publish, which replaces them in one transaction.
+// The rules live in the database functions (chat_notes_to_events, trait_inputs_page,
+// labels_store, persona_publish, persona_read_scoped). This file only checks the token
+// and passes the call on. Traits change only through publish, which replaces them in one
+// transaction.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -73,6 +74,11 @@ Deno.serve(async (req: Request) => {
   let fn: string
   let args: Record<string, unknown>
   switch (sent.op) {
+    case 'notes':
+      // The notes the chat kept become events. The reply holds counts only.
+      fn = 'chat_notes_to_events'
+      args = { p_user_id: sent.user_id }
+      break
     case 'inputs':
       fn = 'trait_inputs_page'
       args = {
@@ -107,7 +113,7 @@ Deno.serve(async (req: Request) => {
       args = { p_user_id: sent.user_id }
       break
     default:
-      return reply(400, { error: 'op must be one of inputs, labels, publish, read' })
+      return reply(400, { error: 'op must be one of notes, inputs, labels, publish, read' })
   }
 
   const admin = createClient(Deno.env.get('SUPABASE_URL')!, databaseSecretKey(), {
