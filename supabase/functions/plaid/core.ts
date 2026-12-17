@@ -28,8 +28,8 @@
 //                                gone from Persona. Then its token is deleted. Counts.
 //
 // A reply never repeats what Plaid said. When Plaid refuses a call, its own short error
-// codes go to the function's log, and for the call that makes a page also its sentence,
-// with anything shaped like a token or a key taken out. No token, key or link code is
+// codes go to the function's log and its sentence never does: the sentence can repeat
+// what was sent, the done address with its key among it. No token, key or link code is
 // ever logged here. The platform keeps its own log of requests, with their addresses:
 // for the done door that is the key, which is taken by then.
 
@@ -42,6 +42,8 @@ export type Deps = {
   log: (line: string) => void
   // The time, in milliseconds.
   now: () => number
+  // The pause between two looks at Plaid, when a test sets it. Otherwise the clock.
+  wait?: (ms: number) => Promise<void>
 }
 
 export const HOSTS: Record<string, string> = {
@@ -54,6 +56,10 @@ export const PAGE = 500
 export const MAX_PAGES = 10
 // Plaid's own call is believed for five minutes after Plaid signed it.
 export const WEBHOOK_SECONDS = 5 * 60
+// Plaid may know of the bank a moment after its page sent the browser on: at the done
+// door it is asked up to this often, this far apart.
+export const LOOKS = 5
+export const WAIT_MS = 1000
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const STATE = /^[0-9a-f]{64}$/
@@ -163,29 +169,13 @@ async function plaid(deps: Deps, config: Setup, path: string, fields: Record<str
 }
 
 // Why Plaid refused a call, for the log: its own short codes, which are fixed words of
-// Plaid's. Its sentence is added only for the call that makes a page, where no token is
-// in play, and even there anything shaped like a token, and the two keys, are taken out.
+// Plaid's, and never its sentence.
 function refusal(config: Setup, path: string, status: number, reply: Record<string, unknown>): string {
   const keys = [config.secret.toLowerCase(), config.clientId.toLowerCase()]
   // A code is one of Plaid's words in capitals. A key that happens to look like one is not.
   const code = (value: unknown) =>
     typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(value) && !keys.includes(value.toLowerCase()) ? value : 'unknown'
-  let line = `plaid ${path}: ${status} ${code(reply.error_type)} ${code(reply.error_code)}`
-  if (path === '/link/token/create' && typeof reply.error_message === 'string') {
-    // The two keys, in whatever capitals and however they are broken up (a space, a line
-    // break, a letter nobody sees), and anything shaped like a token, wherever it stands.
-    let said = reply.error_message
-    for (const key of keys) {
-      const letters = Array.from(key, (letter) => letter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      said = said.replace(new RegExp(letters.join('[^\\x21-\\x7e]*'), 'gi'), '[key]')
-    }
-    said = said
-      .replace(/(?:access|public|link|processor)-[a-z]+-[A-Za-z0-9-]{8,}/gi, '[token]')
-      .replace(/[^\x20-\x7e]/g, ' ')
-      .slice(0, 300)
-    line += ` ${said}`
-  }
-  return line
+  return `plaid ${path}: ${status} ${code(reply.error_type)} ${code(reply.error_code)}`
 }
 
 async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
@@ -240,26 +230,31 @@ async function start(url: URL, deps: Deps, config: Setup): Promise<Response> {
   return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store' } })
 }
 
-// The bank that was connected on a Plaid page, asked of Plaid itself, once. Null: none,
-// the page was left before a bank was connected.
+// The bank that was connected on a Plaid page, asked of Plaid itself. While Plaid names
+// none it is asked again, a few times. Null: none, the page was left before a bank was
+// connected.
 async function bankOf(deps: Deps, config: Setup, linkToken: string): Promise<{ token: string; institution: string | null } | 'failed' | null> {
-  const got = await plaid(deps, config, '/link/token/get', { link_token: linkToken })
-  if (!got.ok) return 'failed'
-  for (const session of list(got.body.link_sessions)) {
-    const results = isObject(session) && isObject(session.results) ? session.results.item_add_results : null
-    for (const result of list(results)) {
-      if (!isObject(result) || typeof result.public_token !== 'string') continue
-      const institution = isObject(result.institution) && typeof result.institution.name === 'string' ? result.institution.name : null
-      // One bank a try: the first Plaid names.
-      return { token: result.public_token, institution }
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  for (let look = 1; ; look++) {
+    const got = await plaid(deps, config, '/link/token/get', { link_token: linkToken })
+    if (!got.ok) return 'failed'
+    for (const session of list(got.body.link_sessions)) {
+      const results = isObject(session) && isObject(session.results) ? session.results.item_add_results : null
+      for (const result of list(results)) {
+        if (!isObject(result) || typeof result.public_token !== 'string') continue
+        const institution = isObject(result.institution) && typeof result.institution.name === 'string' ? result.institution.name : null
+        // One bank a try: the first Plaid names.
+        return { token: result.public_token, institution }
+      }
     }
+    if (look === LOOKS) return null
+    await wait(WAIT_MS)
   }
-  return null
 }
 
 // Plaid's page ended and sent the browser here. The key is taken once, so whoever comes
-// with it again finds nothing, and Plaid is asked once: a bank that is connected on the
-// page after that is never kept. A bank that was connected is traded for its access token,
+// with it again finds nothing: one arrival, and a bank connected on the page after its
+// last look at Plaid is never kept. A bank that was connected is traded for its access token,
 // which goes into the Vault and waits for the app: the browser goes back to the app with
 // a link code, and nothing is attached here.
 async function done(url: URL, deps: Deps, config: Setup): Promise<Response> {
