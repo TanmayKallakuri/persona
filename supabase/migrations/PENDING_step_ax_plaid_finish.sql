@@ -27,6 +27,19 @@
 -- As with Google, that holds only while the return address is the app's own
 -- (plaid_is_app_address).
 --
+-- Known and not closed. The key in the done address is made before Plaid's page and
+-- rides in it. A forwarded start address is closed: the sender holds only the state,
+-- never the key or the link code. But somebody can run the start themselves and forward
+-- Plaid's page. If their own copy of that page shows them the done address (NOT CONFIRMED
+-- whether Plaid's page reveals it), then whoever reaches the done address first after
+-- the other person connects gets the link code. There is one arrival: the key is taken
+-- once, and an arrival that comes more than a few seconds before the bank is connected
+-- ends the try (the plaid function asks Plaid up to five times, a second apart). The
+-- window is wider if the other person closes the tab on Plaid's last screen: their own
+-- browser then never arrives. The Google flow has no such race: Google hands its code
+-- to the browser that signed in. This needs a founder's word before any outsider or
+-- production key.
+--
 -- What is kept. As before, an access token is in the Vault and in no table of ours. While
 -- a try waits for the app, the try names the secret; after the finish the bank does. A
 -- secret goes with the try that named it unless a bank took it over.
