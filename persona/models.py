@@ -67,6 +67,7 @@ class Models:
     models: dict[str, Model]
     roles: dict[str, str]  # role -> model id
     private_only_roles: tuple[str, ...]
+    chat_models: tuple[str, ...] = ()  # what a person may pick for the chat, the default first
 
     def model_for(self, role: str) -> Model:
         if role not in self.roles:
@@ -166,7 +167,17 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
                 f"is on the provider {provider.name!r}, which is not private."
             )
 
-    return Models(providers, models, roles, tuple(private_only))
+    # The chat's models: a person's own words go to them, so each is on a private provider.
+    chat = data.get("chat_models", [])
+    if not isinstance(chat, list) or not all(isinstance(m, str) for m in chat) or len(set(chat)) != len(chat):
+        raise ModelsError("chat_models must be a list of model ids, each named once.")
+    for model_id in chat:
+        if model_id not in models or model_id.startswith(RULE_PREFIX):
+            raise ModelsError(f"chat_models names {model_id!r}, which is not listed in models.toml.")
+        if not providers[models[model_id].provider].private:
+            raise ModelsError(f"chat_models names {model_id!r}, which is not on a private provider.")
+
+    return Models(providers, models, roles, tuple(private_only), tuple(chat))
 
 
 def load_models(path: Path = MODELS_PATH, environ: Mapping[str, str] | None = None) -> Models:
