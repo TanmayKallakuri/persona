@@ -4,7 +4,7 @@
 //
 // No network and no database: the environment, the database call and fetch are stand-ins.
 
-import { type Deps, eventOf, handle, HOSTS, LOOKS, type RpcResult, WAIT_MS, WEBHOOK_SECONDS } from './core.ts'
+import { type Deps, eventOf, handle, HOSTS, LOOKS, MAX_KEYS, type PlaidKey, type RpcResult, WAIT_MS, WEBHOOK_SECONDS } from './core.ts'
 
 const BASE = 'https://project.supabase.co'
 const ADDRESS = `${BASE}/functions/v1/plaid`
@@ -59,6 +59,9 @@ type Setting = {
   env?: Record<string, string | undefined>
   plaid?: (path: string, body: Record<string, unknown>) => Answer
   rpc?: (fn: string, args: Record<string, unknown>) => RpcResult
+  // The time, in seconds, and the keys a function instance holds already.
+  now?: number
+  keys?: Map<string, PlaidKey>
 }
 
 function world(setting: Setting = {}) {
@@ -66,6 +69,7 @@ function world(setting: Setting = {}) {
   const rpcs: { fn: string; args: Record<string, unknown> }[] = []
   const logged: string[] = []
   const waits: number[] = []
+  const keys = setting.keys ?? new Map<string, PlaidKey>()
   const env: Record<string, string | undefined> = {
     PLAID_ENV: 'sandbox', PLAID_CLIENT_ID: 'client-id', PLAID_SECRET: SECRET, INGEST_TOKEN: INGEST, SUPABASE_URL: BASE, ...setting.env,
   }
@@ -93,7 +97,8 @@ function world(setting: Setting = {}) {
       }
       logged.push(line)
     },
-    now: () => NOW * 1000,
+    now: () => (setting.now ?? NOW) * 1000,
+    keys,
   }
   const said = async (response: Response) => {
     const text = await response.text()
@@ -127,7 +132,7 @@ function world(setting: Setting = {}) {
   }
   const pipeline = (user: unknown = USER, token = INGEST) => post({ op: 'sync', user_id: user }, { 'x-ingest-token': token })
   const forget = (token = INGEST) => post({ op: 'forget' }, { 'x-ingest-token': token })
-  return { asked, rpcs, logged, waits, post, open, back, nudge, pipeline, forget }
+  return { asked, rpcs, logged, keys, waits, post, open, back, nudge, pipeline, forget }
 }
 
 // The database for a user whose Plaid page is under way, and Plaid with one connected bank.
@@ -370,6 +375,9 @@ Deno.test('a call that is not shown to be Plaids is refused and changes nothing'
   for (const header of [{ alg: 'HS256' }, { alg: 'none' }, { alg: 'ES384' }, { alg: undefined }, { kid: undefined }, { kid: 'a key/../id' }]) {
     equal((await refused(await signed(body, { header }))).asked, [])
   }
+  // A signature that is not the length of an ES256 one.
+  const [start, claimed, signature] = (await signed(body)).split('.')
+  for (const cut of [signature.slice(0, 40), `${signature}AAAA`, '']) equal((await refused(`${start}.${claimed}.${cut}`)).asked, [])
   // Signed by somebody else with Plaid's key id.
   equal((await refused(await signed(body, { key: OTHERS.privateKey }))).asked.length, 1)
   // Plaid's own token for another body, and a body with other spacing. What the token
@@ -554,7 +562,7 @@ Deno.test('the log line holds no key in any capitals and no token wherever it st
 Deno.test('other addresses and a function that is not set up', async () => {
   const w = world()
   equal((await w.post({ op: 'sync' }, {}, `${BASE}/functions/v1/other`)).status, 404)
-  equal((await handle(new Request(ADDRESS), { env: () => undefined, rpc: () => Promise.reject(new Error('no')), fetch: () => Promise.reject(new Error('no')), log: () => undefined, now: () => 0 })).status, 404)
+  equal((await handle(new Request(ADDRESS), { env: () => undefined, rpc: () => Promise.reject(new Error('no')), fetch: () => Promise.reject(new Error('no')), log: () => undefined, now: () => 0, keys: new Map() })).status, 404)
   equal((await w.post([1], { 'x-ingest-token': INGEST })).status, 400)
   for (const missing of ['PLAID_ENV', 'PLAID_CLIENT_ID', 'PLAID_SECRET', 'SUPABASE_URL']) {
     const unset = world({ env: { [missing]: undefined } })
@@ -670,4 +678,44 @@ Deno.test('forget names nothing itself: an empty queue asks Plaid for nothing, a
   const unread = world({ rpc: () => ({ data: null, error: { message: 'no' } }) })
   equal(await unread.forget(), { status: 502, body: { error: 'the queue was not read' } })
   equal(unread.asked, [])
+})
+
+Deno.test('Plaid is asked for a key once: the next call with the same key id is checked with the key that is held', async () => {
+  const body = JSON.stringify(FINISHED, null, 2)
+  const other = JSON.stringify({ ...FINISHED, webhook_code: 'EVENTS' }, null, 2)
+  const w = world({ plaid: (path) => (path === '/webhook_verification_key/get' ? { body: KEY_REPLY } : { body: {} }) })
+  equal((await w.nudge(body, await signed(body))).status, 200)
+  equal((await w.nudge(other, await signed(other))).status, 200)
+  equal(w.asked.map((call) => [call.path, call.body.key_id]), [['/webhook_verification_key/get', KID]])
+  // The key that is held is the public one, and nothing else of Plaid's reply.
+  equal([...w.keys], [[KID, { x: PUBLIC.x, y: PUBLIC.y, expired_at: null }]])
+  // A held key still refuses what it did not sign, and that costs no call to Plaid.
+  equal((await w.nudge(body, await signed(body, { key: OTHERS.privateKey }))).status, 401)
+  equal((await w.nudge(other, await signed(body))).status, 401)
+  equal(w.asked.length, 1)
+  // Another key id is asked for, once.
+  const second = 'a-second-key-id'
+  equal((await w.nudge(body, await signed(body, { header: { kid: second } }))).status, 200)
+  equal((await w.nudge(body, await signed(body, { header: { kid: second } }))).status, 200)
+  equal(w.asked.map((call) => call.body.key_id), [KID, second])
+})
+
+Deno.test('a key Plaid marks as ended is not used and not held, and no more than a few keys are held', async () => {
+  const body = JSON.stringify(FINISHED, null, 2)
+  // Ended when Plaid gives it: refused, and asked for again the next time.
+  const ended = world({ plaid: () => ({ body: { key: { ...KEY_REPLY.key, expired_at: NOW - 1 } } }) })
+  equal((await ended.nudge(body, await signed(body))).status, 401)
+  equal((await ended.nudge(body, await signed(body))).status, 401)
+  equal([ended.asked.length, ended.keys.size], [2, 0])
+  // Given with an end that is still to come: used until then, and dropped after.
+  const keys = new Map<string, PlaidKey>()
+  const plaid = () => ({ body: { key: { ...KEY_REPLY.key, expired_at: NOW + 600 } } })
+  equal((await world({ keys, plaid }).nudge(body, await signed(body))).status, 200)
+  const later = world({ keys, plaid, now: NOW + 601 })
+  equal((await later.nudge(body, await signed(body, { claims: { iat: NOW + 600 } }))).status, 401)
+  equal([later.asked, keys.size], [[], 0])
+  // The keys that are held stay few, whatever key ids the calls name.
+  const many = world({ plaid: () => ({ body: KEY_REPLY }) })
+  for (let n = 0; n < MAX_KEYS + 3; n++) equal((await many.nudge(body, await signed(body, { header: { kid: `key-${n}` } }))).status, 200)
+  equal(many.keys.size <= MAX_KEYS, true)
 })

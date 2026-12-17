@@ -142,14 +142,17 @@ class Plaid(unittest.TestCase):
             (self.user, site),
         ).fetchall()
 
-    def event(self, ref: str) -> str:
-        return str(self.one("select public.plaid_event_of(%s, 'plaid', %s)", self.user, ref))
+    def event(self, ref: str, item: str | None = None) -> str:
+        """The event a transaction names: of one bank, or of whichever bank sent the id."""
+        if item:
+            return str(self.one("select public.plaid_event_of(%s, 'plaid', %s, %s)", self.user, item, ref))
+        return str(self.one("select event_id from public.plaid_transactions where user_id = %s and site = 'plaid' and transaction_id = %s", self.user, ref))
 
-    def trait(self, name: str, *events: str) -> None:
+    def trait(self, name: str, *events: str, maker: str = "model:test") -> None:
         self.db.execute(
             "insert into public.traits (user_id, name, value, confidence, kind, maker, evidence)"
-            " values (%s, %s, '{}', 0.5, 'brand', 'model:test', %s::uuid[])",
-            (self.user, name, list(events)),
+            " values (%s, %s, '{}', 0.5, 'brand', %s, %s::uuid[])",
+            (self.user, name, maker, list(events)),
         )
 
     def traits(self) -> list[str]:
@@ -469,7 +472,7 @@ class Plaid(unittest.TestCase):
                 f"select public.plaid_link_answer('{'0' * 64}', 'item-0009', '{TOKEN}', null)",
                 "select public.plaid_is_app_address('persona://bank')",
                 "select count(*) from public.plaid_transactions", "select count(*) from public.plaid_item_removals",
-                f"select public.plaid_event_of('{self.user}', 'plaid', 'transaction-0001')",
+                f"select public.plaid_event_of('{self.user}', 'plaid', 'item-0001', 'transaction-0001')",
                 f"select public.plaid_events_keep('{self.user}', 'plaid', 'item-0001', '[]', '[]')",
                 "select public.plaid_removals_held('sandbox')", "select public.plaid_removal_done(1)",
             ):  # fmt: skip
@@ -580,6 +583,7 @@ class Plaid(unittest.TestCase):
         )
         self.trait("brand:blue bottle", event, self.event("transaction-a002"))
         self.trait("brand:other", self.event("transaction-a002"))
+        self.trait("search_to_purchase", maker="sql:behaviour_v1")
         # The amount, the time and Plaid's category change: the event is brought up to
         # date. Its id stays, so the label and the traits that name it still hold.
         changed = {**self.bought("transaction-a001", at="2026-12-01T17:00:00Z", amount=14), "category": "GENERAL_MERCHANDISE", "currency": None}
@@ -589,13 +593,17 @@ class Plaid(unittest.TestCase):
             self.db.execute("select (occurred_at at time zone 'UTC')::text, amount::text, category, currency, item_ref from public.events where id = %s", (event,)).fetchone(),
             ("2026-12-01 17:00:00", "14.00", "GENERAL_MERCHANDISE", None, "transaction-a001"),
         )
-        self.assertEqual((self.one("select count(*) from public.event_labels where event_id = %s", event), self.traits()), (1, ["brand:blue bottle", "brand:other"]))
+        self.assertEqual(
+            (self.one("select count(*) from public.event_labels where event_id = %s", event), self.traits()),
+            (1, ["brand:blue bottle", "brand:other", "search_to_purchase"]),
+        )
         self.assertEqual(self.read("item-0001", [changed]), {"inserted": 0, "changed": 0, "removed": 0})
         # The merchant changes: that is the word the label was made from. The label goes,
-        # and the trait that stands on the event with it. A trait that does not name it stays.
+        # and with it every trait that can count a bank purchase, whether it names the
+        # event or not. One counted from searches stays.
         renamed = {**changed, "merchant": "Blue Bottle Oakland"}
         self.assertEqual(self.read("item-0001", [renamed]), {"inserted": 0, "changed": 1, "removed": 0})
-        self.assertEqual((self.one("select count(*) from public.event_labels where event_id = %s", event), self.traits()), (0, ["brand:other"]))
+        self.assertEqual((self.one("select count(*) from public.event_labels where event_id = %s", event), self.traits()), (0, ["search_to_purchase"]))
         self.assertEqual(len(self.events()), 2)
 
     def test_a_removed_transaction_takes_its_event_and_no_trait_keeps_its_id(self):
@@ -607,6 +615,9 @@ class Plaid(unittest.TestCase):
         )
         self.trait("brand:blue bottle", stays, gone)
         self.trait("brand:other", stays)
+        self.trait("buying_rhythm", stays, maker="sql:buying_v1")
+        self.trait("search_to_purchase", maker="sql:behaviour_v1")
+        self.trait("calendar_load", maker="sql:calendar_v1")
         other = self.new_user()
         self.db.execute(
             "insert into public.traits (user_id, name, value, confidence, kind, maker, evidence) values (%s, 'brand:theirs', '{}', 0.5, 'brand', 'model:test', %s::uuid[])",
@@ -616,7 +627,9 @@ class Plaid(unittest.TestCase):
         self.assertEqual(self.read("item-0001", removed=["transaction-a001", "transaction-never-kept"]), {"inserted": 0, "changed": 0, "removed": 1})
         self.assertEqual(self.events(), [("transaction-a002", "Blue Bottle Coffee", "12.50")])
         self.assertEqual(self.one("select count(*) from public.event_labels where event_id = %s", gone), 0)
-        self.assertEqual(self.traits(), ["brand:other"])
+        # No trait that can count a bank purchase is left, whether it named the event or
+        # not. What is counted from searches and from the calendar stays.
+        self.assertEqual(self.traits(), ["calendar_load", "search_to_purchase"])
         self.assertEqual(self.one("select count(*) from public.traits where %s::uuid = any (evidence)", gone), 1)  # another user's is not touched
         self.assertEqual(self.read("item-0001", removed=["transaction-a001"])["removed"], 0)
 
@@ -637,13 +650,66 @@ class Plaid(unittest.TestCase):
         self.db.execute("select inserted from public.ingest_events(%s, 'plaid', null, %s::jsonb)", (self.user, json.dumps(old)))
         self.db.execute("reset role")
         self.assertEqual(self.one("select count(*) from public.plaid_transactions"), 0)
-        event = self.event("transaction-a001")
+        event = self.event("transaction-a001", "item-0001")
         self.assertEqual(self.read("item-0001", [self.bought("transaction-a001", amount=13)], ["transaction-a002"]), {"inserted": 0, "changed": 1, "removed": 1})
         self.assertEqual(self.events(), [("transaction-a001", "Blue Bottle Coffee", "13.00")])
         self.assertEqual(
             self.db.execute("select transaction_id, item_id, event_id::text from public.plaid_transactions").fetchall(),
             [("transaction-a001", "item-0001", event)],
         )
+
+    def test_what_one_bank_says_never_changes_or_removes_another_banks_event(self):
+        self.keep()
+        self.keep(item="item-0002", token=OTHER, bank="Tartan Bank")
+        self.assertEqual(self.read("item-0001", [self.bought("transaction-a001")])["inserted"], 1)
+        mine = self.event("transaction-a001")
+        kept = [("transaction-a001", "Blue Bottle Coffee", "12.50")]
+        # The other bank sends the first bank's id as removed: nothing of the first goes.
+        self.assertEqual(self.read("item-0002", removed=["transaction-a001"]), {"inserted": 0, "changed": 0, "removed": 0})
+        self.assertEqual((self.events(), self.event("transaction-a001", "item-0001")), (kept, mine))
+        # And as changed, at the same moment: the first bank's event keeps its name and its
+        # amount, and no second event takes the id at that moment.
+        theirs = self.bought("transaction-a001", merchant="Somebody Else", amount=99)
+        self.assertEqual(self.read("item-0002", [theirs]), {"inserted": 0, "changed": 0, "removed": 0})
+        self.assertEqual((self.events(), self.event("transaction-a001", "item-0001")), (kept, mine))
+        # At another moment it is the other bank's own purchase, under its own name.
+        later = self.bought("transaction-a001", at="2026-12-05T10:00:00Z", merchant="Somebody Else", amount=99)
+        self.assertEqual(self.read("item-0002", [later]), {"inserted": 1, "changed": 0, "removed": 0})
+        self.assertEqual(self.events(), kept + [("transaction-a001", "Somebody Else", "99.00")])
+        self.assertNotEqual(self.event("transaction-a001", "item-0002"), mine)
+        # Which the other bank may change and remove. The first bank's stays.
+        self.assertEqual(self.read("item-0002", [{**later, "amount": 98}])["changed"], 1)
+        self.assertEqual(self.read("item-0002", removed=["transaction-a001"])["removed"], 1)
+        self.assertEqual((self.events(), self.event("transaction-a001", "item-0001")), (kept, mine))
+        # The first bank still removes its own.
+        self.assertEqual(self.read("item-0001", removed=["transaction-a001"])["removed"], 1)
+        self.assertEqual(self.events(), [])
+
+    def test_a_trait_that_counts_a_removed_purchase_without_naming_it_goes_too(self):
+        """Rule 13. The buying traits name the 200 newest purchases and count them all."""
+        self.keep()
+        days = [f"2026-{month:02}-{day:02}T12:00:00Z" for month in range(1, 9) for day in range(1, 27)]  # 208 days
+        self.read("item-0001", [self.bought(f"transaction-{n:04}", at=at) for n, at in enumerate(days)])
+        self.assertEqual(self.call("select public.traits_compute_buying(%s, 'UTC')", self.user)["purchases"], 208)
+        oldest, newest = self.event("transaction-0000"), self.event("transaction-0207")
+        named = self.db.execute(
+            "select bool_or(%s::uuid = any (evidence)), bool_or(%s::uuid = any (evidence)), max(cardinality(evidence)), count(*)"
+            " from public.traits where user_id = %s and maker = 'sql:buying_v1'",
+            (oldest, newest, self.user),
+        ).fetchone()
+        self.assertEqual(named[:3], (False, True, 200))  # counted, and not among the ids
+        self.assertGreaterEqual(named[3], 1)
+        self.trait("brand:blue bottle", newest)
+        self.trait("search_to_purchase", maker="sql:behaviour_v1")
+        # The test bank's line is in no trait: what goes there takes none with it.
+        self.read("item-0001", [self.bought("transaction-0000")], site="plaid_sandbox")
+        self.assertEqual(self.read("item-0001", removed=["transaction-0000"], site="plaid_sandbox")["removed"], 1)
+        self.assertEqual(self.one("select count(*) from public.traits where user_id = %s", self.user), named[3] + 2)
+        # The oldest purchase goes. No trait names it, and none that counted it is left.
+        self.assertEqual(self.read("item-0001", removed=["transaction-0000"])["removed"], 1)
+        self.assertEqual(self.traits(), ["search_to_purchase"])
+        # The next count is of what is there.
+        self.assertEqual(self.call("select public.traits_compute_buying(%s, 'UTC')", self.user)["purchases"], 207)
 
     def test_the_test_bank_never_writes_to_the_real_banks_line(self):
         self.keep()
@@ -689,6 +755,27 @@ class Plaid(unittest.TestCase):
         self.assertEqual([row["access_token"] for row in self.call("select public.plaid_removals_held('sandbox')")], [TOKEN])
         # The one that may still be finished is left alone.
         self.assertEqual((self.link(old), self.link(fresh), self.secrets()), (None, (True, True, True), [OTHER]))
+
+    def test_a_try_for_a_bank_that_is_connected_already_never_has_the_connected_bank_removed(self):
+        self.keep()
+        # A second try comes back with the Item the user has connected, and is never
+        # finished: replaced, ended by a wrong code, or cleared away.
+        again = "access-sandbox-1b2c3d4e-0000-4000-8000-000000000003"
+        self.waiting(token=again)
+        self.begin()
+        self.waiting(token=again)
+        self.assertFalse(self.finish("0" * 64))
+        self.waiting(token=again)
+        self.db.execute("update public.plaid_links set created_at = now() - interval '121 minutes' where user_id = %s", (self.user,))
+        self.assertEqual(self.call("select public.plaid_removals_held('sandbox')"), [])
+        # Nothing is queued: Plaid is never told to remove the bank that is connected. The
+        # try's token is thrown away, and the bank's own stays.
+        self.assertEqual((self.queued(), self.secrets(), self.one("select count(*) from vault.secrets")), ([], [TOKEN], 1))
+        self.assertEqual(self.call("select public.plaid_items_held(%s)", self.user)[0]["access_token"], TOKEN)
+        # A try with another bank is queued as before.
+        self.waiting(item="item-0002", token=OTHER)
+        self.begin()
+        self.assertEqual(self.queued(), [OTHER])
 
     def test_a_bank_that_is_attached_is_not_queued_and_neither_is_the_old_token_of_the_same_bank(self):
         self.keep()

@@ -42,9 +42,15 @@ export type Deps = {
   log: (line: string) => void
   // The time, in milliseconds.
   now: () => number
+  // The keys Plaid signs its calls with, by key id, as Plaid gave them. Kept for as long
+  // as the function's instance lives, so that Plaid is asked for a key once.
+  keys: Map<string, PlaidKey>
   // The pause between two looks at Plaid, when a test sets it. Otherwise the clock.
   wait?: (ms: number) => Promise<void>
 }
+
+// A public key: it is no secret.
+export type PlaidKey = { x: string; y: string; expired_at: number | null }
 
 export const HOSTS: Record<string, string> = {
   sandbox: 'https://sandbox.plaid.com',
@@ -56,6 +62,8 @@ export const PAGE = 500
 export const MAX_PAGES = 10
 // Plaid's own call is believed for five minutes after Plaid signed it.
 export const WEBHOOK_SECONDS = 5 * 60
+// Plaid signs with one key at a time, and two while it changes it.
+export const MAX_KEYS = 10
 // Plaid may know of the bank a moment after its page sent the browser on: at the done
 // door it is asked up to this often, this far apart.
 export const LOOKS = 5
@@ -321,14 +329,17 @@ function jsonOf(part: string): Record<string, unknown> | null {
 // webhook says to check it (plaid.com/docs/api/webhooks/webhook-verification). The
 // header Plaid-Verification holds a signed token (a JWT). It has to be signed with
 // ES256, by the key Plaid itself names for the token's key id, no more than five minutes
-// ago, and it has to hold the SHA-256 of this very body.
+// ago, and it has to hold the SHA-256 of this very body. Plaid is asked for a key once:
+// it is kept by its id while the instance lives. And Plaid is asked for nothing when the
+// token is not a well-formed ES256 token.
 async function fromPlaid(deps: Deps, config: Setup, token: string, body: ArrayBuffer): Promise<boolean> {
   const parts = token.split('.')
   if (parts.length !== 3) return false
   const header = jsonOf(parts[0])
   const claims = jsonOf(parts[1])
   const signature = fromBase64Url(parts[2])
-  if (!header || !claims || !signature) return false
+  // An ES256 signature is 64 bytes.
+  if (!header || !claims || !signature || signature.byteLength !== 64) return false
   // Only this way of signing. A token that names another one, or none, is not looked at.
   if (header.alg !== 'ES256') return false
   const kid = header.kid
@@ -343,13 +354,24 @@ async function fromPlaid(deps: Deps, config: Setup, token: string, body: ArrayBu
   if (typeof claimed !== 'string') return false
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)), (byte) => byte.toString(16).padStart(2, '0')).join('')
   if (!(await sameToken(claimed, hash))) return false
-  // Then the signature. Plaid is asked for the key each time. It is not kept: a key Plaid
-  // has ended is then never used.
-  const got = await plaid(deps, config, '/webhook_verification_key/get', { key_id: kid })
-  const key = got.body.key
-  if (!got.ok || !isObject(key)) return false
-  if (key.kty !== 'EC' || key.crv !== 'P-256' || typeof key.x !== 'string' || typeof key.y !== 'string') return false
-  if (typeof key.expired_at === 'number' && key.expired_at <= now) return false
+  // Then the signature, with the key Plaid gave for this key id. Plaid is asked only for
+  // a key that is not held yet. A key Plaid has ended is not used and not held.
+  let key = deps.keys.get(kid)
+  if (!key) {
+    const got = await plaid(deps, config, '/webhook_verification_key/get', { key_id: kid })
+    const given = got.body.key
+    if (!got.ok || !isObject(given)) return false
+    if (given.kty !== 'EC' || given.crv !== 'P-256' || typeof given.x !== 'string' || typeof given.y !== 'string') return false
+    key = { x: given.x, y: given.y, expired_at: typeof given.expired_at === 'number' ? given.expired_at : null }
+    if (key.expired_at === null || key.expired_at > now) {
+      if (deps.keys.size >= MAX_KEYS) deps.keys.clear()
+      deps.keys.set(kid, key)
+    }
+  }
+  if (key.expired_at !== null && key.expired_at <= now) {
+    deps.keys.delete(kid)
+    return false
+  }
   try {
     const publicKey = await crypto.subtle.importKey(
       'jwk', { kty: 'EC', crv: 'P-256', x: key.x, y: key.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'],

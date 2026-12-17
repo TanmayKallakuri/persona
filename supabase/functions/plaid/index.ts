@@ -10,7 +10,10 @@
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
-import { type Deps, handle } from './core.ts'
+import { type Deps, handle, type PlaidKey } from './core.ts'
+
+// The keys Plaid signs its calls with. Public keys, held while this instance lives.
+const keys = new Map<string, PlaidKey>()
 
 function databaseSecretKey(): string {
   const named = Deno.env.get('SUPABASE_SECRET_KEYS')
@@ -37,6 +40,7 @@ Deno.serve((req: Request) => {
     fetch: (input, init) => fetch(input, init),
     log: (line) => console.error(line),
     now: () => Date.now(),
+    keys,
   }
   return handle(req, deps)
 })

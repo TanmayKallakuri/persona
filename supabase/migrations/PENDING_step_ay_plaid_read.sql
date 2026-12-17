@@ -12,12 +12,18 @@
 --    one connection, so two transactions of one connection are two events.
 -- 2. What Plaid says was changed or removed is kept (plaid_events_keep). A changed
 --    transaction changes its event in place. A removed one takes its event with it, once
---    no other connection names the event. Rule 13: a trait is stored with the ids of the
---    events behind it. So when an event goes, the traits that name it go with it, as the
---    calendar's traits go with the calendar's events (step AH), and the next publish
---    makes them again. The same when an event's merchant changes: that is the word its
---    label was made from, so the label goes too. A changed amount, category or time
---    leaves labels and traits as they are.
+--    no other connection names the event. A transaction is looked up for the connection
+--    that sent it: what one bank says never changes or removes another bank's event.
+--    Rule 13: a trait is stored with the ids of the events behind it. A trait names 200
+--    events at most and counts them all, so one can count an event it does not name.
+--    So when a real bank's event goes, the user's traits of every maker that can count a
+--    bank purchase go with it: the buying traits (sql:buying_v1) and the labelled ones
+--    (model:...). The calendar's traits go with the calendar's events the same way (step
+--    AH). The next traits run makes them again. The same when an event's merchant
+--    changes: that is the word its label was made from, so the label goes too. The
+--    traits counted from searches (sql:behaviour_v1) and from the calendar count no
+--    purchase and stay. A changed amount, category or time leaves labels and traits as
+--    they are. The test bank's events are in no trait, so nothing goes with them.
 -- 3. A bank that goes from Persona is removed at Plaid. Until now its token was deleted
 --    from the Vault and the Item stayed at Plaid, valid and billed. Now the token stays
 --    in the Vault and its secret's id is queued in plaid_item_removals. The plaid
@@ -28,7 +34,9 @@
 --    with a bank nobody attached (never finished, replaced, cleared, or a wrong code).
 --    A try nobody finished is cleared after two hours when the queue is read, as it is
 --    when anybody begins a try.
---    Not queued: the old token of a bank that got a newer one. That is the same Item.
+--    Not queued: the old token of a bank that got a newer one, and the token of a try
+--    for a bank the user has connected already. Both are the same Item as a bank that
+--    is connected: removing it at Plaid would end that bank. The token is thrown away.
 --
 -- Purchases that are stored twice today stay as they are: nothing is deleted here.
 
@@ -44,7 +52,8 @@ create table public.plaid_transactions (
   item_id text not null,
   institution text,
   event_id uuid not null references public.events (id) on delete cascade,
-  primary key (user_id, site, transaction_id)
+  -- An id is one connection's own: what another connection sends under it is another row.
+  primary key (user_id, site, item_id, transaction_id)
 );
 comment on table public.plaid_transactions is
   'Which Plaid transactions name an event. Ids only: nothing of an account.';
@@ -65,15 +74,17 @@ where e.site in ('plaid', 'plaid_sandbox') and e.collector = 'api' and e.type = 
   and (select count(*) from public.plaid_items x where x.user_id = e.user_id) = 1
 on conflict do nothing;
 
--- The event a transaction names. One kept before this step that no transaction names
--- yet is found by the id it was stored under.
-create function public.plaid_event_of(p_user_id uuid, p_site text, p_transaction_id text)
+-- The event a transaction of one connection names. Another connection's transaction
+-- with the same id is not this one. An event kept before this step that no connection
+-- names yet is found by the id it was stored under: whose it is, is not known.
+create function public.plaid_event_of(p_user_id uuid, p_site text, p_item_id text, p_transaction_id text)
 returns uuid
 language sql stable security invoker set search_path = ''
 as $$
   select coalesce(
     (select t.event_id from public.plaid_transactions t
-     where t.user_id = p_user_id and t.site = p_site and t.transaction_id = p_transaction_id),
+     where t.user_id = p_user_id and t.site = p_site and t.item_id = p_item_id
+       and t.transaction_id = p_transaction_id),
     (select e.id from public.events e
      where e.user_id = p_user_id and e.site = p_site and e.type = 'purchased'
        and e.collector = 'api' and e.item_ref = p_transaction_id
@@ -95,6 +106,8 @@ declare
   v_ref text;
   v_event uuid;
   v_merchant text;
+  -- Whether the user's traits that count bank purchases no longer hold.
+  v_stale boolean := false;
   v_new integer := 0;
   v_changed integer := 0;
   v_removed integer := 0;
@@ -125,13 +138,13 @@ begin
     if e.item_ref is null or e.occurred_at is null then
       raise exception 'a transaction has no id or no time';
     end if;
-    v_event := public.plaid_event_of(p_user_id, p_site, e.item_ref);
+    v_event := public.plaid_event_of(p_user_id, p_site, p_item_id, e.item_ref);
 
     if v_event is not null then
       -- Known. One from before this step is taken up, and the event is brought up to date.
       insert into public.plaid_transactions (user_id, site, transaction_id, item_id, institution, event_id)
       values (p_user_id, p_site, e.item_ref, p_item_id, v_institution, v_event)
-      on conflict (user_id, site, transaction_id) do nothing;
+      on conflict (user_id, site, item_id, transaction_id) do nothing;
       select ev.merchant into v_merchant from public.events ev where ev.id = v_event;
       update public.events ev
       set occurred_at = e.occurred_at, merchant = e.merchant, category = e.category,
@@ -144,9 +157,9 @@ begin
         v_changed := v_changed + 1;
         if v_merchant is distinct from e.merchant then
           -- The word the label was made from is another now. The label goes, and the
-          -- traits that stand on the event with it.
+          -- traits that count the purchase with it (below).
           delete from public.event_labels l where l.event_id = v_event;
-          delete from public.traits t where t.user_id = p_user_id and v_event = any (t.evidence);
+          v_stale := true;
         end if;
       end if;
       continue;
@@ -176,7 +189,11 @@ begin
       values (
         p_user_id, p_site, null, 'api', 'purchased', e.occurred_at, e.item_ref,
         e.merchant, e.category, e.amount, e.currency, e.payload, e.raw_ref)
+      on conflict on constraint events_no_duplicates do nothing
       returning id into v_event;
+      -- Another connection's event is stored under this id at this moment. It is left
+      -- as it is, and this transaction is not kept.
+      continue when v_event is null;
       v_new := v_new + 1;
     end if;
     insert into public.plaid_transactions (user_id, site, transaction_id, item_id, institution, event_id)
@@ -184,18 +201,27 @@ begin
   end loop;
 
   for v_ref in select r from jsonb_array_elements_text(p_removed) r loop
-    v_event := public.plaid_event_of(p_user_id, p_site, v_ref);
+    v_event := public.plaid_event_of(p_user_id, p_site, p_item_id, v_ref);
     continue when v_event is null;
     delete from public.plaid_transactions t
-    where t.user_id = p_user_id and t.site = p_site and t.transaction_id = v_ref;
+    where t.user_id = p_user_id and t.site = p_site and t.item_id = p_item_id and t.transaction_id = v_ref;
     -- The purchase stays while another connection of the bank still names it.
     if not exists (select 1 from public.plaid_transactions t where t.event_id = v_event) then
-      -- No trait keeps the id of an event that is gone. Its labels go with the event.
-      delete from public.traits t where t.user_id = p_user_id and v_event = any (t.evidence);
+      -- Its labels go with the event, and the traits that count it (below).
       delete from public.events ev where ev.id = v_event;
+      v_stale := true;
       v_removed := v_removed + 1;
     end if;
   end loop;
+
+  -- Rule 13. A trait names 200 events at most and counts them all, so a trait can count
+  -- an event it does not name. Every trait of the user that can count a bank purchase
+  -- goes: the buying traits and the labelled ones. The next traits run makes them again.
+  -- A practice line's events are in no trait.
+  if v_stale and not exists (select 1 from public.site_registry s where s.site = p_site and s.practice) then
+    delete from public.traits t
+    where t.user_id = p_user_id and (t.maker = 'sql:buying_v1' or t.maker like 'model:%');
+  end if;
 
   return jsonb_build_object('inserted', v_new, 'changed', v_changed, 'removed', v_removed);
 end;
@@ -245,9 +271,16 @@ language plpgsql security definer set search_path = ''
 as $$
 begin
   -- A try that was finished handed its secret to the bank: that one stays.
-  if old.token_secret is not null
-     and (tg_op = 'DELETE' or new.token_secret is distinct from old.token_secret)
-     and not exists (select 1 from public.plaid_items i where i.token_secret = old.token_secret) then
+  if old.token_secret is null
+     or (tg_op = 'UPDATE' and new.token_secret is not distinct from old.token_secret)
+     or exists (select 1 from public.plaid_items i where i.token_secret = old.token_secret) then
+    return null;
+  end if;
+  if exists (select 1 from public.plaid_items i where i.user_id = old.user_id and i.item_id = old.item_id) then
+    -- The try's bank is one the user has connected: the same Item. Telling Plaid to
+    -- remove it would end the bank that is connected. Only this token goes.
+    delete from vault.secrets where id = old.token_secret;
+  else
     insert into public.plaid_item_removals (token_secret) values (old.token_secret)
     on conflict (token_secret) do nothing;
   end if;
@@ -297,11 +330,11 @@ begin
 end;
 $$;
 
-revoke all on function public.plaid_event_of(uuid, text, text) from public, anon, authenticated;
+revoke all on function public.plaid_event_of(uuid, text, text, text) from public, anon, authenticated;
 revoke all on function public.plaid_events_keep(uuid, text, text, jsonb, jsonb) from public, anon, authenticated;
 revoke all on function public.plaid_removals_held(text) from public, anon, authenticated;
 revoke all on function public.plaid_removal_done(bigint) from public, anon, authenticated;
-grant execute on function public.plaid_event_of(uuid, text, text) to service_role;
+grant execute on function public.plaid_event_of(uuid, text, text, text) to service_role;
 grant execute on function public.plaid_events_keep(uuid, text, text, jsonb, jsonb) to service_role;
 grant execute on function public.plaid_removals_held(text) to service_role;
 grant execute on function public.plaid_removal_done(bigint) to service_role;
