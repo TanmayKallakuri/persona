@@ -72,7 +72,7 @@ function notesOf(value: unknown): { text: string; sensitive: boolean }[] {
   for (const note of value.slice(0, 3)) {
     if (!isObject(note) || typeof note.text !== 'string' || typeof note.sensitive !== 'boolean') continue
     // deno-lint-ignore no-control-regex
-    if (note.text.length < 1 || note.text.length > 200 || /[\u0000-\u001f\u007f]/.test(note.text)) continue
+    if (note.text.length < 1 || note.text.length > 200 || /[\x00-\x1f\x7f]/.test(note.text)) continue
     notes.push({ text: note.text, sensitive: note.sensitive })
   }
   return notes
