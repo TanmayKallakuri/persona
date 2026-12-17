@@ -75,6 +75,8 @@ A saved item read from a signed-in account's favourites or wish list (`collector
 
 The chat (step AQ, `20261217043043_step_aq_chat.sql`, applied on 16 December) stores no conversation. `chat_notes` holds the notes the model chose from what a person said: `chat_begin` says whether a user may chat (a dream of theirs has started), `chat_notes_put` stores the notes of one message (three at most, 2,000 a user), and `chat_notes_for_dream` gives a user's notes with the sensitive ones first. The function `chat` (`supabase/functions/chat`) needs `CHAT_URL`, the address of the pipeline's chat endpoint on Modal (`https://personatesting01--persona-pickup-chat.us-east.modal.run`, an address and not a secret), beside the `INGEST_TOKEN` it shares with the other functions. Nothing reads the notes into a trait yet.
 
+Signing in again (step AS, `PENDING_step_as_sign_in_again.sql`, not applied): `app_connect` on a connection that is `needs_sign_in` puts it back to `new` with a sign-in asked for, so the next pickup hands it to one welcome. Only the user's tap does this. A sign-in that ended with no session, and a site that is stopped, are not asked for again.
+
 ## Writing trace steps, danger rows and site records
 
 Same endpoint, same header. Any mix of the four parts can go in one request, and `site` is always required. If one part is refused, nothing in the request is written.

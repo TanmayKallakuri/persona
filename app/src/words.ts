@@ -197,6 +197,8 @@ export function connectLabel(site: Site): string | null {
   if (site.paused) return null;
   if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
   if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  // Persona was signed out: only the user asking starts a new sign-in.
+  if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
   return null;
 }
 

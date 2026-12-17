@@ -248,9 +248,6 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
                   kind="quiet"
                 />
               ) : null}
-              {site.status === 'needs_sign_in' && !site.paused ? (
-                <Text style={styles.dim}>Signing in again from the app is not built yet.</Text>
-              ) : null}
             </Card>
           ))
         )}

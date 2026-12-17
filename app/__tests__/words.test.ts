@@ -64,7 +64,8 @@ test('every status has its own line, and a pause is said first', () => {
 test('a sign-in can be asked for on a site that is not connected or whose sign-in did not finish', () => {
   expect(connectLabel(site('not_connected'))).toBe('Connect Amazon');
   expect(connectLabel(site('signin_retry'))).toBe('Try Amazon again');
-  for (const status of ['new', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const) {
+  expect(connectLabel(site('needs_sign_in'))).toBe('Sign in to Amazon again');
+  for (const status of ['new', 'signin_failed', 'signed_in', 'unknown'] as const) {
     expect(connectLabel(site(status))).toBeNull();
   }
   // A paused site waits for a founder: nothing can be asked for.

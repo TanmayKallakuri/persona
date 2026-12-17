@@ -427,14 +427,19 @@ test('a sign-in that did not finish can be asked for again, and one that failed 
   expect(screen.getByText('The sign-in did not finish. You can try again.')).toBeOnTheScreen();
   expect(screen.getByText('Persona could not sign in to this site.')).toBeOnTheScreen();
   expect(screen.getByText('Persona was signed out of this site.')).toBeOnTheScreen();
-  expect(screen.getByText('Signing in again from the app is not built yet.')).toBeOnTheScreen();
-  // Three buttons besides the dream's: Google's, the bank's, and the retry of the one site that may be retried.
-  expect(screen.getAllByRole('button')).toHaveLength(4);
+  expect(screen.queryByText('Signing in again from the app is not built yet.')).toBeNull();
+  // Four buttons besides the dream's: Google's, the bank's, the retry of the one site that may be retried,
+  // and the new sign-in of the site Persona was signed out of.
+  expect(screen.getAllByRole('button')).toHaveLength(5);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
-  expect(screen.queryByRole('button', { name: /Walmart|Target|Best Buy|^Connect (?!Google|a bank)/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Walmart|Best Buy|^Connect (?!Google|a bank)/ })).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
   expect(door.connect).toHaveBeenCalledWith('ebay');
   expect(door.state).toHaveBeenCalledTimes(2);
+  // A tap on the site Persona was signed out of asks the backend for a sign-in, as a first Connect does.
+  await fireEvent.press(screen.getByRole('button', { name: 'Sign in to Target again' }));
+  expect(door.connect).toHaveBeenLastCalledWith('target');
+  expect(door.state).toHaveBeenCalledTimes(3);
 });
 
 test('before the first reply the screen only waits: it does not say there is no dream, and offers nothing to tap', async () => {
