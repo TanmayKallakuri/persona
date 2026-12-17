@@ -3,7 +3,7 @@
 ## Metadata
 - **Date / Time:** 2026-12-16 13:30 PST
 - **Repo / Branch:** `TanmayKallakuri/persona` (private) @ `main`. Planning notes are on `step-3-brief` (this file; `docs/planning/STATE.md` is the old 3,496-line log and is no longer added to).
-- **Base / Relevant Commit:** `main` at `814ccc8` (pull requests 54, 55 and 61 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`, 60 `step-an` `9af2ffc`. If any has moved, this summary is stale.
+- **Base / Relevant Commit:** `main` at `a609f8e` (pull requests 54, 55, 61 and 62 merged). Open drafts: 57 `step-ak` `c0c5005`, 58 `step-al` `07bc35e`, 59 `step-am` `778eba4`, 60 `step-an` `9af2ffc`. If any has moved, this summary is stale.
 - **Handoff Reason:** checkpoint after the first real sites were picked (pull request 60)
 
 ## Goal & Current State
@@ -114,7 +114,7 @@
 3. Pull request 58 needs a real iPhone and a real code form before a merge, and the app screen that hands out the forwarding address and token (an eighth `app_` function, rules 16 and 17).
 4. Uber by OAuth, once he has registered the developer app.
 5. DONE. Bank spending into traits: pull request 61 merged on Phoenix's yes (`main` at `814ccc8`), migration applied as `20261216223551_step_ao_bank_names`. Checked live: the function has the new body, grants unchanged, 166 purchases before and after. No Modal redeploy needed (SQL only). No effect until a real bank is connected.
-6. Reader for pages that are not orders: built for saved-items pages (favourites, wish lists) in pull request 62 (`step-ap` `7388fd0`, all four GitHub checks green, `PENDING_step_ap_saved_items.sql` not applied). Stores `saved` events, labelled with the searches and purchases. Not read live: needs a merge on Phoenix's yes naming 62, the migration, a Modal redeploy, and his word to add `https://practicesoftwaretesting.com/account/favorites` to the practice store's read addresses. Not built: recently viewed pages (`viewed` events).
+6. DONE, not yet read live. Saved-items pages (favourites, wish lists): pull request 62 merged on Phoenix's go-ahead (`main` at `a609f8e`), migration applied as `20261217035717_step_ap_saved_items`, Modal redeployed from the Mac at `a609f8e` (98.5 s, exit 0, log `/tmp/persona-setup/modal-deploy-1216b.log`), and on his word `https://practicesoftwaretesting.com/account/favorites` added to the practice store's read addresses (`site_approve_read`, approved_by `phoenix`). Not read live because the practice store's connection has been `needs_sign_in` since 2026-12-16 10:02 UTC (its kept session was no longer signed in at the last dream) and the app allows one dream start in 24 hours (last start 2026-12-16 10:00 UTC). It needs Phoenix: Connect on the practice store in the app, then Start dream after 02:00 PT on 17 December. Check after: `events` of type `saved` for site `practicesoftwaretesting`, and the job's `extract_items` trace rows. Not built: recently viewed pages (`viewed` events).
 
 ## Blockers & Open Questions
 - Whether any real site lets a cloud browser with no stealth sign in is not confirmed for a single one. Old Navy and Macy's opened their sign-in page signed out: that is all that is known. No welcome has run on a real site.
