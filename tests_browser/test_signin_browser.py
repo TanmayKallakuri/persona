@@ -9,6 +9,7 @@ login store. The whole file is skipped when no local Chrome is found.
 """
 
 import unittest
+from unittest import mock
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -83,6 +84,17 @@ document.getElementById('pw').addEventListener('keydown', async (event) => {
   if (event.key !== 'Enter') return;
   await fetch('/api/login', {method: 'POST', body: JSON.stringify(state)});
   location.href = '/account';
+});
+</script>"""
+# Step BA: a single-page form whose answer comes late. It posts at once and stays shown for
+# `{wait}` milliseconds, then does `{then}`. The wait is a timer in the page: by then the
+# page's network has been quiet for a while, as on a site that is slow to answer.
+ANSWERS_LATE = """<input type="email" id="email"><input type="password" id="pw"><script>
+document.getElementById('pw').addEventListener('keydown', async (event) => {
+  if (event.key !== 'Enter') return;
+  await fetch('/api/login', {method: 'POST', body: document.getElementById('pw').value});
+  await new Promise((done) => setTimeout(done, {wait}));
+  {then}
 });
 </script>"""
 # The form another host shows. It reports every value its password field is given.
@@ -233,6 +245,31 @@ class SignInTest(BrowserCase):
                 self.assertNotIn(MARKER, repr(result))
         # In at least one run the page did move under the filler.
         self.assertTrue(any(outcome != SIGNED_IN for outcome in outcomes), outcomes)
+
+
+    def answers_late(self, wait: int, then: str):
+        form = ANSWERS_LATE.replace("{wait}", str(wait)).replace("{then}", then)
+        page = self.open({SIGNIN_URL: form})
+        result = sign_in(page, LOGIN, HOST)
+        # One pass: the password was posted once, whatever the wait saw.
+        posts = [text for _, path, text in self.requests if path == "/api/login"]
+        self.assertEqual(posts, [MARKER])
+        self.assertEqual([path for _, path, _ in self.requests].count("/login"), 1)
+        self.assertNotIn(MARKER, repr(result))
+        return result
+
+    def test_ba_a_form_that_answers_after_the_page_went_quiet_is_not_a_rejection(self):
+        # Longer than the pause after Enter: without the wait this read as a rejection.
+        wait = signin.SETTLE_PAUSE_MS + 1_500
+        result = self.answers_late(wait, "location.href = '/account';")
+        self.assertEqual((result.outcome, len(result.steps)), (SIGNED_IN, 5))
+        self.assertGreaterEqual(result.steps[3]["latency_ms"], wait)  # the submit step waited
+
+    def test_ba_a_form_that_is_still_shown_when_the_time_is_up_is_a_rejection(self):
+        with mock.patch.object(signin, "ANSWER_WAIT_MS", 1_000):
+            result = self.answers_late(60_000, "")
+        self.assertEqual((result.outcome, len(result.steps)), ("signin_rejected", 5))
+        self.assertGreaterEqual(result.steps[3]["latency_ms"], signin.SETTLE_PAUSE_MS + 1_000)
 
 
 class TypingCallTest(BrowserCase):

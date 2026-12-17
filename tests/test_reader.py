@@ -256,6 +256,16 @@ class ReaderWalkTest(unittest.TestCase):
         read_after = [actions[i - 2]["navigate"]["url"] for i, action in enumerate(actions) if "extract" in action]
         self.assertEqual(read_after, [favorites, *INVOICE_PAGES])
 
+    def test_a_recently_viewed_page_is_read_and_the_other_exact_pages_are_not(self):
+        account, viewed = f"https://{STORE_HOST}/account", f"https://{STORE_HOST}/account/recently-viewed"
+        rule = ReaderWalk([INVOICES, f"{INVOICES}/*", account, viewed])
+        actions = self.walk(rule, fixture_text(), page_state)
+        opened = [action["navigate"]["url"] for action in actions if "navigate" in action]
+        self.assertEqual(opened, [account, viewed, *INVOICE_PAGES])
+        # Read: the recently viewed page and the three order pages. Not the account page or the list.
+        read_after = [actions[i - 2]["navigate"]["url"] for i, action in enumerate(actions) if "extract" in action]
+        self.assertEqual(read_after, [viewed, *INVOICE_PAGES])
+
     def test_seven_pattern_links_on_a_page_queue_six_each_once(self):
         hrefs = [f"/account/invoices/{number}" for number in range(1, 8)]
         hrefs = [hrefs[0], *hrefs, hrefs[1], f"{INVOICES}/1"]  # repeats, relative and absolute
@@ -900,6 +910,41 @@ class ExtractingJobTest(ReadingCase):
         self.pages_given, self.answers = [(favorites, "My favorites\nThor Hammer\n")], [json.dumps({"order_date": None, "items": []})]
         self.worker_result = worker_result("ok", order_pages_opened=1)
         job = self.read(addresses=[*READ, favorites])
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
+
+    def test_a_recently_viewed_page_is_asked_its_own_question_and_stored_as_viewed(self):
+        from persona.extract import SAVED_SYSTEM_MESSAGE, SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE
+
+        favorites = f"https://{SITE_HOST}/account/favorites"
+        viewed = f"https://{SITE_HOST}/account/recently-viewed"
+        self.pages_given = [
+            (ORDER_1, ORDER_TEXT_1),
+            (favorites, "My favorites\nThor Hammer\n"),
+            (viewed, "Recently viewed\nThor Hammer\nBolt Cutters\n"),
+        ]
+        listed = lambda *names: json.dumps({"order_date": None, "items": [{"name": name, "quantity": 1, "price": None} for name in names]})  # noqa: E731
+        self.answers = [REPLY_1, listed("Thor Hammer"), listed("Bolt Cutters", "Not On The Page")]
+        # One order page was opened and one is held: the two lists are not counted as one.
+        self.worker_result = worker_result("ok", order_pages_opened=1)
+        job = self.read(addresses=[*READ, favorites, viewed])
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual([event["type"] for event in job.events], ["purchased"] * 3 + ["saved", "viewed"])
+        seen = job.events[-1]
+        self.assertEqual((seen["payload"], seen["raw_ref"], seen["occurred_at"]), ({"name": "Bolt Cutters"}, viewed, "2026-12-10T00:00:00Z"))
+        self.assertEqual((seen["collector"], seen["item_ref"].split(":")[0]), ("session", "recently-viewed"))
+        self.assertEqual(
+            [asked[1][0]["content"] for asked in self.asked], [SYSTEM_MESSAGE, SAVED_SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE]
+        )
+        rows = self.extract_rows(job)
+        self.assertEqual(
+            [row["args_redacted"] for row in rows],
+            [{"items_kept": 3, "items_dropped": 0}, {"items_kept": 1, "items_dropped": 0}, {"items_kept": 1, "items_dropped": 1}],
+        )
+        self.assert_rows_hold_no_page_text(job)
+        # An order page that was opened and never held still fails the job.
+        self.pages_given, self.answers = [(viewed, "Recently viewed\nThor Hammer\n")], [listed()]
+        self.worker_result = worker_result("ok", order_pages_opened=1)
+        job = self.read(addresses=[*READ, favorites, viewed])
         self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
 
     def test_events_and_counts_for_two_pages(self):

@@ -1,0 +1,25 @@
+# What the Supabase CLI reads when .github/workflows/deploy.yml deploys the Edge Functions.
+# Nothing else is set here: the database, sign-in and every other setting of the project
+# stay as they are in the dashboard, and no command of the deploy pushes this file to it.
+#
+# Platform JWT checking is off for every function, as it is live: each function does its
+# own check (see the top of its index.ts). A new function with no entry here is deployed
+# with the platform's default, which is JWT checking on. Add its entry with the function.
+
+[functions.chat]
+verify_jwt = false
+
+[functions.dream]
+verify_jwt = false
+
+[functions.google]
+verify_jwt = false
+
+[functions.ingest]
+verify_jwt = false
+
+[functions.persona]
+verify_jwt = false
+
+[functions.plaid]
+verify_jwt = false

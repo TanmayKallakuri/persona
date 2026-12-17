@@ -217,6 +217,14 @@ class Door(unittest.TestCase):
             "insert into public.chat_notes (user_id, text, sensitive, model) values (%s, 'The person likes tea.', true, 'made-up-model')",
             (user,),
         )
+        # The note as an event, with a label, as after a dream (step AV).
+        db.execute("select public.chat_notes_to_events(%s)", (user,))
+        db.execute(
+            "insert into public.event_labels (event_id, user_id, maker, version, state)"
+            " select e.id, e.user_id, 'model:test', 1, 'sensitive' from public.events e"
+            " where e.user_id = %s and e.type = 'said'",
+            (user,),
+        )
         # A bank connected through Plaid (step AE), and one that waits for the app (step AX).
         db.execute(
             "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)",
@@ -660,9 +668,12 @@ class Door(unittest.TestCase):
         other, other_profiles = self.full_user()
         before = self.rows_of(other)
         self.assertTrue(all(count >= 1 for count in self.rows_of(mine).values()))
+        said = "select count(*) from public.events where type = 'said' and payload->>'text' = 'The person likes tea.'"
+        self.assertEqual(self.one(said), 2)  # a note of each, made an event (step AV)
         banks = {user: self.plaid_secrets(user) for user in (mine, other)}
         self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
         self.assertEqual(set(self.rows_of(mine).values()), {0})
+        self.assertEqual(self.one(said), 1)
         self.assertEqual(self.rows_of(other), before)
         self.assertEqual(self.queued(my_profiles), 2)
         self.assertEqual(self.queued(other_profiles), 0)

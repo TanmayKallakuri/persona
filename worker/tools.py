@@ -291,8 +291,8 @@ class GuardedTools(Tools):
             return decision, args, loads_page
 
         if reader and name == "extract":
-            # Only an order page or a saved-items page that is confirmed and has not been
-            # left since is read.
+            # Only an order page, a saved-items page or a recently viewed page that is
+            # confirmed and has not been left since is read.
             if page_url != state.confirmed_page or not read_page(page_url, state.read_addresses):
                 decision = not_approved
             return decision, args, False
