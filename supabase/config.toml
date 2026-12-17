@@ -6,6 +6,9 @@
 # own check (see the top of its index.ts). A new function with no entry here is deployed
 # with the platform's default, which is JWT checking on. Add its entry with the function.
 
+[functions.chat]
+verify_jwt = false
+
 [functions.dream]
 verify_jwt = false
 
