@@ -4,7 +4,8 @@
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
    run stops.
-4. Every model call goes through the spend guard.
+4. Every model call goes through the spend guard. The chat's calls go through a guard
+   and a daily cap of their own.
 5. The model never sees passwords or verification codes.
 6. Implement only the current step's task. No extra features.
 7. `supabase/` and `docs/` are maintained from the planning chat. Do not edit them.
@@ -53,10 +54,11 @@
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code.
 16. The phone app reaches the backend only as the signed-in user, through the seven `app_`
-    functions. It never holds the ingest token, and no `app_` function takes a user id
-    from its caller. A signed-in user is given no direct read of any table.
+    functions and the `chat` function. It never holds the ingest token, and neither an
+    `app_` function nor the chat takes a user id from its caller. A signed-in user is
+    given no direct read of any table.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    seven `app_` functions and Supabase Auth are used. No key, token, password, user id or
+    seven `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. New libraries have to be ones Expo Go includes. The two backend addresses
@@ -90,3 +92,15 @@
     to the function says is never taken on its word: Plaid is asked. Nothing of an
     account is kept: no number, no balance, no holder's name. Plaid's test bank writes
     to the line `plaid_sandbox` and never to `plaid`.
+20. The chat answers a signed-in user who has started a dream. The `chat` function asks
+    Supabase Auth whose token it was handed, and only then passes the message on. The
+    model is called on the pipeline's host, with a model from `chat_models` in
+    `models.toml`, each on a private provider. A person may pick among them: the pick
+    changes the chat only and nothing in a dream. The conversation is stored nowhere: the
+    app holds it while it is open and sends it with each message. Nothing of a message,
+    an answer or a note is printed, logged or put in an error. What is stored is a note
+    the model chose as worth keeping about the person, in `chat_notes`: three a message
+    at most, each one line, with a mark when it is sensitive. A sensitive note is kept,
+    and comes first when a dream reads the notes (a founder's word of 16 December 2026).
+    The app is told how many notes were kept and never their words. The chat signs in
+    nowhere, opens no page and reads no account.

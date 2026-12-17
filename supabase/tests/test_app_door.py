@@ -25,7 +25,7 @@ MIGRATIONS = HERE.parent / "migrations"
 DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
-    "account_connections", "danger_ledger", "dreams", "event_labels", "events",
+    "account_connections", "chat_notes", "danger_ledger", "dreams", "event_labels", "events",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
     "persona_published", "plaid_items", "plaid_links", "site_login_owners", "site_stops", "trace_steps", "traits",
 )  # fmt: skip
@@ -207,6 +207,11 @@ class Door(unittest.TestCase):
             " (user_id, state, return_to, verifier, answered_at, link_code_hash, google_sub, scopes, token_secret)"
             " values (%s, %s, 'persona://google', %s, now(), repeat('0', 64), '1234567890', array['openid'], %s)",
             (user, uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
+        )
+        # A note the chat kept (step AQ).
+        db.execute(
+            "insert into public.chat_notes (user_id, text, sensitive, model) values (%s, 'The person likes tea.', true, 'made-up-model')",
+            (user,),
         )
         # A bank connected through Plaid, and a Plaid page that is under way (step AE).
         db.execute(

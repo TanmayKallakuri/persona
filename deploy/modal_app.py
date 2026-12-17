@@ -53,6 +53,8 @@ import modal
 REPO = Path(__file__).resolve().parent.parent
 HOME = "/persona"  # the code's folder in the container
 STATE = "/state"  # where the Volume is mounted
+CHAT_IDLE_SECONDS = 300
+CHAT_SECONDS = 150
 SECRET = "persona"
 
 # Everything that goes into the image, by name. Nothing else in the folder is sent.
@@ -188,3 +190,23 @@ def make_traits(user_id: str, tz: str = "America/Los_Angeles") -> None:
         state.commit()  # what this run spent counts against the day's cap
     if ended.returncode != 0:
         raise RuntimeError(f"The run ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    # The chat's spending has a file, and so a daily cap, of its own.
+    env={"PERSONA_CHAT_SPEND_FILE": f"{STATE}/chat-spend.json"},
+    max_containers=1,
+    scaledown_window=CHAT_IDLE_SECONDS,  # it stays up between the messages of one talk
+    timeout=CHAT_SECONDS,
+)
+@modal.asgi_app()
+def chat():
+    # The chat answers a person live, so it is a web app and not a script. Only the
+    # backend's chat function may ask: it sends the shared token. This is the one place
+    # the pipeline's code is imported here, and it runs in the container only.
+    from persona.chat import asgi_app
+
+    return asgi_app(after=state.commit)  # what a message spent counts against the day's cap
