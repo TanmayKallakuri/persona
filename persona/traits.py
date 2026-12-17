@@ -95,6 +95,10 @@ def _bought(item: object) -> bool:
     return isinstance(item, dict) and item.get("kind") == "purchased"
 
 
+def _searched(item: object) -> bool:
+    return isinstance(item, dict) and item.get("kind") == "searched"
+
+
 def _said(item: object) -> bool:
     return isinstance(item, dict) and item.get("kind") == "said"
 
@@ -201,10 +205,11 @@ def _slots(items: list, members: list[int]) -> dict[str, int]:
 
 def _sittings(items: list, members: list[int]) -> int | None:
     """In how many sittings the group's searches fell. A sitting is a run of searches with
-    no long gap, and the backend numbers them. A purchase is in none. None when the group
-    has no search, or when any of its searches came with no number, because the count
-    would then not be true."""
-    numbers = [items[i].get("sitting") for i in members if not _bought(items[i])]
+    no long gap, and the backend numbers them. A purchase is in none, and neither is a
+    note or an item saved or looked at: only an item of the kind searched counts. None
+    when the group has no search, or when any of its searches came with no number, because
+    the count would then not be true."""
+    numbers = [items[i].get("sitting") for i in members if _searched(items[i])]
     if not numbers or not all(isinstance(number, int) and not isinstance(number, bool) for number in numbers):
         return None
     return len(set(numbers))

@@ -187,6 +187,41 @@ class ChatNotes(unittest.TestCase):
         # Another user is given none of them.
         self.assertEqual(self.one("select count(*) from public.persona_words(%s)", self.new_user(dream=True)), 0)
 
+    def test_a_said_event_with_no_note_of_the_same_user_behind_it_is_not_handed_out(self):
+        """The ingest path can store a said event. Without a note of this user it is no note."""
+        other = self.new_user(dream=True)
+        theirs = self.one(
+            "insert into public.chat_notes (user_id, text, model) values (%s, 'Their note.', %s) returning id", other, MODEL
+        )
+
+        def stored(payload: dict) -> str:
+            return str(
+                self.one(
+                    "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, payload)"
+                    " values (%s, 'chat', 'chat', 'said', now(), %s, %s) returning id",
+                    self.user, uuid.uuid4().hex, json.dumps(payload),
+                )
+            )  # fmt: skip
+
+        made_up = [
+            stored({"text": "No note id.", "sensitive": True}),
+            stored({"text": "A null note id.", "sensitive": True, "note_id": None}),
+            stored({"text": "Not an id.", "sensitive": True, "note_id": "x"}),
+            stored({"text": "No such note.", "sensitive": True, "note_id": str(uuid.uuid4())}),
+            stored({"text": "Another user's note.", "sensitive": True, "note_id": str(theirs)}),
+        ]
+        real = self.note("The person likes tea.", False, "2026-12-01T10:00:00Z")
+        self.assertEqual(self.db.execute("select id::text from public.persona_words(%s)", (self.user,)).fetchall(), [(real,)])
+        self.assertEqual([item["id"] for item in self.inputs()["items"]], [real])
+        self.assertEqual(self.db.execute("select id::text from public.persona_events(%s)", (self.user,)).fetchall(), [(real,)])
+        # None of them can be given a label, so none can stand behind a trait.
+        for event in made_up:
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.label([event])
+            self.assertIn("a label names an event that is not", str(caught.exception))
+        # The other user is handed nothing of it either: their note is no event yet.
+        self.assertEqual(self.one("select count(*) from public.persona_words(%s)", other), 0)
+
     def test_the_trait_maker_is_handed_the_notes_first_the_sensitive_ones_before_the_others(self):
         search = self.event("searched", {"keywords": "desk lamp"}, "2026-11-01T10:00:00Z")
         viewed = self.event("viewed", {"name": "Desk lamp"}, "2026-12-09T00:00:00Z")

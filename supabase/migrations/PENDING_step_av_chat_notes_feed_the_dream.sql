@@ -13,7 +13,12 @@
 --    and then the newest first: a founder's word of 16 December 2026. Every other item
 --    follows, oldest first as before. Nothing else in it changed.
 --
--- A note's words are in the event's payload under text, which persona_read does not show.
+-- A said event counts only when its note id names a note of the same user. The ingest
+-- path can store an event of any type the table allows, and one it stored as said, with
+-- no note behind it, is in no words and among no persona events.
+--
+-- A note's text is now stored twice: in chat_notes and in its event's payload, under
+-- text, which persona_read does not show.
 
 -- Where the events go. The line is no site: it has no address and nothing reads it.
 insert into public.site_registry (site, summary) values
@@ -87,12 +92,17 @@ as $$
       select 1 from public.site_registry s where s.site = e.site and s.practice
     )
   union all
-  -- What the person said in the chat. The time a note was kept is no time of shopping.
+  -- What the person said in the chat, only with a note of the same user behind it. The
+  -- time a note was kept is no time of shopping.
   select e.id, e.occurred_at, 'said', btrim(e.payload->>'text'), false
   from public.events e
   where e.user_id = p_user_id and e.type = 'said' and e.collector = 'chat'
     and jsonb_typeof(e.payload->'text') = 'string'
     and btrim(e.payload->>'text') <> ''
+    and exists (
+      select 1 from public.chat_notes c
+      where c.id::text = e.payload->>'note_id' and c.user_id = e.user_id
+    )
     and not exists (
       select 1 from public.site_registry s where s.site = e.site and s.practice
     );
@@ -106,6 +116,14 @@ as $$
   where e.user_id = p_user_id
     and not exists (
       select 1 from public.site_registry s where s.site = e.site and s.practice
+    )
+    -- A said event with no note of the same user behind it is never one of them.
+    and (
+      e.type <> 'said'
+      or exists (
+        select 1 from public.chat_notes c
+        where c.id::text = e.payload->>'note_id' and c.user_id = e.user_id
+      )
     )
     and (
       coalesce(current_setting('persona.label_scope', true), '') = ''

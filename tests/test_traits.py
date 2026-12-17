@@ -599,6 +599,21 @@ class NotesAndViewedItemsTest(unittest.TestCase):
              "last_month": "2026-02", "slots": {}},
         )  # fmt: skip
 
+    def test_a_note_or_an_item_looked_at_does_not_take_a_subjects_sittings_away(self):
+        """Only a search is in a sitting. Three searches in three sittings give 3, with
+        or without a note behind the same subject."""
+        searches = [search(n, sitting=10 + n) for n in range(3)]
+        (alone,) = traits_from_labels(searches, labelled({n: "a" for n in range(3)}))
+        self.assertEqual(alone["value"]["sittings"], 3)
+        for more in ([said(3)], [viewed(3)], [said(3), viewed(4), bought(5)]):
+            items = more + searches
+            (trait,) = traits_from_labels(items, labelled({n: "a" for n in range(len(items))}))
+            self.assertEqual(trait["value"]["sittings"], 3, [item["kind"] for item in more])
+        # A subject with notes and no search has no sittings.
+        notes = [said(n) for n in range(3)]
+        (trait,) = traits_from_labels(notes, labelled({n: "a" for n in range(3)}))
+        self.assertNotIn("sittings", trait["value"])
+
     def test_a_note_the_model_marks_sensitive_is_in_no_trait(self):
         items = [said(n) for n in range(4)]
         reply = {"labels": [entry(n, "running", sensitive=n == 0) for n in range(4)]}
