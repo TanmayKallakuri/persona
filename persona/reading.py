@@ -37,9 +37,23 @@ from persona.browser import (
 )
 from persona.config import Config
 from persona.extract import ROLE as EXTRACTOR_ROLE
-from persona.extract import SAVED_SYSTEM_MESSAGE, PageCollector, extract_page, saved_from_reply
+from persona.extract import (
+    SAVED_SYSTEM_MESSAGE,
+    VIEWED_SYSTEM_MESSAGE,
+    PageCollector,
+    extract_page,
+    saved_from_reply,
+    viewed_from_reply,
+)
 from persona.gateway import ModelCaller, caller_for, job_rule_caller
-from persona.guards import allowed_hosts_ok, approved_address, host_of, saved_page
+from persona.guards import (
+    allowed_hosts_ok,
+    approved_address,
+    host_of,
+    order_page,
+    saved_page,
+    viewed_page,
+)
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
@@ -274,6 +288,12 @@ def run_reading(
                     guard, extractor, caller, address, text, today,
                     system=SAVED_SYSTEM_MESSAGE, check=saved_from_reply,
                 )  # fmt: skip
+            elif viewed_page(address, read_addresses):
+                # So has a list of items the person looked at.
+                call = extract_page(
+                    guard, extractor, caller, address, text, today,
+                    system=VIEWED_SYSTEM_MESSAGE, check=viewed_from_reply,
+                )  # fmt: skip
             else:
                 call = extract_page(guard, extractor, caller, address, text, today)
             calls.append(call)
@@ -305,7 +325,7 @@ def run_reading(
     if state == "done" and any(call.code for call in calls):
         state, code = "failed", "extract_failed"
     elif state == "done" and order_pages_opened > sum(
-        1 for address, _ in held if not saved_page(address, read_addresses)
+        1 for address, _ in held if order_page(address, read_addresses)
     ):
         # The walk opened an order page whose text was never held.
         state, code = "failed", "order_page_not_read"
