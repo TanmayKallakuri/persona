@@ -72,6 +72,13 @@ Deno.test('a signed-in user gets the answer, and the notes are stored with their
   equal(seen.lines, [], 'nothing is logged')
 })
 
+Deno.test('the host may carry a region in its address', async () => {
+  const address = 'https://workspace--persona-pickup-chat.us-east.modal.run'
+  const { deps, seen } = setup({ env: { CHAT_URL: address } })
+  equal((await handle(post(MESSAGE), deps)).status, 200, 'status')
+  equal(seen.sent[0].url, address, 'the host')
+})
+
 Deno.test('no notes, no database write, and an answer stands when its notes cannot be stored', async () => {
   const quiet = setup()
   equal(await (await handle(post(MESSAGE), quiet.deps)).json(), { reply: 'Good habit.', model: 'deepseek-v4-1-flash', noted: 0 }, 'no notes')
@@ -134,6 +141,10 @@ Deno.test('a host that fails gives one code, and nothing of the message is in a 
     [{ host: () => { throw new Error(`down ${WORDS}`) } }, 502, 'chat_failed'],
     [{ env: { CHAT_URL: undefined } }, 503, 'chat_not_set_up'],
     [{ env: { CHAT_URL: 'https://elsewhere.example/chat' } }, 503, 'chat_not_set_up'],
+    [{ env: { CHAT_URL: 'https://workspace--chat.modal.run.elsewhere.example' } }, 503, 'chat_not_set_up'],
+    [{ env: { CHAT_URL: 'https://workspace--chat.a.b.modal.run' } }, 503, 'chat_not_set_up'],
+    [{ env: { CHAT_URL: 'http://workspace--chat.us-east.modal.run' } }, 503, 'chat_not_set_up'],
+    [{ env: { CHAT_URL: 'https://workspace--chat.us-east.modal.run/other' } }, 503, 'chat_not_set_up'],
     [{ env: { INGEST_TOKEN: '' } }, 503, 'chat_not_set_up'],
   ]
   for (const [setting, status, code] of cases) {
