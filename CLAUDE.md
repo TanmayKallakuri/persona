@@ -105,5 +105,8 @@
     the model chose as worth keeping about the person, in `chat_notes`: three a message
     at most, each one line, with a mark when it is sensitive. A sensitive note is kept,
     and comes first when a dream reads the notes (a founder's word of 16 December 2026).
+    After a dream a kept note becomes an event of the line `chat` and can stand behind a
+    trait. Its words go only to the trait maker on the private provider, and nothing of
+    a note is printed or logged.
     The app is told how many notes were kept and never their words. The chat signs in
     nowhere, opens no page and reads no account.

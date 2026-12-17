@@ -372,17 +372,19 @@ python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 
 Persona asks no user for an export. What it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
 
-The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase:
+The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase. From step AV an item is also a note the chat kept of what the person said, or an item the person looked at: each goes to the model as one line that starts with `said:` or `viewed:`, and counts in a trait's value with the searches.
 
-1. It reads the items, with the label each one already has. Labels are stored per model and label version, so an item labelled or marked sensitive on an earlier run is not sent to a model again. An item stored as `unknown` is: the model gave nothing usable for it that time, and one bad reply can leave a whole chunk that way. A purchase goes to the model as one line, the name of the item.
+0. It has the backend make an event of each note the chat kept that is not one yet, so that a note can stand behind a trait.
+1. It reads the items, the notes first with the sensitive ones leading, with the label each one already has. Labels are stored per model and label version, so an item labelled or marked sensitive on an earlier run is not sent to a model again. An item stored as `unknown` is: the model gave nothing usable for it that time, and one bad reply can leave a whole chunk that way. A purchase goes to the model as one line, the name of the item.
 2. The `trait_maker` role labels the rest in chunks of 40, one call after another, each through the spend guard. From the second chunk on, the model is shown the subjects already in use. Each chunk's labels are stored as soon as it is done: `labelled` with a subject and a brand, `sensitive`, or `unknown`. Nothing about a sensitive search or purchase is stored but the fact that it is one.
 3. If a call fails, the run ends with `Labelling failed: <code>`. What earlier chunks stored stays, so the next run goes on from there.
 4. If the `labelled` and `sensitive` labels cover less than 80% of the items read, nothing is published: `Not published: labels cover <n> of <n> searches and purchases`.
 5. Otherwise code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and the buying traits and store them all together, with the ids of the events behind them. A search or a purchase is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. A purchase with no name cannot be labelled, so it is left out too. A subject or a brand says how many searches and how many purchases stand behind it. If anything is refused, nothing changes. Each subject and brand also says in how many sittings it came up, where a sitting is a run of searches with no gap longer than 30 minutes; the database counts the sittings and sends each search its number.
 
-A run that publishes prints these five lines:
+A run that publishes prints these six lines:
 
 ```
+Notes: <n> kept, <n> made events now
 Read: <n> searches and <n> purchases, already labelled: <n>
 Labelled now: <n> in <n> calls, sensitive: <n>, not labelled: <n>
 Subject traits: <n>, brand traits: <n>
