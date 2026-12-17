@@ -71,6 +71,14 @@ An event with the same user, site, type, item and time as a stored one is skippe
 
 A purchase read from a signed-in account (`collector` `session`, `type` `purchased`) is one order line, and is stored once for its user, site and `item_ref`, whatever its time. The reading job builds that `item_ref` in code from the order page's own address and the item's name, so a later read of the same line adds nothing even when the extractor read another date. The first read stands: a wrong date in it is not corrected by a later one.
 
+A saved item read from a signed-in account's favourites or wish list (`collector` `session`, `type` `saved`) is stored once for its user, site and `item_ref` in the same way, with the day of the read as its time. `persona_words` gives the saved items that have a name, so they are labelled with the searches and purchases, and `persona_events` under a label scope keeps a saved item only when it is labelled (step AP, `20261217035717_step_ap_saved_items.sql`, applied on 16 December).
+
+The chat (step AQ, `20261217043043_step_aq_chat.sql`, applied on 16 December) stores no conversation. `chat_notes` holds the notes the model chose from what a person said: `chat_begin` says whether a user may chat (a dream of theirs has started), `chat_notes_put` stores the notes of one message (three at most, 2,000 a user), and `chat_notes_for_dream` gives a user's notes with the sensitive ones first. The function `chat` (`supabase/functions/chat`) needs `CHAT_URL`, the address of the pipeline's chat endpoint on Modal (`https://personatesting01--persona-pickup-chat.us-east.modal.run`, an address and not a secret), beside the `INGEST_TOKEN` it shares with the other functions. Nothing reads the notes into a trait yet.
+
+Signing in again (step AS, `20261217052634_step_as_sign_in_again.sql`, applied 16 December 2026): `app_connect` on a connection that is `needs_sign_in` puts it back to `new` with a sign-in asked for, so the next pickup hands it to one welcome. Only the user's tap does this. A sign-in that ended with no session, and a site that is stopped, are not asked for again.
+
+Test accounts (step AU, `20261217055344_step_au_test_accounts.sql`, applied 16 December 2026; the app account was added to `test_users` the same day on a founder's word): `test_users` names the accounts a founder marked for testing, and a row is added only on a founder's word. For such an account `app_start_dream` is not held to one start a day, `app_state` says `testing`, and `app_skip_dream` (the eighth `app_` function) ends its open dream: the running job is closed as `abandoned` with `dream_skipped`, the dream as `stopped`. Any other account is refused with `not a test account`.
+
 ## Writing trace steps, danger rows and site records
 
 Same endpoint, same header. Any mix of the four parts can go in one request, and `site` is always required. If one part is refused, nothing in the request is written.
@@ -244,7 +252,7 @@ Checked the same day in a transaction that was rolled back, with a made-up accou
 
 Persona asks no user for an export, so a user's persona has to come from what the reader stores, and that is purchases. Before this step only a search could be labelled and every trait was counted from searches.
 
-- `persona_purchases` gives a user's purchases that have an item name, outside practice sites. `persona_words` gives those and the searches that have words: what a model may label.
+- `persona_purchases` gives a user's purchases that have an item name, outside practice sites. A bank purchase has no item name and is named by its merchant (step AO, `20261216223551_step_ao_bank_names.sql`, applied on 16 December); one stored with a day only is not counted as a time of day. `persona_words` gives those and the searches that have words: what a model may label.
 - With the label scope set, `persona_events` keeps a purchase only when it carries a label of state `labelled`. A purchase with no name cannot be labelled, so it is left out, and it is in none of the three left-out numbers: those count searches with words and purchases with a name. A search is treated as before: one with no words is kept.
 - `inputs` returns `{"items": [...]}` in place of `{"searches": [...]}`. Each item has `id`, `kind` (`searched` or `purchased`), `words`, `month`, `slot`, `sitting` and `label`. A purchase the session reader stored has no slot, and its month is the month of the date the page showed, in no time zone. Only a search has a sitting.
 - `labels` takes a label for a purchase.
@@ -382,6 +390,10 @@ A user connects their Google account once, on Google's own page in the system br
 ## Plaid's test bank is a practice site (step AG)
 
 `20261216084934_step_ag_plaid_sandbox_is_practice.sql` (applied to the live project on 16 December) sets `practice` on the line `plaid_sandbox`, so that its made-up spending is left out of every persona. A founder's word, 16 December 2026.
+
+## The calendar in the persona (step AH, not applied yet)
+
+`20261216201106_step_ah_calendar_traits.sql` adds `persona_calendar` (the events that count: with a time, begun, blocking the user's time, set up by the user or answered yes or maybe, not a setting) and `traits_compute_calendar`, which counts three traits with no model: `calendar_load`, `calendar_hours` and `calendar_routine`. One count runs at a time for a user. `persona_publish` makes them with the other counted traits, and `google_calendar_forget` deletes them with the events. No title and no place goes into a trait. The same file changes `plaid_link_begin` (step AE): it now says whether it kept the page, and a second page for the same try is not kept.
 
 ## Reading the Google calendar (step AA)
 

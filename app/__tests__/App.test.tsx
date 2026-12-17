@@ -512,6 +512,35 @@ test('a new account started while the old sign-out is still running keeps its sc
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
 });
 
+test('the chat comes when a dream is running, stays after it ends, and goes with the account', async () => {
+  const { client, tell } = setUp();
+  const dream = (status: string) => ({
+    data: { ...STATE, dream: { status, started_at: null, finished_at: null, sites: 1, sites_read: 0, items_kept: 0 } },
+    error: null,
+  });
+  // A dream that ended before the app was opened brings no chat.
+  client.rpc.mockResolvedValueOnce(dream('finished'));
+  await render(<App />);
+  expect(screen.getAllByRole('tab').map((tab) => within(tab).getByText(/./).props.children)).toEqual(['Home', 'Account']);
+  expect(screen.queryByRole('tab', { name: 'Chat' })).toBeNull();
+  // The next look finds a dream running: the chat is there, between the two.
+  client.rpc.mockResolvedValueOnce(dream('open'));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Home' }));
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Chat' })).toBeOnTheScreen());
+  expect(screen.getAllByRole('tab')).toHaveLength(3);
+  // The dream ends. The chat stays while the app is open.
+  client.rpc.mockResolvedValueOnce(dream('finished'));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Home' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeOnTheScreen());
+  expect(screen.getByRole('tab', { name: 'Chat' })).toBeOnTheScreen();
+  // The session goes: the chat goes with it, and a new session starts without one.
+  await act(async () => tell(null));
+  await act(async () => tell(SESSION));
+  expect(screen.queryByRole('tab', { name: 'Chat' })).toBeNull();
+});
+
 test('the open tab says it is selected and the other does not, before and after switching', async () => {
   setUp();
   await render(<App />);

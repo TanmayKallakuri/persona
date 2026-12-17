@@ -53,6 +53,12 @@ export function errorLine(code: DoorCode): string {
       return 'Google did not connect. Try again.';
     case 'bank_failed':
       return 'The bank did not connect. Try again.';
+    case 'no_dream_yet':
+      return 'The chat opens when your first dream starts.';
+    case 'chat_cap_reached':
+      return 'That is all the chat can do today. It opens again tomorrow.';
+    case 'chat_failed':
+      return 'Persona could not answer just now. Try again.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
@@ -64,8 +70,7 @@ export function errorLine(code: DoorCode): string {
 export function googleLine(google: Google): string {
   switch (google.status) {
     case 'connected':
-      // Said as it is today: the account is connected and nothing reads it yet.
-      return `${google.email ? `Connected as ${google.email}` : 'Connected'}. Reading it is not built yet.`;
+      return `${google.email ? `Connected as ${google.email}` : 'Connected'}.`;
     case 'needs_sign_in':
       return 'Google no longer accepts Persona\u2019s access. Connect again.';
     case 'not_connected':
@@ -192,6 +197,8 @@ export function connectLabel(site: Site): string | null {
   if (site.paused) return null;
   if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
   if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  // Persona was signed out: only the user asking starts a new sign-in.
+  if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
   return null;
 }
 
@@ -204,3 +211,16 @@ export function canStartDream(sites: Site[], dream: Dream | null): boolean {
   if (dream?.status === 'open') return false;
   return sites.some((site) => site.status === 'signed_in' && !site.paused);
 }
+
+/** The chat's first line, before the person has said anything. */
+export const CHAT_GREETING = "While I'm learning about you, let's talk. Ask me anything.";
+export const CHAT_LOCKED = 'The chat opens when your first dream starts.';
+export const CHAT_NOTED = 'Kept a note from this.';
+
+/** The models a person may pick for the chat, the first one unless they pick. The choice
+ * changes the chat only: a dream uses its own. */
+export const CHAT_MODELS: readonly { id: string; name: string }[] = [
+  { id: 'deepseek-v4-1-flash', name: 'DeepSeek' },
+  { id: 'kimi-k3-1-pro', name: 'Kimi' },
+  { id: 'glm-5-3', name: 'GLM' },
+];

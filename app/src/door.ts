@@ -1,5 +1,5 @@
-/** The app's door: the seven backend functions a signed-in user may call. The app calls
- * nothing else and reads no table. */
+/** The app's door: the eight backend functions a signed-in user may call, and the chat.
+ * The app calls nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
  * `signin_retry`: it never reported an end, and the user may ask again. `signin_failed`: it
@@ -34,7 +34,8 @@ export type Google = { status: GoogleStatus; email: string | null };
  * one, and the name Plaid gives it. Never a token and nothing of an account. */
 export type BankStatus = 'not_connected' | 'connected' | 'unknown';
 export type Bank = { status: BankStatus; name: string | null };
-export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank };
+/** `testing`: the backend says this is a test account, one a founder marked. It may skip a dream. */
+export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank; testing?: boolean };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -44,6 +45,9 @@ export type DoorCode =
   | 'no_site_signed_in'
   | 'google_failed'
   | 'bank_failed'
+  | 'no_dream_yet'
+  | 'chat_cap_reached'
+  | 'chat_failed'
   | 'offline'
   | 'unknown';
 
@@ -54,12 +58,26 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_skip_dream';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
 export type RpcReply = { data: unknown; error: RpcError | null; status?: number };
 export type Rpc = (name: DoorFunction, args?: Record<string, string>) => PromiseLike<RpcReply>;
+
+/** One line of a conversation. The conversation lives on the phone and nowhere else. */
+export type ChatTurn = { role: 'user' | 'assistant'; text: string };
+/** `noted`: how many things the backend kept from the message. Never their words. */
+export type ChatReply = { reply: string; model: string; noted: number };
+/** What the backend's chat function answered: the HTTP status and the body. Status 0: it
+ * was not reached. */
+export type AskReply = { status: number; data: unknown };
+export type Ask = (body: { message: string; history: ChatTurn[]; model?: string }) => PromiseLike<AskReply>;
+
+/** The longest message the chat takes, and how much of a conversation goes with one. */
+export const MAX_MESSAGE = 4000;
+export const MAX_HISTORY = 20;
+const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
@@ -151,7 +169,7 @@ export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown; testing?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -175,13 +193,15 @@ export function parseState(value: unknown): State {
       itemsKept: count(d.items_kept),
     };
   }
-  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank) };
+  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank), testing: reply.testing === true };
 }
 
 export type Door = {
   state(): Promise<State>;
   connect(site: string): Promise<void>;
   startDream(): Promise<State>;
+  /** End the dream that is running. For a test account only: the backend refuses any other. */
+  skipDream(): Promise<State>;
   deleteEverything(): Promise<void>;
   /** Begin a Google sign-in. Gives the state that names it: the app opens the backend's
    * start address with it. `returnTo` is where the browser comes back to. */
@@ -192,9 +212,12 @@ export type Door = {
   /** Begin connecting a bank. Gives the state that names the try: the app opens the
    * backend's start address with it. */
   bankBegin(): Promise<string>;
+  /** Say one thing in the chat and get the answer. `history` is the conversation so far,
+   * oldest first: the last twenty lines go with the message. */
+  chat(message: string, history: ChatTurn[], model?: string): Promise<ChatReply>;
 };
 
-export function makeDoor(rpc: Rpc): Door {
+export function makeDoor(rpc: Rpc, ask?: Ask): Door {
   async function call(name: DoorFunction, args?: Record<string, string>): Promise<unknown> {
     let reply: RpcReply;
     try {
@@ -216,6 +239,9 @@ export function makeDoor(rpc: Rpc): Door {
     },
     async startDream() {
       return parseState(await call('app_start_dream'));
+    },
+    async skipDream() {
+      return parseState(await call('app_skip_dream'));
     },
     async deleteEverything() {
       const reply = await call('app_delete_everything');
@@ -241,6 +267,31 @@ export function makeDoor(rpc: Rpc): Door {
       const state = typeof reply === 'object' && reply !== null ? (reply as { state?: unknown }).state : null;
       if (typeof state !== 'string' || !HEX64.test(state)) throw new DoorError('bank_failed');
       return state;
+    },
+    async chat(message, history, model) {
+      const text = message.trim();
+      if (!ask || text.length < 1 || text.length > MAX_MESSAGE) throw new DoorError('chat_failed');
+      if (model !== undefined && !MODEL.test(model)) throw new DoorError('chat_failed');
+      const turns = history.slice(-MAX_HISTORY).map((turn) => ({ role: turn.role, text: turn.text }));
+      let answered: AskReply;
+      try {
+        answered = await ask(model === undefined ? { message: text, history: turns } : { message: text, history: turns, model });
+      } catch {
+        throw new DoorError('offline');
+      }
+      if (answered.status === 0) throw new DoorError('offline');
+      if (answered.status === 401) throw new DoorError('sign_in_first');
+      if (answered.status === 409) throw new DoorError('no_dream_yet');
+      if (answered.status === 429) throw new DoorError('chat_cap_reached');
+      const data = typeof answered.data === 'object' && answered.data !== null ? (answered.data as Record<string, unknown>) : {};
+      if (answered.status !== 200 || typeof data.reply !== 'string' || data.reply.trim().length < 1) {
+        throw new DoorError('chat_failed');
+      }
+      return {
+        reply: data.reply,
+        model: typeof data.model === 'string' && MODEL.test(data.model) ? data.model : 'unknown',
+        noted: count(data.noted),
+      };
     },
   };
 }

@@ -71,7 +71,10 @@ class Plaid(unittest.TestCase):
         self.assertIsNone(self.call("select public.plaid_link_peek(%s)", first))
         self.assertEqual(str(self.call("select public.plaid_link_peek(%s)", state)), self.user)
         self.assertIsNone(self.call("select public.plaid_link_held(%s)", self.user))
-        self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK)
+        self.assertIs(self.call("select public.plaid_link_begin(%s, %s)", self.user, LINK), True)
+        # A second page for the same try is not kept, and the function says so.
+        self.assertIs(self.call("select public.plaid_link_begin(%s, %s)", self.user, "link-sandbox-a-second-page-0000"), False)
+        self.assertIsNone(self.call("select public.plaid_link_user(%s)", "link-sandbox-a-second-page-0000"))
         # With Plaid's page made, the state opens nothing more.
         self.assertIsNone(self.call("select public.plaid_link_peek(%s)", state))
         self.assertEqual(self.call("select public.plaid_link_held(%s)", self.user), LINK)
@@ -157,6 +160,33 @@ class Plaid(unittest.TestCase):
             self.db.execute("select merchant, amount::text, currency, category from public.events where user_id = %s and site = 'plaid'", (self.user,)).fetchone(),
             ("Blue Bottle Coffee", "12.50", "USD", "FOOD_AND_DRINK"),
         )
+
+    def test_a_bank_purchase_is_named_by_its_merchant_and_a_day_is_not_a_time(self):
+        def bought(ref: str, at: str, merchant: str | None, site: str = "plaid", payload: dict | None = None) -> None:
+            event = {"collector": "api", "type": "purchased", "occurred_at": at, "item_ref": ref, "amount": 4, "payload": payload or {}}
+            if merchant is not None:
+                event["merchant"] = merchant
+            self.db.execute("set local role service_role")
+            self.db.execute("select inserted from public.ingest_events(%s, %s, null, %s::jsonb)", (self.user, site, json.dumps([event])))
+            self.db.execute("reset role")
+
+        bought("t-1", "2026-12-01T16:15:00Z", "Blue Bottle Coffee")  # the bank gave the moment
+        bought("t-2", "2026-12-02T00:00:00Z", "  Corner Market ")  # the bank gave the day only
+        bought("t-3", "2026-12-03T16:15:00Z", None)  # no merchant: nothing to name it by
+        bought("t-4", "2026-12-04T16:15:00Z", "   ")
+        bought("t-5", "2026-12-05T16:15:00Z", "Test Bank Cafe", site="plaid_sandbox")  # the test bank stays out
+        bought("t-6", "2026-12-06T16:15:00Z", "Elsewhere", site="shop-a")  # another source still needs an item name
+        bought("t-7", "2026-12-07T16:15:00Z", "Some Shop", payload={"name": "Oat Milk"})  # an item name comes first
+        self.db.execute("set local role service_role")
+        rows = self.db.execute(
+            "select name, has_time from public.persona_purchases(%s) order by occurred_at", (self.user,)
+        ).fetchall()
+        self.assertEqual(rows, [("Blue Bottle Coffee", True), ("Corner Market", False), ("Oat Milk", True)])
+        words = self.db.execute(
+            "select kind, words from public.persona_words(%s) order by occurred_at", (self.user,)
+        ).fetchall()
+        self.assertEqual([word for _, word in words], ["Blue Bottle Coffee", "Corner Market", "Oat Milk"])
+        self.db.execute("reset role")
 
     def test_the_test_banks_made_up_spending_is_in_no_persona(self):
         self.assertEqual(

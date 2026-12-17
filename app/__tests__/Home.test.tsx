@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { AccessibilityInfo, Animated } from 'react-native';
 
-import { DoorError, type Door, type State } from '../src/door';
+import { DoorError, type Door, type State, type ChatTurn } from '../src/door';
 import type { GoogleOutcome } from '../src/google';
 import { Home } from '../src/screens/Home';
 import * as ui from '../src/ui';
@@ -53,10 +53,12 @@ function setUp(first: State | DoorError = RESTING) {
     }),
     connect: jest.fn(async (_site: string) => undefined),
     startDream: jest.fn(async () => DREAMING),
+    skipDream: jest.fn(async () => SETTLED),
     deleteEverything: jest.fn(async () => undefined),
     googleBegin: jest.fn(async (_returnTo: string) => 'a'.repeat(64)),
     googleFinish: jest.fn(async (_code: string) => true),
     bankBegin: jest.fn(async () => 'b'.repeat(64)),
+    chat: jest.fn(async (_message: string, _history: ChatTurn[], _model?: string) => ({ reply: 'made up', model: 'unknown', noted: 0 })),
   };
   const ended = jest.fn();
   return { door, ended };
@@ -411,6 +413,23 @@ test('connecting a site shows the sign-in as on its way and starts the watching'
   expect(door.state).toHaveBeenCalledTimes(3);
 });
 
+test('a dream can be skipped on a test account only', async () => {
+  // An ordinary account: the dreaming screen offers nothing to tap.
+  const plain = setUp(DREAMING);
+  const first = await render(<Home door={plain.door} onSessionEnded={plain.ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Skip dreaming' })).toBeNull();
+  await first.unmount();
+  // A test account: one button, and a tap asks the backend to end the dream.
+  const { door, ended } = setUp({ ...DREAMING, testing: true });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Skip dreaming' }));
+  expect(door.skipDream).toHaveBeenCalledTimes(1);
+  // The state that comes back has no open dream: the screen is the home screen again.
+  expect(await screen.findByRole('button', { name: 'Start dreaming' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Skip dreaming' })).toBeNull();
+});
+
 test('a sign-in that did not finish can be asked for again, and one that failed cannot', async () => {
   const { door, ended } = setUp({
     sites: [
@@ -426,14 +445,19 @@ test('a sign-in that did not finish can be asked for again, and one that failed 
   expect(screen.getByText('The sign-in did not finish. You can try again.')).toBeOnTheScreen();
   expect(screen.getByText('Persona could not sign in to this site.')).toBeOnTheScreen();
   expect(screen.getByText('Persona was signed out of this site.')).toBeOnTheScreen();
-  expect(screen.getByText('Signing in again from the app is not built yet.')).toBeOnTheScreen();
-  // Three buttons besides the dream's: Google's, the bank's, and the retry of the one site that may be retried.
-  expect(screen.getAllByRole('button')).toHaveLength(4);
+  expect(screen.queryByText('Signing in again from the app is not built yet.')).toBeNull();
+  // Four buttons besides the dream's: Google's, the bank's, the retry of the one site that may be retried,
+  // and the new sign-in of the site Persona was signed out of.
+  expect(screen.getAllByRole('button')).toHaveLength(5);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
-  expect(screen.queryByRole('button', { name: /Walmart|Target|Best Buy|^Connect (?!Google|a bank)/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: /Walmart|Best Buy|^Connect (?!Google|a bank)/ })).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
   expect(door.connect).toHaveBeenCalledWith('ebay');
   expect(door.state).toHaveBeenCalledTimes(2);
+  // A tap on the site Persona was signed out of asks the backend for a sign-in, as a first Connect does.
+  await fireEvent.press(screen.getByRole('button', { name: 'Sign in to Target again' }));
+  expect(door.connect).toHaveBeenLastCalledWith('target');
+  expect(door.state).toHaveBeenCalledTimes(3);
 });
 
 test('before the first reply the screen only waits: it does not say there is no dream, and offers nothing to tap', async () => {
@@ -665,7 +689,7 @@ describe('Google', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
     expect(google).toHaveBeenCalledTimes(1);
     expect(door.state).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('Connected as ada@example.com. Reading it is not built yet.')).toBeOnTheScreen();
+    expect(screen.getByText('Connected as ada@example.com.')).toBeOnTheScreen();
     expect(screen.queryByRole('button', { name: /Google/ })).toBeNull();
   });
 

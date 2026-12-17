@@ -4,6 +4,10 @@
 # Roles that read a user's own data. They may only use a private provider.
 private_only_roles = ["account_reader", "extractor", "trait_maker"]
 
+# The models a person may pick for the chat, the first one when they pick none. Each has
+# to be on a private provider. The chat is no role: it changes nothing in a dream.
+chat_models = ["deepseek-v4-1-flash", "kimi-k3-1-pro", "glm-5-3"]
+
 # A role may name a rule from persona/rules.py in place of a model: "rule:<name>".
 [roles]
 main = "rule:first_job"

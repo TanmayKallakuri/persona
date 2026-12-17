@@ -21,7 +21,7 @@ from persona.google_read import google_url, http_post
 
 REASONS = {
     "not_connected": "No bank is connected for this user.",
-    "Plaid did not give the transactions": "Plaid did not give the transactions. Nothing was changed for that bank.",
+    "no bank could be read": "No bank could be read to the end. The next read starts where the last full one stopped.",
 }
 
 
@@ -51,22 +51,25 @@ def main(argv: list[str] | None = None, post=http_post, out=print, config=None) 
         return 1
     try:
         status, text = post(plaid_url(config.ingest_url), config.ingest_token, {"op": "sync", "user_id": args.user})
-    except httpx.HTTPError as error:
+    except (httpx.HTTPError, httpx.InvalidURL) as error:
         out(f"The plaid endpoint was not reached ({type(error).__name__}).")
         return 1
     try:
         reply = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         reply = None
     if not isinstance(reply, dict):
         reply = {}
     counts = [reply.get(key) for key in ("banks", "seen", "kept", "new")]
-    if status != 200 or not all(isinstance(count, int) and not isinstance(count, bool) for count in counts):
+    if status != 200 or not all(isinstance(count, int) and not isinstance(count, bool) and count >= 0 for count in counts):
         code = reply.get("error")
         out(f"The plaid endpoint replied {status}: {REASONS.get(code if isinstance(code, str) else '', 'the banks were not read')}")
         return 1
     banks, seen, kept, new = counts
     out(f"Plaid read: {banks} banks, {seen} transactions seen, {kept} of them purchases, {new} new.")
+    failed = reply.get("failed")
+    if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+        out(f"{failed} banks could not be read. Nothing was changed for them.")
     if reply.get("cut_short") is True:
         out("A bank holds more than one read takes: run it again for the rest.")
     return 0

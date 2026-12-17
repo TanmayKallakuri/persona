@@ -700,5 +700,88 @@ class ExtractCheckScriptTest(unittest.TestCase):
         self.assertIn("failed (extract_timeout)", text)
 
 
+from persona.extract import MAX_ITEMS, MAX_PAGES  # noqa: E402
+
+FAVORITES = "https://store.review-check.example/account/favorites"
+SAVED_ADDRESSES = [INVOICES, f"{INVOICES}/*", FAVORITES]
+SAVED_PAGE = "My favorites\nThor Hammer\t$ 11.14\nBolt Cutters\nA short text about the shop\nThor Hammer\n42\n"
+
+
+def saved_reply(*names) -> str:
+    return json.dumps({"order_date": None, "items": [item(name, 1, None) for name in names]})
+
+
+class SavedPageTest(unittest.TestCase):
+    def test_which_page_is_a_saved_items_page(self):
+        from persona.guards import read_page, saved_page
+
+        self.assertIs(saved_page(FAVORITES, SAVED_ADDRESSES), True)
+        self.assertIs(read_page(FAVORITES, SAVED_ADDRESSES), True)
+        self.assertIs(read_page(PAGE_URL, SAVED_ADDRESSES), True)  # an order page, as before
+        self.assertIs(saved_page(PAGE_URL, SAVED_ADDRESSES), False)
+        for address in (
+            INVOICES,  # approved, and names no list of saved items
+            FAVORITES.replace("favorites", "favorites-of-others"),
+            "https://other.example/account/favorites",
+            f"{FAVORITES}/1",  # not on the list
+            "", None, 5,
+        ):  # fmt: skip
+            self.assertIs(saved_page(address, SAVED_ADDRESSES), False, address)
+        self.assertIs(saved_page(FAVORITES, ADDRESSES), False)  # not approved: not read
+        # A page a pattern approves is an order page, whatever its name.
+        wishlist = "https://store.review-check.example/wishlist"
+        self.assertIs(saved_page(f"{wishlist}/7", [f"{wishlist}/*"]), False)
+        self.assertIs(saved_page(wishlist, [wishlist]), True)
+
+    def test_two_saved_pages_are_held_beside_the_order_pages(self):
+        wishlist = "https://store.review-check.example/wishlist"
+        saved = "https://store.review-check.example/account/saved"
+        collector = PageCollector([*SAVED_ADDRESSES, wishlist, saved])
+        for number in range(MAX_PAGES):
+            self.assertIs(collector.take(f"{INVOICES}/{number}", "x"), True)
+        self.assertIs(collector.take(f"{INVOICES}/one-more", "x"), False)
+        self.assertIs(collector.take(FAVORITES, SAVED_PAGE), True)
+        self.assertIs(collector.take(wishlist, "y"), True)
+        self.assertIs(collector.take(saved, "z"), False)  # a third list is not held
+        self.assertIs(collector.take(FAVORITES, "again"), True)  # the same address replaces
+        self.assertIs(collector.take(INVOICES, "x"), False)  # the order list is still not read
+        self.assertEqual(len(collector.pages()), MAX_PAGES + 2)
+
+    def test_a_saved_item_is_the_pages_own_name_on_the_day_of_the_read(self):
+        from persona.extract import saved_from_reply
+
+        reply = saved_reply("thor hammer", "Bolt Cutters", "Thor Hammer", "Thor Hammer", "A Made-Up Drill", "42", "")
+        result = saved_from_reply(reply, SAVED_PAGE, FAVORITES, TODAY)
+        self.assertEqual((result.usable, result.items_kept, result.items_dropped), (True, 2, 5))
+        self.assertEqual(
+            result.events,
+            [
+                {
+                    "collector": "session", "type": "saved", "occurred_at": "2026-12-10T00:00:00Z",
+                    "item_ref": "favorites:280ebfcc64436728", "payload": {"name": "Thor Hammer"},
+                    "raw_ref": FAVORITES,
+                },
+                {
+                    "collector": "session", "type": "saved", "occurred_at": "2026-12-10T00:00:00Z",
+                    "item_ref": result.events[1]["item_ref"], "payload": {"name": "Bolt Cutters"},
+                    "raw_ref": FAVORITES,
+                },
+            ],
+        )  # fmt: skip
+        self.assertTrue(result.events[1]["item_ref"].startswith("favorites:"))
+        # The same list read on another day gives the same keys.
+        later = saved_from_reply(reply, SAVED_PAGE, FAVORITES, date(2026, 12, 25))
+        self.assertEqual([e["item_ref"] for e in later.events], [e["item_ref"] for e in result.events])
+
+    def test_a_reply_that_cannot_be_used_stores_nothing(self):
+        from persona.extract import saved_from_reply
+
+        for reply in ("not json", "[]", json.dumps({"items": "x"}), None, json.dumps({"items": [item("a")] * (MAX_ITEMS + 1)})):
+            result = saved_from_reply(reply, SAVED_PAGE, FAVORITES, TODAY)
+            self.assertEqual((result.usable, result.events), (False, []), reply)
+        empty = saved_from_reply(saved_reply(), SAVED_PAGE, FAVORITES, TODAY)
+        self.assertEqual((empty.usable, empty.events), (True, []))
+
+
 if __name__ == "__main__":
     unittest.main()
