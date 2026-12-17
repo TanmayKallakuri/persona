@@ -1,4 +1,4 @@
-/** The app's door: the seven backend functions a signed-in user may call, and the chat.
+/** The app's door: the eight backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -34,7 +34,8 @@ export type Google = { status: GoogleStatus; email: string | null };
  * one, and the name Plaid gives it. Never a token and nothing of an account. */
 export type BankStatus = 'not_connected' | 'connected' | 'unknown';
 export type Bank = { status: BankStatus; name: string | null };
-export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank };
+/** `testing`: the backend says this is a test account, one a founder marked. It may skip a dream. */
+export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank; testing?: boolean };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -57,7 +58,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_skip_dream';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -168,7 +169,7 @@ export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown; testing?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -192,13 +193,15 @@ export function parseState(value: unknown): State {
       itemsKept: count(d.items_kept),
     };
   }
-  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank) };
+  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank), testing: reply.testing === true };
 }
 
 export type Door = {
   state(): Promise<State>;
   connect(site: string): Promise<void>;
   startDream(): Promise<State>;
+  /** End the dream that is running. For a test account only: the backend refuses any other. */
+  skipDream(): Promise<State>;
   deleteEverything(): Promise<void>;
   /** Begin a Google sign-in. Gives the state that names it: the app opens the backend's
    * start address with it. `returnTo` is where the browser comes back to. */
@@ -236,6 +239,9 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     },
     async startDream() {
       return parseState(await call('app_start_dream'));
+    },
+    async skipDream() {
+      return parseState(await call('app_skip_dream'));
     },
     async deleteEverything() {
       const reply = await call('app_delete_everything');

@@ -38,6 +38,7 @@ describe('parseState', () => {
       ],
       dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0 },
       name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null },
+      testing: false,
     });
   });
 
@@ -70,8 +71,8 @@ describe('parseState', () => {
   });
 
   test('no dream is null', () => {
-    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null } });
-    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null } });
+    expect(parseState({ sites: [], dream: null })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null }, testing: false });
+    expect(parseState({ sites: [] })).toEqual({ sites: [], dream: null, name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null }, testing: false });
   });
 
   test('a status the app does not know is unknown, not an error', () => {
@@ -172,6 +173,18 @@ describe('the door', () => {
       expect(await codeFrom(door.connect(site))).toBe('not_approved');
     }
     expect(calls).toEqual([]);
+  });
+
+  test('skipping a dream asks the backend and gives the new state', async () => {
+    const { door, calls } = doorWith(() => ({ data: { ...STATE, testing: true }, error: null }));
+    expect((await door.skipDream()).testing).toBe(true);
+    expect(calls).toEqual([['app_skip_dream', undefined]]);
+  });
+
+  test('an account is a test account only when the backend says so outright', () => {
+    expect(parseState(STATE).testing).toBe(false);
+    for (const said of ['true', 1, {}, null]) expect(parseState({ ...STATE, testing: said }).testing).toBe(false);
+    expect(parseState({ ...STATE, testing: true }).testing).toBe(true);
   });
 
   test('starting a dream gives the new state', async () => {

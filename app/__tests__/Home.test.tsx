@@ -53,6 +53,7 @@ function setUp(first: State | DoorError = RESTING) {
     }),
     connect: jest.fn(async (_site: string) => undefined),
     startDream: jest.fn(async () => DREAMING),
+    skipDream: jest.fn(async () => SETTLED),
     deleteEverything: jest.fn(async () => undefined),
     googleBegin: jest.fn(async (_returnTo: string) => 'a'.repeat(64)),
     googleFinish: jest.fn(async (_code: string) => true),
@@ -410,6 +411,23 @@ test('connecting a site shows the sign-in as on its way and starts the watching'
     jest.advanceTimersByTime(31_000);
   });
   expect(door.state).toHaveBeenCalledTimes(3);
+});
+
+test('a dream can be skipped on a test account only', async () => {
+  // An ordinary account: the dreaming screen offers nothing to tap.
+  const plain = setUp(DREAMING);
+  const first = await render(<Home door={plain.door} onSessionEnded={plain.ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Skip dreaming' })).toBeNull();
+  await first.unmount();
+  // A test account: one button, and a tap asks the backend to end the dream.
+  const { door, ended } = setUp({ ...DREAMING, testing: true });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Skip dreaming' }));
+  expect(door.skipDream).toHaveBeenCalledTimes(1);
+  // The state that comes back has no open dream: the screen is the home screen again.
+  expect(await screen.findByRole('button', { name: 'Start dreaming' })).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: 'Skip dreaming' })).toBeNull();
 });
 
 test('a sign-in that did not finish can be asked for again, and one that failed cannot', async () => {

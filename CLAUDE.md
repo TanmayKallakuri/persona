@@ -54,12 +54,14 @@
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code. The user asks for a new sign-in from the app, with a tap on that
     site: that is one new pass, by the welcome, into the same profile.
-16. The phone app reaches the backend only as the signed-in user, through the seven `app_`
+16. The phone app reaches the backend only as the signed-in user, through the eight `app_`
     functions and the `chat` function. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
-    given no direct read of any table.
+    given no direct read of any table. A test account is one a founder named in
+    `test_users`: only it starts a dream more than once a day, and only it may end its
+    own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    seven `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    eight `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. New libraries have to be ones Expo Go includes. The two backend addresses
