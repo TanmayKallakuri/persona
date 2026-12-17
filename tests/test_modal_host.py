@@ -73,7 +73,15 @@ class ModalAppTest(unittest.TestCase):
             if isinstance(node, (ast.Import, ast.ImportFrom))
             for alias in node.names
         }
-        self.assertEqual(imported, {"__future__", "subprocess", "sys", "pathlib", "modal"})
+        # persona.chat is imported inside the chat function, in the container only.
+        self.assertEqual(imported, {"__future__", "subprocess", "sys", "pathlib", "modal", "persona.chat"})
+        top = {
+            (node.module if isinstance(node, ast.ImportFrom) else alias.name)
+            for node in TREE.body
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for alias in node.names
+        }
+        self.assertEqual(top, {"__future__", "subprocess", "sys", "pathlib", "modal"})
         self.assertNotIn("os.environ", SOURCE)
         self.assertNotIn("print(", SOURCE)
         keywords = function_keywords()
@@ -99,9 +107,27 @@ class ModalAppTest(unittest.TestCase):
         self.assertIn('[sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id]', SOURCE)
         self.assertNotIn("shell=True", SOURCE)
         self.assertTrue((APP.parent.parent / "scripts" / "read_google_calendar.py").is_file())
-        # Five functions and no other: the pickup on its schedule, this one, the mail, the banks and the traits.
+        # Six functions and no other: the pickup on its schedule, this one, the mail, the banks, the traits and the chat.
         decorated = [node.name for node in TREE.body if isinstance(node, ast.FunctionDef) and node.decorator_list]
-        self.assertEqual(decorated, ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits"])
+        self.assertEqual(decorated, ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits", "chat"])
+
+    def test_the_chat_is_a_web_app_with_the_keys_and_a_spend_file_of_its_own(self):
+        (function,) = [node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "chat"]
+        placed, web = function.decorator_list
+        self.assertEqual(ast.unparse(web), "modal.asgi_app()")  # no proxy, no label, no custom domain
+        keywords = {keyword.arg: ast.unparse(keyword.value) for keyword in placed.keywords}
+        self.assertEqual(keywords, {
+            "image": "image", "secrets": "[modal.Secret.from_name(SECRET)]", "volumes": "{STATE: state}",
+            "env": "{'PERSONA_CHAT_SPEND_FILE': f'{STATE}/chat-spend.json'}",
+            "max_containers": "1", "scaledown_window": "CHAT_IDLE_SECONDS", "timeout": "CHAT_SECONDS",
+        })  # fmt: skip
+        self.assertEqual((constant("CHAT_IDLE_SECONDS"), constant("CHAT_SECONDS")), (300, 150))
+        # It has no schedule and is given no site login: it signs in nowhere.
+        self.assertNotIn("schedule", keywords)
+        from persona.chat import CHAT_SPEND_FILE
+
+        self.assertEqual(CHAT_SPEND_FILE, "PERSONA_CHAT_SPEND_FILE")
+        self.assertEqual(ast.unparse(function.body[-1]), "return asgi_app(after=state.commit)")
 
     def test_one_start_has_time_for_the_one_piece_it_takes(self):
         from persona.pickup import DREAM_SECONDS, WELCOME_SECONDS
