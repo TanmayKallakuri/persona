@@ -237,6 +237,31 @@ def order_page(url: object, read_addresses: object) -> bool:
     return approved_address(url, read_addresses) and approved_address(url, patterns)
 
 
+# Path segments that name a list of things a person saved on a shop.
+SAVED_SEGMENTS = frozenset(
+    {"favorites", "favourites", "wishlist", "wishlists", "wish-list", "saved", "saved-items", "saved-for-later"}
+)
+
+
+def saved_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is a saved-items page of the list: an approved address that is
+    not an order page and has a path segment naming a list of saved items."""
+    if not isinstance(url, str) or order_page(url, read_addresses):
+        return False
+    if not approved_address(url, read_addresses):
+        return False
+    try:
+        segments = urlsplit(url).path.casefold().split("/")
+    except ValueError:
+        return False
+    return any(segment in SAVED_SEGMENTS for segment in segments)
+
+
+def read_page(url: object, read_addresses: object) -> bool:
+    """Whether a page's text is read: an order page or a saved-items page."""
+    return order_page(url, read_addresses) or saved_page(url, read_addresses)
+
+
 def is_link(element: dict) -> bool:
     """An <a> element with an href. A click on one is checked, and opened, as an address."""
     return (element.get("tag") or "").lower() == "a" and bool((element.get("href") or "").strip())
