@@ -120,6 +120,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       return door.state();
     });
   const startDream = () => void run('dream', () => door.startDream());
+  const skipDream = () => void run('skip', () => door.skipDream());
   const google = () =>
     void run('google', async () => {
       // A user who closed the browser is told nothing: they know. A sign-in that did not
@@ -145,6 +146,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
           <Text accessibilityLabel={dreamEndsSpoken(state.dream, now)} style={styles.ends}>{dreamEnds(state.dream, now)}</Text>
           <Text style={[styles.dim, styles.centered]}>{dreamProgress(state.dream)}</Text>
           <Problem text={problem} />
+          {/* A test account only: a founder ends the dream to try something else. */}
+          {state.testing ? (
+            <Button label="Skip dreaming" onPress={skipDream} busy={busy === 'skip'} disabled={busy !== null} kind="quiet" />
+          ) : null}
         </FadeIn>
       </ScrollView>
     );
