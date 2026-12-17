@@ -10,12 +10,16 @@ const BASE = 'https://project.supabase.co'
 const ADDRESS = `${BASE}/functions/v1/plaid`
 const USER = '0b0e6f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b'
 const STATE = 'ab'.repeat(32)
+const KEY = 'cd'.repeat(32)
+const CODE = 'ef'.repeat(32)
+const BACK = 'exp://127.0.0.1:8081/--/bank'
 const INGEST = 'ingest-token-that-must-not-leak'
 const SECRET = 'plaid-secret-that-must-not-leak'
 const ACCESS = 'access-sandbox-that-must-not-leak-0001'
 const LINK = 'link-sandbox-af1a0311-da53-4636-b754-dd15cc058176'
 const PAGE_URL = 'https://secure.plaid.com/hl/lp9o97618r1r6p93oon62nr025950ro4s3'
 const FINISHED = { webhook_type: 'LINK', webhook_code: 'SESSION_FINISHED', link_token: LINK, public_tokens: ['public-sandbox-from-the-body'] }
+const ENDED = 'This has ended. Go back to Persona and try again.'
 
 function equal(actual: unknown, expected: unknown, what = ''): void {
   const a = JSON.stringify(actual)
@@ -53,7 +57,7 @@ function world(setting: Setting = {}) {
       return Promise.resolve(new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 }))
     },
     log: (line) => {
-      for (const hidden of [SECRET, ACCESS, INGEST, LINK, 'client-id']) {
+      for (const hidden of [SECRET, ACCESS, INGEST, LINK, KEY, CODE, 'client-id']) {
         if (line.includes(hidden)) throw new Error(`a log line holds ${hidden}`)
       }
       logged.push(line)
@@ -74,13 +78,30 @@ function world(setting: Setting = {}) {
     const response = await handle(new Request(`${ADDRESS}/start?state=${state}`), deps)
     return { status: response.status, to: response.headers.get('location'), words: await said(response) }
   }
+  // The browser, sent back by Plaid's page. A token is in no address it is sent on to.
+  const back = async (key: string) => {
+    const response = await handle(new Request(`${ADDRESS}/done?key=${key}`), deps)
+    const to = response.headers.get('location')
+    for (const hidden of [SECRET, ACCESS, LINK]) {
+      if (to?.includes(hidden)) throw new Error(`an address holds ${hidden}`)
+    }
+    return { status: response.status, to, words: await said(response) }
+  }
   const nudge = (body: unknown) => post(body, {}, `${ADDRESS}/webhook`)
   const pipeline = (user: unknown = USER, token = INGEST) => post({ op: 'sync', user_id: user }, { 'x-ingest-token': token })
-  return { asked, rpcs, logged, post, open, nudge, pipeline }
+  return { asked, rpcs, logged, post, open, back, nudge, pipeline }
 }
 
 // The database for a user whose Plaid page is under way, and Plaid with one connected bank.
-const pageUnderWay = (fn: string): RpcResult => ({ data: fn === 'plaid_link_user' || fn === 'plaid_link_peek' ? USER : fn === 'plaid_link_held' ? LINK : fn === 'plaid_items_held' ? [] : null, error: null })
+const pageUnderWay = (fn: string): RpcResult => ({
+  data:
+    fn === 'plaid_link_peek' ? USER
+    : fn === 'plaid_link_back' ? { link_token: LINK, return_to: BACK }
+    : fn === 'plaid_link_answer' ? { return_to: BACK, link_code: CODE }
+    : fn === 'plaid_items_held' ? []
+    : null,
+  error: null,
+})
 const oneBank = (path: string): Answer =>
   path === '/link/token/get'
     ? { body: { link_sessions: [{ results: { item_add_results: [{ public_token: 'public-sandbox-1', institution: { name: 'First Platypus Bank' } }] } }, { results: null }] } }
@@ -98,18 +119,27 @@ function bought(id: string, more: Record<string, unknown> = {}): Record<string, 
 Deno.test('start makes a page at Plaid for the user the state names and sends the browser there', async () => {
   const w = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_token: LINK, hosted_link_url: PAGE_URL } }) })
   equal(await w.open(STATE), { status: 302, to: PAGE_URL, words: '' })
+  // Plaid is told where to send the browser when its page ends: the done door, with a
+  // key made for this try. The state is not in it: the one who began knows the state.
+  const done = String((w.asked[0].body.hosted_link as Record<string, unknown>).completion_redirect_uri)
+  const key = done.slice(`${ADDRESS}/done?key=`.length)
+  equal([done.startsWith(`${ADDRESS}/done?key=`), /^[0-9a-f]{64}$/.test(key), key === STATE], [true, true, false])
   equal(w.asked, [{
     path: '/link/token/create',
     body: {
       client_id: 'client-id', secret: SECRET, client_name: 'Persona', language: 'en', country_codes: ['US'],
       user: { client_user_id: USER }, products: ['transactions'], transactions: { days_requested: 365 },
-      webhook: `${ADDRESS}/webhook`, hosted_link: {},
+      webhook: `${ADDRESS}/webhook`, hosted_link: { completion_redirect_uri: done },
     },
   }])
   equal(w.rpcs, [
     { fn: 'plaid_link_peek', args: { p_state: STATE } },
-    { fn: 'plaid_link_begin', args: { p_user_id: USER, p_link_token: LINK } },
+    { fn: 'plaid_link_begin', args: { p_user_id: USER, p_link_token: LINK, p_key: key } },
   ])
+  // Each try has a key of its own.
+  const again = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_token: LINK, hosted_link_url: PAGE_URL } }) })
+  await again.open(STATE)
+  equal(again.rpcs[1].args.p_key === key, false)
 })
 
 Deno.test('the second of two requests for one start address sends its browser nowhere', async () => {
@@ -117,7 +147,7 @@ Deno.test('the second of two requests for one start address sends its browser no
     rpc: (fn) => (fn === 'plaid_link_begin' ? { data: false, error: null } : pageUnderWay(fn)),
     plaid: () => ({ body: { link_token: LINK, hosted_link_url: PAGE_URL } }),
   })
-  equal(await w.open(STATE), { status: 400, to: null, words: 'This has ended. Go back to Persona and try again.' })
+  equal(await w.open(STATE), { status: 400, to: null, words: ENDED })
 })
 
 Deno.test('start with a state nobody made asks Plaid for nothing', async () => {
@@ -127,7 +157,7 @@ Deno.test('start with a state nobody made asks Plaid for nothing', async () => {
     equal([w.asked, w.rpcs], [[], []])
   }
   const unknown = world()
-  equal(await unknown.open(STATE), { status: 400, to: null, words: 'This has ended. Go back to Persona and try again.' })
+  equal(await unknown.open(STATE), { status: 400, to: null, words: ENDED })
   equal(unknown.asked, [])
 })
 
@@ -183,59 +213,89 @@ Deno.test('keys pasted with a space or a line break around them are used without
   equal([w.asked[0].body.client_id, w.asked[0].body.secret], ['client-id', SECRET])
 })
 
-Deno.test('Plaids nudge has Plaid asked what happened, and the bank that was connected is kept', async () => {
+Deno.test('the browser comes back from Plaids page, the bank is kept to wait, and the app is sent a link code', async () => {
   const w = world({ rpc: pageUnderWay, plaid: oneBank })
-  equal(await w.nudge(FINISHED), { status: 200, body: {} })
+  equal(await w.back(KEY), { status: 302, to: `${BACK}?bank=ok&code=${CODE}`, words: '' })
   equal(w.asked.map((call) => call.path), ['/link/token/get', '/item/public_token/exchange'])
-  equal(w.asked[0].body.link_token, LINK)
-  // The token that is traded is the one Plaid gave when asked, never one from the nudge.
-  equal(w.asked[1].body.public_token, 'public-sandbox-1')
+  equal([w.asked[0].body.link_token, w.asked[1].body.public_token], [LINK, 'public-sandbox-1'])
+  // The token goes to the database to wait in the Vault. No bank is attached here.
   equal(w.rpcs, [
-    { fn: 'plaid_link_user', args: { p_link_token: LINK } },
-    { fn: 'plaid_item_keep', args: { p_user_id: USER, p_item_id: 'item-0001', p_access_token: ACCESS, p_institution: 'First Platypus Bank' } },
+    { fn: 'plaid_link_back', args: { p_key: KEY } },
+    { fn: 'plaid_link_answer', args: { p_key: KEY, p_item_id: 'item-0001', p_access_token: ACCESS, p_institution: 'First Platypus Bank' } },
   ])
+  equal(w.logged, [])
 })
 
-Deno.test('a nudge about a page this backend does not hold, or about anything else, does nothing', async () => {
-  const stranger = world({ plaid: oneBank })
-  equal(await stranger.nudge(FINISHED), { status: 200, body: {} })
-  equal([stranger.asked, stranger.rpcs.map((call) => call.fn)], [[], ['plaid_link_user']])
-  for (const body of [
-    { ...FINISHED, webhook_code: 'ITEM_ADD_RESULT' }, { ...FINISHED, webhook_type: 'TRANSACTIONS' },
-    { ...FINISHED, link_token: 'something else' }, { ...FINISHED, link_token: 7 }, [FINISHED], 'text',
-  ]) {
+Deno.test('a key nobody holds, or one that was taken, asks Plaid for nothing', async () => {
+  for (const key of ['', 'short', KEY.toUpperCase(), `${KEY}0`]) {
+    const w = world({ rpc: pageUnderWay, plaid: oneBank })
+    equal(await w.back(key), { status: 400, to: null, words: ENDED }, key)
+    equal([w.asked, w.rpcs], [[], []])
+  }
+  const taken = world({ rpc: () => ({ data: null, error: { message: 'this try is not waiting' } }), plaid: oneBank })
+  equal(await taken.back(KEY), { status: 400, to: null, words: ENDED })
+  equal([taken.asked, taken.rpcs.map((call) => call.fn)], [[], ['plaid_link_back']])
+})
+
+Deno.test('the browser is sent back to no address that is not the apps', async () => {
+  for (const returnTo of ['https://evil.example/collect', 'persona://google', 'exp://192.168.1.20:8081/--/bank', `${BACK}?next=x`, 7, undefined]) {
+    const w = world({
+      rpc: (fn) => (fn === 'plaid_link_back' ? { data: { link_token: LINK, return_to: returnTo }, error: null } : pageUnderWay(fn)),
+      plaid: oneBank,
+    })
+    equal(await w.back(KEY), { status: 400, to: null, words: ENDED }, String(returnTo))
+    equal(w.asked, [])
+  }
+  for (const returnTo of ['persona://bank', 'exp://localhost:19000/--/bank']) {
+    const w = world({
+      rpc: (fn) => (fn === 'plaid_link_back' ? { data: { link_token: LINK, return_to: returnTo }, error: null } : pageUnderWay(fn)),
+      plaid: oneBank,
+    })
+    equal((await w.back(KEY)).to, `${returnTo}?bank=ok&code=${CODE}`)
+  }
+})
+
+Deno.test('a page left with no bank ends the try, and Plaid is asked once', async () => {
+  for (const sessions of [[], [{ results: null }], [{ results: { item_add_results: [] } }], [{ results: { item_add_results: [{ public_token: 7 }] } }]]) {
+    const w = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_sessions: sessions } }) })
+    equal(await w.back(KEY), { status: 302, to: `${BACK}?bank=cancelled`, words: '' })
+    equal(w.asked.map((call) => call.path), ['/link/token/get'])
+    equal(w.rpcs.map((call) => call.fn), ['plaid_link_back', 'plaid_link_refused'])
+  }
+})
+
+Deno.test('a bank that cannot be kept ends the try, and a token the database refuses is taken back', async () => {
+  const down = world({ rpc: pageUnderWay, plaid: () => ({ status: 500, body: {} }) })
+  equal(await down.back(KEY), { status: 302, to: `${BACK}?bank=failed`, words: '' })
+  equal(down.rpcs.map((call) => call.fn), ['plaid_link_back', 'plaid_link_refused'])
+
+  const untraded = world({ rpc: pageUnderWay, plaid: (path) => (path === '/link/token/get' ? oneBank(path) : { status: 400, body: { error_code: 'INVALID_PUBLIC_TOKEN' } }) })
+  equal((await untraded.back(KEY)).to, `${BACK}?bank=failed`)
+  equal(untraded.rpcs.map((call) => call.fn), ['plaid_link_back', 'plaid_link_refused'])
+
+  const lost = world({
+    rpc: (fn) => (fn === 'plaid_link_answer' ? { data: null, error: { message: 'no' } } : pageUnderWay(fn)),
+    plaid: oneBank,
+  })
+  equal((await lost.back(KEY)).to, `${BACK}?bank=failed`)
+  equal(lost.asked[2], { path: '/item/remove', body: { client_id: 'client-id', secret: SECRET, access_token: ACCESS } })
+  equal(lost.rpcs.map((call) => call.fn), ['plaid_link_back', 'plaid_link_answer', 'plaid_link_refused'])
+  equal(lost.logged, ['plaid: a bank was not kept'])
+})
+
+Deno.test('Plaids own call attaches nothing: Plaid is not asked and the database is not called', async () => {
+  for (const body of [FINISHED, { ...FINISHED, webhook_type: 'TRANSACTIONS' }, [FINISHED], 'text']) {
     const w = world({ rpc: pageUnderWay, plaid: oneBank })
     equal(await w.nudge(body), { status: 200, body: {} })
     equal([w.asked, w.rpcs], [[], []])
   }
 })
 
-Deno.test('a page closed early keeps nothing, and a token the database refuses is taken back', async () => {
-  const early = world({ rpc: pageUnderWay, plaid: () => ({ body: { link_sessions: [] } }) })
-  equal(await early.nudge(FINISHED), { status: 200, body: {} })
-  equal(early.rpcs.map((call) => call.fn), ['plaid_link_user'])
-
-  // Plaid is told 500 when a bank of ours could not be kept just now, so that it calls again.
-  const down = world({ rpc: pageUnderWay, plaid: () => ({ status: 500, body: {} }) })
-  equal(await down.nudge(FINISHED), { status: 500, body: {} })
-  const noDatabase = world({ rpc: () => ({ data: null, error: { message: 'down' } }), plaid: oneBank })
-  equal(await noDatabase.nudge(FINISHED), { status: 500, body: {} })
-  equal(noDatabase.asked, [])
-
-  const lost = world({
-    rpc: (fn) => (fn === 'plaid_item_keep' ? { data: null, error: { message: 'no' } } : pageUnderWay(fn)),
-    plaid: oneBank,
-  })
-  equal(await lost.nudge(FINISHED), { status: 500, body: {} })
-  equal(lost.asked[2], { path: '/item/remove', body: { client_id: 'client-id', secret: SECRET, access_token: ACCESS } })
-})
-
-Deno.test('a read takes up a finished page whose nudge never came', async () => {
+Deno.test('a read attaches nothing: a page that was finished and never handed back stays out', async () => {
   const w = world({ rpc: pageUnderWay, plaid: oneBank })
-  // The stand-in database still has no bank after the keep, so the read ends there.
   equal(await w.pipeline(), { status: 409, body: { error: 'not_connected' } })
-  equal(w.rpcs.map((call) => call.fn), ['plaid_link_held', 'plaid_item_keep', 'plaid_items_held'])
-  equal(w.asked.map((call) => call.path), ['/link/token/get', '/item/public_token/exchange'])
+  equal(w.rpcs.map((call) => call.fn), ['plaid_items_held'])
+  equal(w.asked, [])
 })
 
 Deno.test('sync wants the ingest token and a user', async () => {
@@ -265,11 +325,11 @@ Deno.test('sync reads every page of a bank, keeps what was bought, and keeps the
     ['/transactions/sync', ACCESS, 'c0', 500],
     ['/transactions/sync', ACCESS, 'c1', 500],
   ])
-  equal(w.rpcs.map((call) => call.fn), ['plaid_link_held', 'plaid_items_held', 'ingest_events', 'plaid_synced'])
-  const stored = w.rpcs[2].args
+  equal(w.rpcs.map((call) => call.fn), ['plaid_items_held', 'ingest_events', 'plaid_synced'])
+  const stored = w.rpcs[1].args
   equal([stored.p_user_id, stored.p_site, stored.p_run_id], [USER, 'plaid_sandbox', null])
   equal((stored.p_events as { item_ref: string }[]).map((event) => event.item_ref), ['transaction-0001', 'transaction-0004'])
-  equal(w.rpcs[3].args, { p_user_id: USER, p_item_id: 'item-0001', p_cursor: 'c2' })
+  equal(w.rpcs[2].args, { p_user_id: USER, p_item_id: 'item-0001', p_cursor: 'c2' })
 })
 
 Deno.test('a first read sends no cursor, and a real bank goes to the line named plaid', async () => {
@@ -283,7 +343,7 @@ Deno.test('a first read sends no cursor, and a real bank goes to the line named 
   })
   equal((await w.pipeline()).body, { banks: 1, failed: 0, seen: 1, kept: 1, new: 1, cut_short: false })
   equal('cursor' in w.asked[0].body, false)
-  equal(w.rpcs[2].args.p_site, 'plaid')
+  equal(w.rpcs[1].args.p_site, 'plaid')
 })
 
 Deno.test('a read that breaks off keeps nothing and leaves the cursor where it was', async () => {
@@ -299,7 +359,7 @@ Deno.test('a read that breaks off keeps nothing and leaves the cursor where it w
     status: 502,
     body: { error: 'no bank could be read', banks: 0, failed: 1, seen: 0, kept: 0, new: 0, cut_short: false },
   })
-  equal(w.rpcs.map((entry) => entry.fn), ['plaid_link_held', 'plaid_items_held'])
+  equal(w.rpcs.map((entry) => entry.fn), ['plaid_items_held'])
 })
 
 Deno.test('what is kept of a transaction', () => {
@@ -374,7 +434,8 @@ Deno.test('a bank with no token is counted as not read, and a door that breaks s
   const broken = world({ rpc: () => { throw new Error(`no key ${SECRET}`) } })
   equal((await broken.pipeline()).status, 500)
   equal(await broken.nudge(FINISHED), { status: 200, body: {} })
-  equal(broken.logged, ['plaid pipeline: the function failed', 'plaid webhook: the function failed'])
+  equal((await broken.back(KEY)).status, 500)
+  equal(broken.logged, ['plaid pipeline: the function failed', 'plaid done: the function failed'])
 })
 
 Deno.test('the log line holds no key in any capitals and no token wherever it stands', async () => {
@@ -403,6 +464,7 @@ Deno.test('other addresses and a function that is not set up', async () => {
     const unset = world({ env: { [missing]: undefined } })
     equal((await unset.pipeline()).status, 503, missing)
     equal((await unset.open(STATE)).status, 503, missing)
+    equal((await unset.back(KEY)).status, 503, missing)
   }
   for (const env of ['development', 'constructor', '__proto__', 'toString']) {
     equal((await world({ env: { PLAID_ENV: env } }).pipeline()).status, 503, env)

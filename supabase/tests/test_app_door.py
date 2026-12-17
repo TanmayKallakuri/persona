@@ -31,8 +31,8 @@ USER_TABLES = (
 )  # fmt: skip
 APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
-    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin()",
-    "app_skip_dream()",
+    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin(p_return_to text)",
+    "app_skip_dream()", "app_plaid_finish(p_code text)",
 }  # fmt: skip
 
 
@@ -216,13 +216,16 @@ class Door(unittest.TestCase):
             "insert into public.chat_notes (user_id, text, sensitive, model) values (%s, 'The person likes tea.', true, 'made-up-model')",
             (user,),
         )
-        # A bank connected through Plaid, and a Plaid page that is under way (step AE).
+        # A bank connected through Plaid (step AE), and one that waits for the app (step AX).
         db.execute(
             "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)",
             (user, vault_secret()),
         )
         db.execute(
-            "insert into public.plaid_links (user_id, state) values (%s, %s)", (user, uuid.uuid4().hex + uuid.uuid4().hex)
+            "insert into public.plaid_links"
+            " (user_id, state, return_to, answered_at, link_code_hash, item_id, token_secret)"
+            " values (%s, %s, 'persona://bank', now(), repeat('0', 64), 'item-0002', %s)",
+            (user, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
         )
         return user, [first, second]
 
@@ -282,8 +285,8 @@ class Door(unittest.TestCase):
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
         for function in (
             "app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()",
-            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin()",
-            "app_skip_dream()",
+            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin('persona://bank')",
+            "app_skip_dream()", "app_plaid_finish(repeat('0', 64))",
         ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():

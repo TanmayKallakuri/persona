@@ -65,7 +65,7 @@ export default function App() {
     const browser: AuthBrowser = (url, back) => WebBrowser.openAuthSessionAsync(url, back);
     // Google's own sign-in. It comes back to this app's address.
     const google = () => connectGoogle(door, browser, config.supabaseUrl, Linking.createURL('google'));
-    // Plaid's page for a bank. The user closes it when it is done.
+    // Plaid's page for a bank. It comes back to this app's address.
     const bank = () => connectBank(door, browser, config.supabaseUrl, Linking.createURL('bank'));
     return { client, auth: makeAuth(client.auth, AsyncStorage), door, google, bank } as const;
   }, []);

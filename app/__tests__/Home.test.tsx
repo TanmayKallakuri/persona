@@ -57,7 +57,8 @@ function setUp(first: State | DoorError = RESTING) {
     deleteEverything: jest.fn(async () => undefined),
     googleBegin: jest.fn(async (_returnTo: string) => 'a'.repeat(64)),
     googleFinish: jest.fn(async (_code: string) => true),
-    bankBegin: jest.fn(async () => 'b'.repeat(64)),
+    bankBegin: jest.fn(async (_returnTo: string) => 'b'.repeat(64)),
+    bankFinish: jest.fn(async (_code: string) => true),
     chat: jest.fn(async (_message: string, _history: ChatTurn[], _model?: string) => ({ reply: 'made up', model: 'unknown', noted: 0 })),
   };
   const ended = jest.fn();

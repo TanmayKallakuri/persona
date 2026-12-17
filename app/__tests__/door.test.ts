@@ -323,20 +323,55 @@ describe('Google', () => {
 
 describe('a bank', () => {
   const STATE = 'c'.repeat(64);
+  const BACK = 'exp://127.0.0.1:8081/--/bank';
 
-  test('begins at the backend and gives the state of the try', async () => {
+  test('begins at the backend with the app\u2019s own return address and gives the state of the try', async () => {
+    for (const back of ['persona://bank', 'exp://localhost:19000/--/bank', BACK]) {
+      const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+      await expect(makeDoor(rpc).bankBegin(back)).resolves.toBe(STATE);
+      expect(rpc).toHaveBeenCalledWith('app_plaid_begin', { p_return_to: back });
+    }
+  });
+
+  test('a return address that is not the app\u2019s own is not sent', async () => {
     const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
-    await expect(makeDoor(rpc).bankBegin()).resolves.toBe(STATE);
-    expect(rpc).toHaveBeenCalledWith('app_plaid_begin', undefined);
+    for (const back of [
+      'https://evil.test/', `${BACK}?x=1`, '', 'persona://google', 'exp://127.0.0.1:8081/--/google', 'persona://bank/more',
+      'https://evil.test/persona://bank', 'xpersona://bank',
+      // A host somebody else could run an app on, or an address on the network.
+      'exp://evil.test:8081/--/bank', 'exp://127.0.0.1.evil.test:8081/--/bank', 'exp://192.168.1.20:8081/--/bank',
+    ]) {
+      await expect(makeDoor(rpc).bankBegin(back)).rejects.toMatchObject({ code: 'bank_failed' });
+    }
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   test('a reply that is no state is a failure, and a refusal passes through', async () => {
     for (const data of [null, {}, { state: 'short' }, { state: STATE.toUpperCase() }, 'text']) {
       const rpc = jest.fn(async () => ({ data, error: null }));
-      await expect(makeDoor(rpc).bankBegin()).rejects.toMatchObject({ code: 'bank_failed' });
+      await expect(makeDoor(rpc).bankBegin(BACK)).rejects.toMatchObject({ code: 'bank_failed' });
     }
     const refused = jest.fn(async () => ({ data: null, error: { message: 'sign in first' } }));
-    await expect(makeDoor(refused).bankBegin()).rejects.toMatchObject({ code: 'sign_in_first' });
+    await expect(makeDoor(refused).bankBegin(BACK)).rejects.toMatchObject({ code: 'sign_in_first' });
+    await expect(makeDoor(refused).bankFinish(STATE)).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+
+  test('finishing sends the link code once and says whether the bank is connected', async () => {
+    const yes = jest.fn(async () => ({ data: { connected: true }, error: null }));
+    await expect(makeDoor(yes).bankFinish(STATE)).resolves.toBe(true);
+    expect(yes).toHaveBeenCalledWith('app_plaid_finish', { p_code: STATE });
+    for (const data of [{ connected: false }, { connected: 'true' }, null, {}]) {
+      const no = jest.fn(async () => ({ data, error: null }));
+      await expect(makeDoor(no).bankFinish(STATE)).resolves.toBe(false);
+    }
+  });
+
+  test('something that is no link code is not sent: a try has one go', async () => {
+    const rpc = jest.fn(async () => ({ data: { connected: true }, error: null }));
+    for (const code of ['', 'short', STATE.toUpperCase(), `${STATE}0`]) {
+      await expect(makeDoor(rpc).bankFinish(code)).resolves.toBe(false);
+    }
+    expect(rpc).not.toHaveBeenCalled();
   });
 });
 
