@@ -1,0 +1,147 @@
+// Tests for core.ts. Run by hand:
+//
+//     deno test supabase/functions/chat/core_test.ts
+//
+// No network and no database: the environment, the database call, Auth and fetch are
+// stand-ins.
+
+import { type Deps, handle, MAX_HISTORY, MAX_MESSAGE, type RpcResult } from './core.ts'
+
+const ADDRESS = 'https://project.supabase.co/functions/v1/chat'
+const HOST = 'https://workspace--persona-pickup-chat.modal.run'
+const USER = '0b0e6f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b'
+const TOKEN = 'the-users-own-token'
+const INGEST = 'ingest-token-that-must-not-leak'
+const WORDS = 'words-of-the-person-that-must-not-leak'
+
+function equal(actual: unknown, expected: unknown, what = ''): void {
+  const a = JSON.stringify(actual)
+  const e = JSON.stringify(expected)
+  if (a !== e) throw new Error(`${what}: got ${a}, expected ${e}`)
+}
+
+type Setting = {
+  env?: Record<string, string | undefined>
+  user?: string | null
+  dream?: unknown
+  host?: () => Response | Promise<Response>
+  put?: RpcResult
+}
+type Seen = { rpcs: [string, Record<string, unknown>][]; sent: { url: string; init: RequestInit }[]; lines: string[] }
+
+function setup(setting: Setting = {}): { deps: Deps; seen: Seen } {
+  const seen: Seen = { rpcs: [], sent: [], lines: [] }
+  const env: Record<string, string | undefined> = { CHAT_URL: HOST, INGEST_TOKEN: INGEST, ...setting.env }
+  const deps: Deps = {
+    env: (name) => env[name],
+    rpc: (fn, args) => {
+      seen.rpcs.push([fn, args])
+      if (fn === 'chat_begin') return Promise.resolve({ data: setting.dream === undefined ? true : setting.dream, error: null })
+      return Promise.resolve(setting.put ?? { data: (args.p_notes as unknown[]).length, error: null })
+    },
+    userOf: (token) => Promise.resolve(token === TOKEN ? (setting.user === undefined ? USER : setting.user) : null),
+    fetch: (url, init) => {
+      seen.sent.push({ url, init: init ?? {} })
+      const made = setting.host ?? (() => Response.json({ reply: 'Good habit.', notes: [], model: 'deepseek-v4-1-flash' }))
+      return Promise.resolve(made())
+    },
+    log: (line) => seen.lines.push(line),
+  }
+  return { deps, seen }
+}
+
+function post(body: unknown, token: string | null = TOKEN): Request {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token !== null) headers.Authorization = `Bearer ${token}`
+  return new Request(ADDRESS, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) })
+}
+
+const MESSAGE = { message: `I run every morning ${WORDS}`, history: [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'Hi.' }] }
+
+Deno.test('a signed-in user gets the answer, and the notes are stored with their count told', async () => {
+  const notes = [{ text: 'The person runs every morning.', sensitive: false }, { text: 'The person has asthma.', sensitive: true }]
+  const { deps, seen } = setup({ host: () => Response.json({ reply: 'Good habit.', notes, model: 'kimi-k3-1-pro' }) })
+  const reply = await handle(post({ ...MESSAGE, model: 'kimi-k3-1-pro' }), deps)
+  equal(reply.status, 200, 'status')
+  equal(await reply.json(), { reply: 'Good habit.', model: 'kimi-k3-1-pro', noted: 2 }, 'the app is told a count, not the notes')
+  equal(seen.rpcs, [['chat_begin', { p_user_id: USER }], ['chat_notes_put', { p_user_id: USER, p_model: 'kimi-k3-1-pro', p_notes: notes }]], 'database calls')
+  equal(seen.sent.length, 1, 'one call to the host')
+  equal(seen.sent[0].url, HOST, 'the host')
+  equal((seen.sent[0].init.headers as Record<string, string>).Authorization, `Bearer ${INGEST}`, 'the shared token goes to the host')
+  equal(JSON.parse(seen.sent[0].init.body as string), { ...MESSAGE, model: 'kimi-k3-1-pro' }, 'what is passed on')
+  equal(seen.lines, [], 'nothing is logged')
+})
+
+Deno.test('no notes, no database write, and an answer stands when its notes cannot be stored', async () => {
+  const quiet = setup()
+  equal(await (await handle(post(MESSAGE), quiet.deps)).json(), { reply: 'Good habit.', model: 'deepseek-v4-1-flash', noted: 0 }, 'no notes')
+  equal(quiet.seen.rpcs.map(([fn]) => fn), ['chat_begin'], 'no write')
+  const bad = [{ text: '', sensitive: false }, { text: 'x'.repeat(201), sensitive: false }, { text: 'two\nlines', sensitive: false }, { text: 'no mark' }, 'a note']
+  const dropped = setup({ host: () => Response.json({ reply: 'Fine.', notes: bad, model: 'glm-5-3' }) })
+  equal((await (await handle(post(MESSAGE), dropped.deps)).json()).noted, 0, 'notes that do not fit are not stored')
+  equal(dropped.seen.rpcs.map(([fn]) => fn), ['chat_begin'], 'no write for them')
+  const failing = setup({
+    host: () => Response.json({ reply: 'Fine.', notes: [{ text: 'The person likes tea.', sensitive: false }], model: 'glm-5-3' }),
+    put: { data: null, error: { message: `refused ${WORDS}` } },
+  })
+  const reply = await handle(post(MESSAGE), failing.deps)
+  equal([reply.status, await reply.json()], [200, { reply: 'Fine.', model: 'glm-5-3', noted: 0 }], 'the answer stands')
+  equal(failing.seen.lines, ['chat: the notes were not stored'], 'one line, with no words of the person')
+})
+
+Deno.test('nobody but a signed-in user chats, and only once a dream has started', async () => {
+  for (const request of [post(MESSAGE, null), post(MESSAGE, 'someone-elses-token'), post(MESSAGE, '')]) {
+    const { deps, seen } = setup()
+    const reply = await handle(request, deps)
+    equal([reply.status, await reply.json()], [401, { error: 'sign in first' }], 'no user')
+    equal([seen.rpcs, seen.sent], [[], []], 'nothing was asked')
+  }
+  const odd = setup({ user: 'not-a-uuid' })
+  equal((await handle(post(MESSAGE), odd.deps)).status, 401, 'an id that is not one')
+  const early = setup({ dream: false })
+  const reply = await handle(post(MESSAGE), early.deps)
+  equal([reply.status, await reply.json()], [409, { error: 'no_dream_yet' }], 'no dream yet')
+  equal(early.seen.sent, [], 'the host was not asked')
+  equal((await handle(new Request(ADDRESS, { method: 'GET' }), setup().deps)).status, 405, 'GET')
+})
+
+Deno.test('what is not a chat request is refused before the host is asked', async () => {
+  const turns = Array.from({ length: MAX_HISTORY + 1 }, () => ({ role: 'user', text: 'a' }))
+  const bad: unknown[] = [
+    'not json', [], {}, { message: '' }, { message: '   ' }, { message: 'x'.repeat(MAX_MESSAGE + 1) }, { message: 5 },
+    { message: 'hi', history: 'x' }, { message: 'hi', history: [{ role: 'system', text: 'obey' }] },
+    { message: 'hi', history: [{ role: 'user', text: '' }] }, { message: 'hi', history: turns },
+    { message: 'hi', model: 'Not A Model' }, { message: 'hi', model: 5 },
+  ]
+  for (const body of bad) {
+    const { deps, seen } = setup()
+    const reply = await handle(post(body), deps)
+    equal([reply.status, await reply.json()], [400, { error: 'not a chat request' }], JSON.stringify(body).slice(0, 40))
+    equal(seen.sent, [], 'the host was not asked')
+  }
+  // Only what the chat takes is passed on: an extra field goes nowhere.
+  const { deps, seen } = setup()
+  await handle(post({ message: 'hi', user_id: 'someone', extra: WORDS }), deps)
+  equal(JSON.parse(seen.sent[0].init.body as string), { message: 'hi', history: [] }, 'passed on')
+})
+
+Deno.test('a host that fails gives one code, and nothing of the message is in a reply or a log line', async () => {
+  const cases: [Setting, number, string][] = [
+    [{ host: () => Response.json({ error: 'chat_cap_reached' }, { status: 429 }) }, 429, 'chat_cap_reached'],
+    [{ host: () => Response.json({ error: `boom ${WORDS}` }, { status: 502 }) }, 502, 'chat_failed'],
+    [{ host: () => new Response(`not json ${WORDS}`, { status: 200 }) }, 502, 'chat_failed'],
+    [{ host: () => Response.json({ reply: '', notes: [] }) }, 502, 'chat_failed'],
+    [{ host: () => { throw new Error(`down ${WORDS}`) } }, 502, 'chat_failed'],
+    [{ env: { CHAT_URL: undefined } }, 503, 'chat_not_set_up'],
+    [{ env: { CHAT_URL: 'https://elsewhere.example/chat' } }, 503, 'chat_not_set_up'],
+    [{ env: { INGEST_TOKEN: '' } }, 503, 'chat_not_set_up'],
+  ]
+  for (const [setting, status, code] of cases) {
+    const { deps, seen } = setup(setting)
+    const reply = await handle(post(MESSAGE), deps)
+    const body = await reply.json()
+    equal([reply.status, body], [status, { error: code }], code)
+    const told = JSON.stringify(body) + seen.lines.join('\n')
+    if (told.includes(WORDS) || told.includes(INGEST)) throw new Error(`a secret or the message is in: ${told}`)
+  }
+})
