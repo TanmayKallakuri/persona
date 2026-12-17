@@ -10,14 +10,16 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { makeAuth } from './src/auth';
 import { configFromBuild, type ConfigProblem } from './src/config';
 import { connectBank } from './src/bank';
-import { makeDoor } from './src/door';
+import { makeDoor, type Ask } from './src/door';
 import { connectGoogle, type AuthBrowser } from './src/google';
 import { Account } from './src/screens/Account';
+import { Chat, type ChatLine } from './src/screens/Chat';
 import { Home } from './src/screens/Home';
 import { Start } from './src/screens/Start';
 import { makeClient } from './src/supabase';
 import { colors, CONTROL_HEIGHT, space, type } from './src/theme';
 import { Button } from './src/ui';
+import { CHAT_MODELS } from './src/words';
 
 const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
   missing: 'This build has no backend address. Fill in app/.env and start it again.',
@@ -50,7 +52,15 @@ export default function App() {
     const config = configFromBuild();
     if (typeof config === 'string') return { problem: CONFIG_PROBLEMS[config] } as const;
     const client = makeClient(config);
-    const door = makeDoor((name, args) => client.rpc(name, args));
+    // The chat: the one backend function the app calls that is not a database function.
+    // It is sent the signed-in user's own token, like every call. Status 0: not reached.
+    const ask: Ask = async (body) => {
+      const { data, error } = await client.functions.invoke('chat', { body });
+      if (!error) return { status: 200, data };
+      const status = (error as { context?: { status?: unknown } }).context?.status;
+      return { status: typeof status === 'number' ? status : 0, data: null };
+    };
+    const door = makeDoor((name, args) => client.rpc(name, args), ask);
     // The system browser, for a sign-in that is not ours to show: Google's, and Plaid's page for a bank.
     const browser: AuthBrowser = (url, back) => WebBrowser.openAuthSessionAsync(url, back);
     // Google's own sign-in. It comes back to this app's address.
@@ -68,7 +78,10 @@ export default function App() {
   // up while the phone is asked again. The read is as it was: until a session is seen, it
   // is running for as long as `unread` is off.
   const [again, setAgain] = useState(false);
-  const [tab, setTab] = useState<'home' | 'account'>('home');
+  const [tab, setTab] = useState<'home' | 'chat' | 'account'>('home');
+  // The conversation lives here, on the phone, for as long as the app is open.
+  const [talk, setTalk] = useState<ChatLine[]>([]);
+  const [chatModel, setChatModel] = useState(CHAT_MODELS[0].id);
 
   // The id of the account that was deleted from this phone. Its session can still be
   // stored for a moment, or for good when the phone could not remove it: it counts as none.
@@ -196,6 +209,8 @@ export default function App() {
         <View style={styles.grow}>
           {tab === 'home' ? (
             <Home door={built.door} onSessionEnded={sessionDoubted} connectGoogle={built.google} connectBank={built.bank} />
+          ) : tab === 'chat' ? (
+            <Chat door={built.door} lines={talk} onLines={setTalk} model={chatModel} onModel={setChatModel} onSessionEnded={sessionDoubted} />
           ) : (
             <Account
               door={built.door}
@@ -209,7 +224,7 @@ export default function App() {
           )}
         </View>
         <View accessibilityRole="tabbar" style={styles.tabs}>
-          {(['home', 'account'] as const).map((name) => (
+          {(['home', 'chat', 'account'] as const).map((name) => (
             <Pressable
               key={name}
               accessibilityRole="tab"
@@ -218,7 +233,7 @@ export default function App() {
               style={({ pressed }) => [styles.tab, tab === name && styles.tabOn, pressed && styles.tabPressed]}
             >
               <Text maxFontSizeMultiplier={3} style={[styles.tabLabel, tab === name && styles.tabLabelOn]}>
-                {name === 'home' ? 'Home' : 'Account'}
+                {name === 'home' ? 'Home' : name === 'chat' ? 'Chat' : 'Account'}
               </Text>
             </Pressable>
           ))}

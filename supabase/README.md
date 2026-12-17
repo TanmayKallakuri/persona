@@ -73,6 +73,8 @@ A purchase read from a signed-in account (`collector` `session`, `type` `purchas
 
 A saved item read from a signed-in account's favourites or wish list (`collector` `session`, `type` `saved`) is stored once for its user, site and `item_ref` in the same way, with the day of the read as its time. `persona_words` gives the saved items that have a name, so they are labelled with the searches and purchases, and `persona_events` under a label scope keeps a saved item only when it is labelled (step AP, `20261217035717_step_ap_saved_items.sql`, applied on 16 December).
 
+The chat (step AQ, `PENDING_step_aq_chat.sql`, not applied) stores no conversation. `chat_notes` holds the notes the model chose from what a person said: `chat_begin` says whether a user may chat (a dream of theirs has started), `chat_notes_put` stores the notes of one message (three at most, 2,000 a user), and `chat_notes_for_dream` gives a user's notes with the sensitive ones first. The function `chat` (`supabase/functions/chat`) needs `CHAT_URL`, the address of the pipeline's chat endpoint on Modal, beside the `INGEST_TOKEN` it shares with the other functions. Nothing reads the notes into a trait yet.
+
 ## Writing trace steps, danger rows and site records
 
 Same endpoint, same header. Any mix of the four parts can go in one request, and `site` is always required. If one part is refused, nothing in the request is written.

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { AccessibilityInfo, Animated } from 'react-native';
 
-import { DoorError, type Door, type State } from '../src/door';
+import { DoorError, type Door, type State, type ChatTurn } from '../src/door';
 import type { GoogleOutcome } from '../src/google';
 import { Home } from '../src/screens/Home';
 import * as ui from '../src/ui';
@@ -57,6 +57,7 @@ function setUp(first: State | DoorError = RESTING) {
     googleBegin: jest.fn(async (_returnTo: string) => 'a'.repeat(64)),
     googleFinish: jest.fn(async (_code: string) => true),
     bankBegin: jest.fn(async () => 'b'.repeat(64)),
+    chat: jest.fn(async (_message: string, _history: ChatTurn[], _model?: string) => ({ reply: 'made up', model: 'unknown', noted: 0 })),
   };
   const ended = jest.fn();
   return { door, ended };

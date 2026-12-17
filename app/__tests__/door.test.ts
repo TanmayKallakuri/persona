@@ -1,4 +1,4 @@
-import { codeOf, DoorError, makeDoor, parseState, type DoorFunction } from '../src/door';
+import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_MESSAGE, parseState, type DoorFunction } from '../src/door';
 
 const STATE = {
   sites: [
@@ -324,5 +324,68 @@ describe('a bank', () => {
     }
     const refused = jest.fn(async () => ({ data: null, error: { message: 'sign in first' } }));
     await expect(makeDoor(refused).bankBegin()).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+});
+
+describe('the chat', () => {
+  const HISTORY = [
+    { role: 'user' as const, text: 'hello' },
+    { role: 'assistant' as const, text: 'Hi.' },
+  ];
+
+  function chatDoor(answer: (body: unknown) => { status: number; data: unknown } | Error) {
+    const asked: unknown[] = [];
+    const door = makeDoor(
+      async () => ({ data: null, error: null }),
+      async (body) => {
+        asked.push(body);
+        const reply = answer(body);
+        if (reply instanceof Error) throw reply;
+        return reply;
+      },
+    );
+    return { door, asked };
+  }
+
+  test('a message goes with the conversation and the answer comes back', async () => {
+    const { door, asked } = chatDoor(() => ({ status: 200, data: { reply: 'Good habit.', model: 'kimi-k3-1-pro', noted: 2, extra: 'x' } }));
+    expect(await door.chat('  I run every morning  ', HISTORY, 'kimi-k3-1-pro')).toEqual({ reply: 'Good habit.', model: 'kimi-k3-1-pro', noted: 2 });
+    expect(asked).toEqual([{ message: 'I run every morning', history: HISTORY, model: 'kimi-k3-1-pro' }]);
+    // With no model picked, none is sent: the backend has its own first choice.
+    await door.chat('hi', []);
+    expect(asked[1]).toEqual({ message: 'hi', history: [] });
+  });
+
+  test('only the last twenty lines go with a message, and nothing but a role and a text', async () => {
+    const { door, asked } = chatDoor(() => ({ status: 200, data: { reply: 'ok' } }));
+    const long = Array.from({ length: 30 }, (_, n) => ({ role: 'user' as const, text: `line ${n}`, noted: true }));
+    const answer = await door.chat('hi', long);
+    const sent = (asked[0] as { history: unknown[] }).history;
+    expect(sent).toHaveLength(MAX_HISTORY);
+    expect(sent[0]).toEqual({ role: 'user', text: 'line 10' });
+    // A reply that names no model or count is still an answer.
+    expect(answer).toEqual({ reply: 'ok', model: 'unknown', noted: 0 });
+  });
+
+  test('each refusal has its code, and what is not a message is never sent', async () => {
+    const cases: [{ status: number; data: unknown } | Error, string][] = [
+      [{ status: 0, data: null }, 'offline'],
+      [new Error('Network request failed'), 'offline'],
+      [{ status: 401, data: null }, 'sign_in_first'],
+      [{ status: 409, data: { error: 'no_dream_yet' } }, 'no_dream_yet'],
+      [{ status: 429, data: { error: 'chat_cap_reached' } }, 'chat_cap_reached'],
+      [{ status: 502, data: { error: 'chat_failed' } }, 'chat_failed'],
+      [{ status: 200, data: { reply: '   ' } }, 'chat_failed'],
+      [{ status: 200, data: 'text' }, 'chat_failed'],
+    ];
+    for (const [reply, code] of cases) {
+      expect(await codeFrom(chatDoor(() => reply).door.chat('hi', []))).toBe(code);
+    }
+    const { door, asked } = chatDoor(() => ({ status: 200, data: { reply: 'ok' } }));
+    for (const message of ['', '   ', 'x'.repeat(MAX_MESSAGE + 1)]) expect(await codeFrom(door.chat(message, []))).toBe('chat_failed');
+    expect(await codeFrom(door.chat('hi', [], 'Not A Model'))).toBe('chat_failed');
+    expect(asked).toEqual([]);
+    // A door made with no chat has none.
+    expect(await codeFrom(makeDoor(async () => ({ data: null, error: null })).chat('hi', []))).toBe('chat_failed');
   });
 });

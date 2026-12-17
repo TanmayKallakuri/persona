@@ -32,7 +32,17 @@ test('the backend is called in one place, and that place is the door', () => {
   expect(found(/\.rpc\s*\(|\[\s*['"`]rpc['"`]\s*\]/)).toEqual(['App.tsx']);
   const app = read(join(ROOT, 'App.tsx'));
   expect(app.match(/\brpc\b/g)).toHaveLength(1);
-  expect(app).toContain('const door = makeDoor((name, args) => client.rpc(name, args));');
+  expect(app).toContain('const door = makeDoor((name, args) => client.rpc(name, args), ask);');
+});
+
+test('the one backend function the app calls beside the seven is the chat, in one place', () => {
+  expect(found(/\.functions\b/)).toEqual(['App.tsx']);
+  const app = read(join(ROOT, 'App.tsx'));
+  expect(app.match(/\.functions\b[^;]*/g)).toEqual([".functions.invoke('chat', { body })"]);
+  // The conversation is kept by the app while it is open and is written nowhere on the phone.
+  expect(found(/AsyncStorage\.(setItem|mergeItem|multiSet)/)).toEqual([]);
+  const chat = read(join(ROOT, 'src', 'screens', 'Chat.tsx'));
+  expect(chat).not.toMatch(/AsyncStorage|SecureStore|console\./);
 });
 
 test('the door knows the seven functions and no other', () => {
@@ -57,7 +67,7 @@ test('there is no other way to the backend in the app', () => {
   const ways = [
     /(?<!Array)\.from\s*\(/, // a table read
     /\[\s*['"`](from|storage|functions|realtime|channel|schema)['"`]\s*\]/,
-    /\.storage\s*\.\s*from|\.functions\b|\.channel\s*\(|\.realtime\b|\.schema\s*\(/,
+    /\.storage\s*\.\s*from|\.channel\s*\(|\.realtime\b|\.schema\s*\(/,
     /\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource/,
     /\/rest\/v1|\/auth\/v1|\/storage\/v1/,
   ];
