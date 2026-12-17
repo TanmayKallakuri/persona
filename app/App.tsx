@@ -79,6 +79,8 @@ export default function App() {
   // is running for as long as `unread` is off.
   const [again, setAgain] = useState(false);
   const [tab, setTab] = useState<'home' | 'chat' | 'account'>('home');
+  // The chat comes when a dream is seen running, and stays for as long as the app is open.
+  const [chatOn, setChatOn] = useState(false);
   // The conversation lives here, on the phone, for as long as the app is open.
   const [talk, setTalk] = useState<ChatLine[]>([]);
   const [chatModel, setChatModel] = useState(CHAT_MODELS[0].id);
@@ -91,7 +93,12 @@ export default function App() {
     const next = found && found.user.id === gone.current ? null : found;
     setSession(next);
     if (next) setHad(true);
-    else setTab('home');
+    else {
+      // The account is gone from the phone: so are its chat and what was said in it.
+      setTab('home');
+      setChatOn(false);
+      setTalk([]);
+    }
   }, []);
 
   // A session that could not be read or renewed is not a session that is gone. Only a
@@ -208,7 +215,13 @@ export default function App() {
       <>
         <View style={styles.grow}>
           {tab === 'home' ? (
-            <Home door={built.door} onSessionEnded={sessionDoubted} connectGoogle={built.google} connectBank={built.bank} />
+            <Home
+              door={built.door}
+              onSessionEnded={sessionDoubted}
+              onDreaming={() => setChatOn(true)}
+              connectGoogle={built.google}
+              connectBank={built.bank}
+            />
           ) : tab === 'chat' ? (
             <Chat door={built.door} lines={talk} onLines={setTalk} model={chatModel} onModel={setChatModel} onSessionEnded={sessionDoubted} />
           ) : (
@@ -224,7 +237,7 @@ export default function App() {
           )}
         </View>
         <View accessibilityRole="tabbar" style={styles.tabs}>
-          {(['home', 'chat', 'account'] as const).map((name) => (
+          {(chatOn ? (['home', 'chat', 'account'] as const) : (['home', 'account'] as const)).map((name) => (
             <Pressable
               key={name}
               accessibilityRole="tab"
