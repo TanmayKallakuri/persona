@@ -31,8 +31,9 @@ export const MAX_MESSAGE = 4000
 export const MAX_HISTORY = 60
 const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/
-// The pipeline's host is one of Modal's own addresses and no other.
-const HOST = /^https:\/\/[a-z0-9-]+--[a-z0-9-]+\.modal\.run$/
+// The pipeline's host is one of Modal's own addresses and no other. Modal puts a region
+// between the name and its domain for some workspaces: name.us-east.modal.run.
+const HOST = /^https:\/\/[a-z0-9-]+--[a-z0-9-]+(\.[a-z0-9-]+)?\.modal\.run$/
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
