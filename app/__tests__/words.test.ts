@@ -91,7 +91,7 @@ test('every refusal has its own sentence and none is a backend message', () => {
 
 test('the two refusals about dreaming say what is so', () => {
   expect(errorLine('one_dream_a_day')).toBe('One dream a day. The next can start 24 hours after the last one began.');
-  expect(errorLine('no_site_signed_in')).toBe('Dreaming needs a site you are signed in to.');
+  expect(errorLine('no_site_signed_in')).toBe('Dreaming needs Google, a bank or a site you are connected to.');
 });
 
 test('a moment is written in the phone\'s own time', () => {
@@ -126,6 +126,10 @@ test('a dream can be started with a signed-in site that is not paused and no dre
   expect(canStartDream([site('signed_in', true)], null)).toBe(false);
   expect(canStartDream([site('new'), site('needs_sign_in'), site('not_connected')], null)).toBe(false);
   expect(canStartDream([], null)).toBe(false);
+  // Google or a bank is enough, with no site at all. An open dream still holds the button.
+  expect(canStartDream([], null, true)).toBe(true);
+  expect(canStartDream([site('needs_sign_in')], dream({ status: 'finished' }), true)).toBe(true);
+  expect(canStartDream([], dream({ status: 'open' }), true)).toBe(false);
 });
 
 test('the time an open dream still has is counted as a day from its start', () => {
@@ -156,6 +160,12 @@ test('a dream whose start is not known gives no time left', () => {
 test('what an open dream has read is said with the right word for one site', () => {
   expect(dreamProgress(dream({ sites: 1, sitesRead: 0 }))).toBe('0 of 1 site read. You can close the app.');
   expect(dreamProgress(dream({ sites: 3, sitesRead: 2 }))).toBe('2 of 3 sites read. You can close the app.');
+  // A dream with no site reads the accounts: no count of sites is given, running or ended.
+  expect(dreamProgress(dream({ sites: 0, sitesRead: 0 }))).toBe('Reading your accounts. You can close the app.');
+  expect(dreamLines(dream({ status: 'finished', sites: 0, sitesRead: 0, finishedAt: '2026-12-13T08:00:00' }))).toEqual({
+    title: 'Last dream finished', detail: '13 Dec, 8:00 am.',
+  });
+  expect(dreamLines(dream({ status: 'stopped', sites: 0, sitesRead: 0 }))).toEqual({ title: 'Last dream stopped early', detail: '' });
 });
 
 test('for a screen reader the time left is written out in words, one hour and one minute in the singular', () => {
