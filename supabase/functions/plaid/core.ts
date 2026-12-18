@@ -15,12 +15,17 @@
 //                                is sent back to the app with a link code. Never a token.
 //                                The bank is attached only when the app, signed in as the
 //                                user who began, hands the code back (app_plaid_finish).
-//   POST /plaid/webhook          Plaid says that something happened. Nothing is done on
-//                                its word.
-//   POST /plaid  {op: sync}      the pipeline, with the ingest token. The transactions
-//                                since the last read are asked for and what was bought is
-//                                written as events. The access token stays here, and the
-//                                pipeline is told counts.
+//   POST /plaid/webhook          Plaid says that something happened. The call is checked
+//                                against Plaid's signature before anything of it is read:
+//                                one that fails is refused. And nothing is done on the
+//                                word of one that passes: Plaid is asked, at the next read.
+//   POST /plaid  {op: sync}      the pipeline, with the ingest token. What Plaid says was
+//                                added, changed and removed since the last read is asked
+//                                for, and what was bought is kept as events. The access
+//                                token stays here, and the pipeline is told counts.
+//   POST /plaid  {op: forget}    the pipeline, with the ingest token. Plaid is told to
+//                                remove each Item the database queued because its bank is
+//                                gone from Persona. Then its token is deleted. Counts.
 //
 // A reply never repeats what Plaid said. When Plaid refuses a call, its own short error
 // codes go to the function's log and its sentence never does: the sentence can repeat
@@ -35,9 +40,17 @@ export type Deps = {
   fetch: (input: string, init?: RequestInit) => Promise<Response>
   // One line for the function's log.
   log: (line: string) => void
+  // The time, in milliseconds.
+  now: () => number
+  // The keys Plaid signs its calls with, by key id, as Plaid gave them. Kept for as long
+  // as the function's instance lives, so that Plaid is asked for a key once.
+  keys: Map<string, PlaidKey>
   // The pause between two looks at Plaid, when a test sets it. Otherwise the clock.
   wait?: (ms: number) => Promise<void>
 }
+
+// A public key: it is no secret.
+export type PlaidKey = { x: string; y: string; expired_at: number | null }
 
 export const HOSTS: Record<string, string> = {
   sandbox: 'https://sandbox.plaid.com',
@@ -47,6 +60,10 @@ export const DAYS = 365
 export const PAGE = 500
 // 5,000 transactions a bank in one read. More than that is left for the next read.
 export const MAX_PAGES = 10
+// Plaid's own call is believed for five minutes after Plaid signed it.
+export const WEBHOOK_SECONDS = 5 * 60
+// Plaid signs with one key at a time, and two while it changes it.
+export const MAX_KEYS = 10
 // Plaid may know of the bank a moment after its page sent the browser on: at the done
 // door it is asked up to this often, this far apart.
 export const LOOKS = 5
@@ -63,7 +80,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 // Money that was moved or paid back, and nothing bought.
 const NOT_BOUGHT = ['TRANSFER_OUT', 'LOAN_PAYMENTS']
 
-type Setup = { host: string; clientId: string; secret: string; site: string; webhook: string; done: string }
+type Setup = { env: string; host: string; clientId: string; secret: string; site: string; webhook: string; done: string }
 type Plaid = { ok: boolean; body: Record<string, unknown> }
 
 function json(status: number, body: unknown): Response {
@@ -109,6 +126,7 @@ function setup(deps: Deps): Setup | null {
   const base = (deps.env('SUPABASE_URL') ?? '').replace(/\/+$/, '')
   if (!Object.hasOwn(HOSTS, env) || !clientId || !secret || !base.startsWith('https://')) return null
   return {
+    env,
     host: HOSTS[env],
     clientId,
     secret,
@@ -284,10 +302,97 @@ async function done(url: URL, deps: Deps, config: Setup): Promise<Response> {
   return backToApp(returnTo, 'ok', kept.data.link_code)
 }
 
-// Plaid's call when something happened. Nothing is done on its word: a bank is kept when
-// the browser comes back from Plaid's page, and attached when the app hands back the
-// link code. Plaid is told 200.
-function webhook(): Response {
+function fromBase64Url(text: string): ArrayBuffer | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(text)) return null
+  try {
+    const plain = atob(text.replace(/-/g, '+').replace(/_/g, '/'))
+    const bytes = new Uint8Array(plain.length)
+    for (let i = 0; i < plain.length; i++) bytes[i] = plain.charCodeAt(i)
+    return bytes.buffer
+  } catch {
+    return null
+  }
+}
+
+function jsonOf(part: string): Record<string, unknown> | null {
+  const bytes = fromBase64Url(part)
+  if (!bytes) return null
+  try {
+    const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
+    return isObject(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+// Whether a call to the webhook door is Plaid's own, as Plaid's page on verifying a
+// webhook says to check it (plaid.com/docs/api/webhooks/webhook-verification). The
+// header Plaid-Verification holds a signed token (a JWT). It has to be signed with
+// ES256, by the key Plaid itself names for the token's key id, no more than five minutes
+// ago, and it has to hold the SHA-256 of this very body. Plaid is asked for a key once:
+// it is kept by its id while the instance lives. And Plaid is asked for nothing when the
+// token is not a well-formed ES256 token.
+async function fromPlaid(deps: Deps, config: Setup, token: string, body: ArrayBuffer): Promise<boolean> {
+  const parts = token.split('.')
+  if (parts.length !== 3) return false
+  const header = jsonOf(parts[0])
+  const claims = jsonOf(parts[1])
+  const signature = fromBase64Url(parts[2])
+  // An ES256 signature is 64 bytes.
+  if (!header || !claims || !signature || signature.byteLength !== 64) return false
+  // Only this way of signing. A token that names another one, or none, is not looked at.
+  if (header.alg !== 'ES256') return false
+  const kid = header.kid
+  if (typeof kid !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(kid)) return false
+  // What costs nothing is looked at first: when it was signed, and for which body. Signed
+  // no more than five minutes ago, and not at a time that is still to come (a minute is
+  // allowed for two clocks that differ).
+  const now = deps.now() / 1000
+  const at = claims.iat
+  if (typeof at !== 'number' || !Number.isFinite(at) || now - at > WEBHOOK_SECONDS || at - now > 60) return false
+  const claimed = claims.request_body_sha256
+  if (typeof claimed !== 'string') return false
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  if (!(await sameToken(claimed, hash))) return false
+  // Then the signature, with the key Plaid gave for this key id. Plaid is asked only for
+  // a key that is not held yet. A key Plaid has ended is not used and not held.
+  let key = deps.keys.get(kid)
+  if (!key) {
+    const got = await plaid(deps, config, '/webhook_verification_key/get', { key_id: kid })
+    const given = got.body.key
+    if (!got.ok || !isObject(given)) return false
+    if (given.kty !== 'EC' || given.crv !== 'P-256' || typeof given.x !== 'string' || typeof given.y !== 'string') return false
+    key = { x: given.x, y: given.y, expired_at: typeof given.expired_at === 'number' ? given.expired_at : null }
+    if (key.expired_at === null || key.expired_at > now) {
+      if (deps.keys.size >= MAX_KEYS) deps.keys.clear()
+      deps.keys.set(kid, key)
+    }
+  }
+  if (key.expired_at !== null && key.expired_at <= now) {
+    deps.keys.delete(kid)
+    return false
+  }
+  try {
+    const publicKey = await crypto.subtle.importKey(
+      'jwk', { kty: 'EC', crv: 'P-256', x: key.x, y: key.y }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'],
+    )
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' }, publicKey, signature, new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+    )
+  } catch {
+    return false
+  }
+}
+
+// Plaid's call when something happened. It is checked first: a call that is not shown
+// to be Plaid's is refused, and nothing of its body is read. And nothing is done on the
+// word of one that is Plaid's: a bank is kept when the browser comes back from Plaid's
+// page, attached when the app hands back the link code, and read when the pipeline asks
+// Plaid. Plaid is told 200.
+async function webhook(req: Request, deps: Deps, config: Setup): Promise<Response> {
+  const body = await req.arrayBuffer()
+  const token = req.headers.get('plaid-verification') ?? ''
+  if (!(await fromPlaid(deps, config, token, body))) return json(401, { error: 'not verified' })
   return json(200, {})
 }
 
@@ -360,7 +465,7 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
   if (held.error || !Array.isArray(held.data)) return json(502, { error: 'the banks were not read' })
   if (held.data.length === 0) return json(409, { error: 'not_connected' })
   // A bank that cannot be read does not stop the others: it is counted and passed over.
-  const told = { banks: 0, failed: 0, seen: 0, kept: 0, new: 0, cut_short: false }
+  const told = { banks: 0, failed: 0, seen: 0, kept: 0, new: 0, changed: 0, removed: 0, cut_short: false }
   bank: for (const row of held.data) {
     if (!isObject(row) || typeof row.item_id !== 'string' || typeof row.access_token !== 'string') {
       deps.log('plaid sync: a bank has no token')
@@ -371,7 +476,9 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
     // A read that breaks off changes nothing and the next one starts where this one did,
     // which is what Plaid asks for when its data changes between two pages.
     let cursor = typeof row.cursor === 'string' ? row.cursor : ''
-    const events: Record<string, unknown>[] = []
+    // What Plaid says of each transaction, by its id, and the last word counts: the
+    // event that is to be kept for it, or null when it is to be gone.
+    const said = new Map<string, Record<string, unknown> | null>()
     let seen = 0
     for (let page = 0; ; page++) {
       if (page === MAX_PAGES) {
@@ -388,30 +495,48 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
         continue bank
       }
       const added = list(got.body.added)
-      seen += added.length
+      const modified = list(got.body.modified)
+      const removed = list(got.body.removed)
+      seen += added.length + modified.length + removed.length
       for (const tx of added) {
         const event = eventOf(tx)
-        if (event) events.push(event)
+        if (event) said.set(String(event.item_ref), event)
+      }
+      // A changed transaction changes its event. One with which nothing is bought any
+      // more (the money came back, or it is a transfer now) takes its event with it.
+      for (const tx of modified) {
+        const id = isObject(tx) ? tx.transaction_id : null
+        if (typeof id === 'string' && TRANSACTION.test(id)) said.set(id, eventOf(tx))
+      }
+      for (const tx of removed) {
+        const id = isObject(tx) ? tx.transaction_id : null
+        if (typeof id === 'string' && TRANSACTION.test(id)) said.set(id, null)
       }
       cursor = got.body.next_cursor
       if (got.body.has_more !== true) break
     }
-    for (let from = 0; from < events.length; from += PAGE) {
-      const stored = await deps.rpc('ingest_events', {
+    const events = [...said.values()].filter((event) => event !== null)
+    const gone = [...said].filter(([, event]) => event === null).map(([id]) => id)
+    const counted = { new: 0, changed: 0, removed: 0 }
+    for (let from = 0; from < Math.max(events.length, gone.length); from += PAGE) {
+      const stored = await deps.rpc('plaid_events_keep', {
         p_user_id: user,
         p_site: config.site,
-        p_run_id: null,
+        p_item_id: row.item_id,
         p_events: events.slice(from, from + PAGE),
+        p_removed: gone.slice(from, from + PAGE),
       })
-      const counts = list(stored.data)[0]
-      if (stored.error || !isObject(counts) || typeof counts.inserted !== 'number') {
+      const counts = stored.data
+      if (stored.error || !isObject(counts) || typeof counts.inserted !== 'number' || typeof counts.changed !== 'number' || typeof counts.removed !== 'number') {
         // What was kept before stays, and the cursor does not move: the next read takes
         // this bank up from where this one began, and nothing is kept twice.
         deps.log('plaid sync: the transactions of a bank were not kept')
         told.failed++
         continue bank
       }
-      told.new += counts.inserted
+      counted.new += counts.inserted
+      counted.changed += counts.changed
+      counted.removed += counts.removed
     }
     const marked = await deps.rpc('plaid_synced', { p_user_id: user, p_item_id: row.item_id, p_cursor: cursor })
     if (marked.error) {
@@ -421,10 +546,45 @@ async function sync(deps: Deps, config: Setup, user: string): Promise<Response> 
     told.banks++
     told.seen += seen
     told.kept += events.length
+    told.new += counted.new
+    told.changed += counted.changed
+    told.removed += counted.removed
   }
   // With no bank read at all, the read failed. Why is in the log: Plaid refused, or the
   // database did.
   if (told.banks === 0 && told.failed > 0) return json(502, { error: 'no bank could be read', ...told })
+  return json(200, told)
+}
+
+// Plaid is told to remove each Item the database queued: a bank whose account was
+// deleted, or one of a try nobody finished. The queue names them, never the caller. When
+// Plaid has removed the Item, or no longer knows it, its token is deleted from the Vault
+// with the queue's row. One that Plaid did not remove stays queued for the next call.
+async function forget(deps: Deps, config: Setup): Promise<Response> {
+  const held = await deps.rpc('plaid_removals_held', { p_env: config.env })
+  if (held.error || !Array.isArray(held.data)) return json(502, { error: 'the queue was not read' })
+  const told = { queued: held.data.length, removed: 0, gone: 0, failed: 0 }
+  for (const row of held.data) {
+    if (!isObject(row) || typeof row.id !== 'number' || typeof row.access_token !== 'string') {
+      told.failed++
+      continue
+    }
+    const asked = await plaid(deps, config, '/item/remove', { access_token: row.access_token })
+    // Plaid's word for an Item it no longer has: removed before, or the user took it away.
+    const gone = !asked.ok && asked.body.error_code === 'ITEM_NOT_FOUND'
+    if (!asked.ok && !gone) {
+      told.failed++
+      continue
+    }
+    const done = await deps.rpc('plaid_removal_done', { p_id: row.id })
+    if (done.error || done.data !== true) {
+      // Gone at Plaid, and still queued: the next call finds it gone there.
+      told.failed++
+      continue
+    }
+    if (gone) told.gone++
+    else told.removed++
+  }
   return json(200, told)
 }
 
@@ -444,7 +604,7 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   try {
     if (door === 'start') return await start(url, deps, config)
     if (door === 'done') return await done(url, deps, config)
-    if (door === 'webhook') return webhook()
+    if (door === 'webhook') return await webhook(req, deps, config)
 
     const expected = deps.env('INGEST_TOKEN')
     if (!expected) return json(503, { error: 'INGEST_TOKEN is not set for this function' })
@@ -456,7 +616,8 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
       return json(400, { error: 'body must be JSON' })
     }
     if (!isObject(body)) return json(400, { error: 'body must be a JSON object' })
-    if (body.op !== 'sync') return json(400, { error: 'op must be sync' })
+    if (body.op === 'forget') return await forget(deps, config)
+    if (body.op !== 'sync') return json(400, { error: 'op must be sync or forget' })
     const user = body.user_id
     if (typeof user !== 'string' || !UUID.test(user)) return json(400, { error: 'user_id must be a UUID' })
     return await sync(deps, config, user)
@@ -464,6 +625,6 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     // The error itself may hold a token: it is not passed on and not logged. That it
     // happened is.
     deps.log(`plaid ${door}: the function failed`)
-    return browser ? page(500, BROKEN) : json(door === 'webhook' ? 200 : 500, door === 'webhook' ? {} : { error: 'the plaid function failed' })
+    return browser ? page(500, BROKEN) : json(500, { error: 'the plaid function failed' })
   }
 }

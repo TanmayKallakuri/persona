@@ -40,6 +40,11 @@ class SyncPlaidTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(calls, [("https://backend.example/functions/v1/plaid", TOKEN, {"op": "sync", "user_id": USER})])
         self.assertEqual(printed, ["Plaid read: 1 banks, 420 transactions seen, 310 of them purchases, 300 new."])
+        _, printed, _ = self.run_script((200, json.dumps({"banks": 1, "seen": 9, "kept": 4, "new": 1, "changed": 2, "removed": 3})))
+        self.assertEqual(printed[-1], "2 purchases kept before were changed and 3 removed.")
+        for counts in ({"changed": 0, "removed": 0}, {"changed": True, "removed": 1}, {"changed": 1}):
+            _, printed, _ = self.run_script((200, json.dumps({"banks": 1, "seen": 9, "kept": 4, "new": 1, **counts})))
+            self.assertEqual(len(printed), 1)
         _, printed, _ = self.run_script((200, json.dumps({"banks": 1, "seen": 5000, "kept": 9, "new": 9, "cut_short": True})))
         self.assertEqual(printed[-1], "A bank holds more than one read takes: run it again for the rest.")
         _, printed, _ = self.run_script((200, json.dumps({"banks": 1, "failed": 2, "seen": 3, "kept": 2, "new": 2})))
