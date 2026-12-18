@@ -35,7 +35,7 @@ test('the backend is called in one place, and that place is the door', () => {
   expect(app).toContain('const door = makeDoor((name, args) => client.rpc(name, args), ask);');
 });
 
-test('the one backend function the app calls beside the eight is the chat, in one place', () => {
+test('the one backend function the app calls beside the nine is the chat, in one place', () => {
   expect(found(/\.functions\b/)).toEqual(['App.tsx']);
   const app = read(join(ROOT, 'App.tsx'));
   expect(app.match(/\.functions\b[^;]*/g)).toEqual([".functions.invoke('chat', { body })"]);
@@ -45,19 +45,19 @@ test('the one backend function the app calls beside the eight is the chat, in on
   expect(chat).not.toMatch(/AsyncStorage|SecureStore|console\./);
 });
 
-test('the door knows the eight functions and no other', () => {
+test('the door knows the nine functions and no other', () => {
   const allowed = /export type DoorFunction = ([^;]+);/.exec(read(join(ROOT, 'src', 'door.ts')))?.[1] ?? '';
   expect(allowed.split('|').map((part) => part.trim()).sort()).toEqual(
-    ["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_plaid_begin'", "'app_skip_dream'", "'app_start_dream'", "'app_state'"],
+    ["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_plaid_begin'", "'app_plaid_finish'", "'app_skip_dream'", "'app_start_dream'", "'app_state'"],
   );
 });
 
-test('inside the door, every call names one of the eight functions outright', () => {
+test('inside the door, every call names one of the nine functions outright', () => {
   const door = read(join(ROOT, 'src', 'door.ts'));
   const named = [...door.matchAll(/\bcall\(\s*([^,)]*)/g)].map((match) => match[1].trim());
   // The first is the function's own definition.
   expect(named[0]).toBe('name: DoorFunction');
-  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_plaid_begin'", "'app_skip_dream'", "'app_start_dream'", "'app_state'"]);
+  expect(named.slice(1).sort()).toEqual(["'app_connect'", "'app_delete_everything'", "'app_google_begin'", "'app_google_finish'", "'app_plaid_begin'", "'app_plaid_finish'", "'app_skip_dream'", "'app_start_dream'", "'app_state'"]);
   expect(door.match(/\brpc\(/g)).toHaveLength(1);
   // No cast that would let another name through the type.
   expect(door).not.toMatch(/\bas\s+(DoorFunction|never|any)\b/);

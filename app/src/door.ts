@@ -1,4 +1,4 @@
-/** The app's door: the eight backend functions a signed-in user may call, and the chat.
+/** The app's door: the nine backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -58,7 +58,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_skip_dream';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_skip_dream';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -82,10 +82,12 @@ const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const GOOGLE_STATUSES: readonly string[] = ['not_connected', 'connected', 'needs_sign_in'];
-/** A state of a Google sign-in, and the link code that ends one: 64 hex characters. */
+/** A state of a Google sign-in or of a bank's try, and the link code that ends one: 64 hex characters. */
 const HEX64 = /^[0-9a-f]{64}$/;
 /** Where Google's sign-in comes back to: the app's own address, never a web page. */
 export const RETURN_TO = /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/google)$/;
+/** Where Plaid's page comes back to: the app's own address, never a web page. */
+export const BANK_RETURN_TO = /^(persona:\/\/bank|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/bank)$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 // The backend answers 401 to a call that came with no usable sign-in: no token, or one
@@ -210,8 +212,11 @@ export type Door = {
    * account is connected. One try: a wrong code ends the sign-in. */
   googleFinish(code: string): Promise<boolean>;
   /** Begin connecting a bank. Gives the state that names the try: the app opens the
-   * backend's start address with it. */
-  bankBegin(): Promise<string>;
+   * backend's start address with it. `returnTo` is where the browser comes back to. */
+  bankBegin(returnTo: string): Promise<string>;
+  /** End a try with the link code the browser came back with. True: the bank is
+   * connected. One try: a wrong code ends it. */
+  bankFinish(code: string): Promise<boolean>;
   /** Say one thing in the chat and get the answer. `history` is the conversation so far,
    * oldest first: the last twenty lines go with the message. */
   chat(message: string, history: ChatTurn[], model?: string): Promise<ChatReply>;
@@ -262,11 +267,18 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       const reply = await call('app_google_finish', { p_code: code });
       return typeof reply === 'object' && reply !== null && (reply as { connected?: unknown }).connected === true;
     },
-    async bankBegin() {
-      const reply = await call('app_plaid_begin');
+    async bankBegin(returnTo) {
+      if (!BANK_RETURN_TO.test(returnTo)) throw new DoorError('bank_failed');
+      const reply = await call('app_plaid_begin', { p_return_to: returnTo });
       const state = typeof reply === 'object' && reply !== null ? (reply as { state?: unknown }).state : null;
       if (typeof state !== 'string' || !HEX64.test(state)) throw new DoorError('bank_failed');
       return state;
+    },
+    async bankFinish(code) {
+      // Checked here, so that something that is no link code is never sent: one try is all a bank has.
+      if (!HEX64.test(code)) return false;
+      const reply = await call('app_plaid_finish', { p_code: code });
+      return typeof reply === 'object' && reply !== null && (reply as { connected?: unknown }).connected === true;
     },
     async chat(message, history, model) {
       const text = message.trim();
