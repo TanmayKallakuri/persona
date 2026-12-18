@@ -238,10 +238,11 @@ const styles = StyleSheet.create({
   blur: { overflow: 'hidden', backgroundColor: 'rgba(28, 28, 30, 0.55)' },
   solid: { backgroundColor: colors.solid, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
   // The glass has the shape. What is pressed fills it.
-  button: { minHeight: CONTROL_HEIGHT, borderRadius: radius.control },
-  small: { minHeight: 34, borderRadius: 17, alignSelf: 'center' },
-  hit: { flex: 1, minHeight: CONTROL_HEIGHT, paddingHorizontal: space.l, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
-  smallHit: { minHeight: 34, paddingHorizontal: space.m },
+  button: { height: CONTROL_HEIGHT, borderRadius: radius.control },
+  small: { height: 34, borderRadius: 17, alignSelf: 'center' },
+  // As tall as the button and no taller: left to grow, it would stretch the glass down the screen.
+  hit: { height: CONTROL_HEIGHT, paddingHorizontal: space.l, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  smallHit: { height: 34, paddingHorizontal: space.m },
   busy: { opacity: 0.7 },
   pressed: { opacity: 0.6 },
   // Out of the row, so that the label stays where it is when the spinner comes.
