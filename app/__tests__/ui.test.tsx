@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { AccessibilityInfo, Animated, StyleSheet, Text } from 'react-native';
 
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../src/theme';
-import { Button, Card, FadeIn, Problem, Waiting } from '../src/ui';
+import { Button, Card, FadeIn, Glass, Group, Problem, Row, Waiting } from '../src/ui';
 
 let said: jest.SpyInstance;
 beforeEach(() => {
@@ -10,6 +10,15 @@ beforeEach(() => {
   said.mockClear();
 });
 afterEach(() => jest.restoreAllMocks());
+
+type Drawn = ReturnType<typeof screen.getByText>;
+/** Everything that is drawn, from the top down, found from any one thing on the screen. */
+const drawn = (from: Drawn): Drawn[] => {
+  let top = from;
+  while (top.parent) top = top.parent;
+  const under = (at: Drawn): Drawn[] => [at, ...at.children.flatMap((part) => (typeof part === 'string' ? [] : under(part)))];
+  return under(top);
+};
 
 /** The styles an element ends up with, as one object. */
 const look = (element: { props: { style?: unknown } }) => StyleSheet.flatten(element.props.style as never) as Record<string, unknown>;
@@ -52,16 +61,14 @@ test('a button that is off goes grey, whatever its kind, and is not made see-thr
       <Button label="Danger" onPress={() => undefined} disabled kind="danger" />
     </>,
   );
-  expect(look(screen.getByRole('button', { name: 'Main' }))).toMatchObject({ backgroundColor: colors.line });
-  expect(look(screen.getByRole('button', { name: 'Quiet' }))).toMatchObject({ backgroundColor: 'transparent', borderColor: colors.line });
-  expect(look(screen.getByRole('button', { name: 'Danger' }))).toMatchObject({ backgroundColor: 'transparent', borderColor: colors.line });
   for (const name of ['Main', 'Quiet', 'Danger']) {
+    expect(look(screen.getByRole('button', { name }))).toMatchObject({ backgroundColor: colors.fill });
     expect(look(screen.getByRole('button', { name })).opacity).toBeUndefined();
     expect(look(screen.getByText(name)).color).toBe(colors.dim);
   }
 });
 
-test('a button that can be used has its own colours, and the quiet one an outline that can be seen', async () => {
+test('one kind of button is filled with the colour, and the other two are grey with their words in colour', async () => {
   await render(
     <>
       <Button label="Main" onPress={() => undefined} />
@@ -70,12 +77,40 @@ test('a button that can be used has its own colours, and the quiet one an outlin
     </>,
   );
   expect(look(screen.getByRole('button', { name: 'Main' }))).toMatchObject({ backgroundColor: colors.accent, minHeight: CONTROL_HEIGHT });
-  expect(look(screen.getByRole('button', { name: 'Quiet' })).borderColor).toBe(colors.dim);
-  expect(look(screen.getByRole('button', { name: 'Danger' })).borderColor).toBe(colors.danger);
+  expect(look(screen.getByRole('button', { name: 'Quiet' })).backgroundColor).toBe(colors.fill);
+  // Deleting is never the filled button.
+  expect(look(screen.getByRole('button', { name: 'Danger' })).backgroundColor).toBe(colors.fill);
   expect(look(screen.getByText('Main')).color).toBe(colors.accentText);
-  expect(look(screen.getByText('Quiet')).color).toBe(colors.text);
+  expect(look(screen.getByText('Quiet')).color).toBe(colors.accent);
   expect(look(screen.getByText('Danger')).color).toBe(colors.danger);
-  for (const name of ['Main', 'Quiet', 'Danger']) expect(look(screen.getByRole('button', { name })).opacity).toBeUndefined();
+  for (const name of ['Main', 'Quiet', 'Danger']) {
+    const button = look(screen.getByRole('button', { name }));
+    expect(button.opacity).toBeUndefined();
+    // A capsule: the corners are half the height.
+    expect(button.borderRadius).toBe(CONTROL_HEIGHT / 2);
+    expect(button.borderWidth).toBeUndefined();
+  }
+});
+
+test('a small button shows fewer words, says them all to a screen reader, and can still be hit', async () => {
+  const pressed = jest.fn();
+  await render(<Button label="Connect Google" brief="Connect" onPress={pressed} kind="quiet" small />);
+  const button = screen.getByRole('button', { name: 'Connect Google' });
+  expect(screen.getByText('Connect')).toBeOnTheScreen();
+  expect(screen.queryByText('Connect Google')).toBeNull();
+  expect(look(button)).toMatchObject({ minHeight: 34, borderRadius: 17 });
+  // 34 high and 6 more each way: Apple's 44.
+  expect(button).toHaveProp('hitSlop', 6);
+  await fireEvent.press(button);
+  expect(pressed).toHaveBeenCalledTimes(1);
+});
+
+test('a small busy button shows the spinner in place of its words, and keeps its width', async () => {
+  await render(<Button label="Connect Google" brief="Connect" onPress={() => undefined} kind="quiet" small busy />);
+  const button = screen.getByRole('button', { name: 'Connect Google' });
+  expect(button).toBeBusy();
+  // The words are still there, unseen, so the button does not shrink.
+  expect(look(screen.getByText('Connect')).opacity).toBe(0);
 });
 
 test('a busy button keeps its colours, and its spinner stands outside the row so the label does not move', async () => {
@@ -90,7 +125,7 @@ test('a busy button keeps its colours, and its spinner stands outside the row so
   expect(look(main)).toMatchObject({ backgroundColor: colors.accent, opacity: 0.7 });
   expect(look(screen.getByText('Main')).color).toBe(colors.accentText);
   const danger = screen.getByRole('button', { name: 'Danger' });
-  expect(look(danger)).toMatchObject({ borderColor: colors.danger, opacity: 0.7 });
+  expect(look(danger)).toMatchObject({ backgroundColor: colors.fill, opacity: 0.7 });
   expect(look(screen.getByText('Danger')).color).toBe(colors.danger);
   // The spinner is the button's first child, before the label.
   for (const button of [main, danger]) {
@@ -209,4 +244,65 @@ test('a wait is a spinner with a name a screen reader can say', async () => {
   expect(spinner.type).toBe('ActivityIndicator');
   expect(spinner.props.color).toBe(colors.dim);
   expect(look(spinner.parent!)).toMatchObject({ flex: 1, alignItems: 'center', justifyContent: 'center', padding: space.xl });
+});
+
+test('a row says its two lines as one, and good news is a green tick with the words beside it', async () => {
+  await render(
+    <Group>
+      <Row icon="envelope.fill" tile="#0a84ff" title="Google" detail="Connected as ada@example.com." good />
+      <Row icon="bag.fill" tile="#ff9f0a" title="Amazon" detail="Not connected">
+        <Button label="Connect Amazon" brief="Connect" onPress={() => undefined} kind="quiet" small />
+      </Row>
+    </Group>,
+  );
+  const google = screen.getByText('Google');
+  expect(google).toHaveProp('accessibilityLabel', 'Google. Connected as ada@example.com.');
+  expect(look(google)).toMatchObject({ ...type.lead, color: colors.text });
+  // The words under it stay in the quiet colour: the tick carries the good news.
+  const detail = screen.getByText('Connected as ada@example.com.');
+  expect(look(detail)).toMatchObject({ ...type.small, color: colors.dim });
+  expect(detail).toHaveProp('accessible', false);
+  const ticks = drawn(google).filter((node) => node.props.name === 'checkmark.circle.fill' && node.props.tintColor === colors.good);
+  expect(ticks.length).toBeGreaterThan(0);
+  expect(ticks.every((tick) => tick.props.accessibilityElementsHidden === true)).toBe(true);
+  // The row with something to ask for has its button, and no tick.
+  expect(screen.getByRole('button', { name: 'Connect Amazon' })).toBeEnabled();
+  expect(screen.getByText('Amazon')).toHaveProp('accessibilityLabel', 'Amazon. Not connected');
+});
+
+test('the rows of a group share one rounded box, with a hairline between two and none above the first', async () => {
+  await render(
+    <Group>
+      <Row icon="envelope.fill" tile="#0a84ff" title="Google" detail="Not connected" />
+      <Row icon="building.columns.fill" tile="#30d158" title="Bank" detail="Not connected" />
+      <Row icon="bag.fill" tile="#ff9f0a" title="Amazon" detail="Not connected" />
+    </Group>,
+  );
+  const lines = drawn(screen.getByText('Bank')).filter(
+    (node) => look(node)?.height === StyleSheet.hairlineWidth && look(node)?.backgroundColor === colors.line,
+  );
+  expect(lines).toHaveLength(2);
+  // Each starts where the words start, past the tile.
+  for (const line of lines) expect(look(line).marginLeft).toBe(space.m + 30 + space.m);
+});
+
+test('the glass holds what is put in it, and is a plain surface for someone who asked for less transparency', async () => {
+  const asked = jest.spyOn(AccessibilityInfo, 'isReduceTransparencyEnabled').mockResolvedValue(false);
+  await render(
+    <Glass style={{ height: 64 }}>
+      <Text>Home</Text>
+    </Glass>,
+  );
+  expect(screen.getByText('Home')).toBeOnTheScreen();
+  expect(look(screen.getByText('Home').parent!).backgroundColor).toBeUndefined();
+  screen.unmount();
+
+  asked.mockResolvedValue(true);
+  await render(
+    <Glass style={{ height: 64 }}>
+      <Text>Home</Text>
+    </Glass>,
+  );
+  await screen.findByText('Home');
+  expect(look(screen.getByText('Home').parent!)).toMatchObject({ backgroundColor: colors.card, height: 64 });
 });

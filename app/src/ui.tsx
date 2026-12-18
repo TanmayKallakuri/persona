@@ -2,12 +2,12 @@ import { BlurView } from 'expo-blur';
 import { GlassView, isGlassEffectAPIAvailable, isLiquidGlassAvailable } from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { Children, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Children, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AccessibilityInfo, ActivityIndicator, Animated, Easing, Pressable, StyleSheet, Text, View,
   type StyleProp, type ViewStyle,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 
 import { BAR_HEIGHT, colors, CONTROL_HEIGHT, radius, space, type } from './theme';
 
@@ -79,7 +79,8 @@ export function Glass({ style, children }: { style?: StyleProp<ViewStyle>; child
 /** How far the floating bar stands off the foot of the screen, and the room a screen
  * leaves for it under its last line. */
 export function useBar(): { bottom: number; room: number } {
-  const { bottom: inset } = useSafeAreaInsets();
+  // A screen drawn on its own, outside the app's frame, has no inset to go by.
+  const inset = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
   // Where the screen has a home indicator the bar sits just above it.
   const bottom = Math.max(inset - space.s, space.m);
   return { bottom, room: bottom + BAR_HEIGHT + space.m };
@@ -196,7 +197,8 @@ export function Row(props: {
           {props.good ? <Icon name="checkmark.circle.fill" size={22} color={colors.good} /> : null}
           {props.children}
         </View>
-        <Text accessibilityElementsHidden importantForAccessibility="no" style={styles.rowDetail}>
+        {/* Not a stop of its own: the title above says both lines. */}
+        <Text accessible={false} style={styles.rowDetail}>
           {props.detail}
         </Text>
       </View>

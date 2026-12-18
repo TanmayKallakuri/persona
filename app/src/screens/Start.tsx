@@ -60,7 +60,7 @@ const styles = StyleSheet.create({
   lede: { ...type.lead, color: colors.dim },
   // As tall as an error line, the gap and a button, so that swapping the spinner for them
   // does not make the block jump.
-  form: { gap: space.m, minHeight: 87 },
+  form: { gap: space.m, minHeight: 86 },
   notice: { ...type.lead, color: colors.text },
   // On the same left edge as the text.
   spinner: { alignSelf: 'flex-start' },

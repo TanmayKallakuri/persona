@@ -1,6 +1,6 @@
 import type { Dream, Site } from '../src/door';
 import {
-  canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -227,4 +227,15 @@ test('what is said about the bank is what is true today', () => {
   expect(bankLabel({ status: 'connected', name: null })).toBeNull();
   expect(bankLabel({ status: 'unknown', name: null })).toBeNull();
   expect(errorLine('bank_failed')).toBe('The bank did not connect. Try again.');
+});
+
+test('a button at the end of a row shows the few words the row does not already say', () => {
+  expect(briefLabel('Connect Google')).toBe('Connect');
+  expect(briefLabel('Connect a bank')).toBe('Connect');
+  expect(briefLabel('Connect Google again')).toBe('Connect again');
+  expect(briefLabel('Connect Practice store')).toBe('Connect');
+  expect(briefLabel('Sign in to Practice store again')).toBe('Sign in again');
+  expect(briefLabel('Try Amazon again')).toBe('Try again');
+  // Anything else is shown as it is.
+  expect(briefLabel('Start dreaming')).toBe('Start dreaming');
 });
