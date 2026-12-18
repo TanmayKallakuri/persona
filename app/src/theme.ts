@@ -3,12 +3,15 @@
  * So the app sits next to Apple's own without looking drawn by somebody else. */
 
 export const colors = {
-  // The iPhone's dark grouped background is black, and flat: no gradient, no glow.
+  // Black, with slow lights drifting in it (Backdrop): what the glass bends.
   background: '#000000',
-  // A group of rows, one step up from the background.
-  card: '#1c1c1e',
+  // A group of rows: a dark sheet the lights show through a little, with a faint edge.
+  card: 'rgba(22, 22, 28, 0.62)',
+  edge: 'rgba(255, 255, 255, 0.09)',
+  // What a plain surface is for someone who asked for less transparency.
+  solid: '#1c1c1e',
   // One more step up: the person's own words in the chat.
-  raised: '#2c2c2e',
+  raised: 'rgba(120, 120, 140, 0.34)',
   // A hairline between two rows.
   line: 'rgba(84, 84, 88, 0.65)',
   text: '#ffffff',

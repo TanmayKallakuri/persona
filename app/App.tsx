@@ -4,10 +4,11 @@ import * as Linking from 'expo-linking';
 import { StatusBar } from 'expo-status-bar';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { makeAuth } from './src/auth';
+import { Backdrop } from './src/Backdrop';
 import { configFromBuild, type ConfigProblem } from './src/config';
 import { connectBank } from './src/bank';
 import { makeDoor, type Ask } from './src/door';
@@ -48,6 +49,7 @@ function Opening() {
 }
 
 type Tab = 'home' | 'chat' | 'account';
+const TAB_WIDTH = 92;
 const TABS: Record<Tab, { label: string; icon: IconName }> = {
   home: { label: 'Home', icon: 'house.fill' },
   chat: { label: 'Chat', icon: 'bubble.left.and.bubble.right.fill' },
@@ -59,10 +61,23 @@ const TABS: Record<Tab, { label: string; icon: IconName }> = {
  * lighter pill. What is on the screen scrolls under the bar. */
 function Bar({ tabs, open, onOpen }: { tabs: readonly Tab[]; open: Tab; onOpen: (tab: Tab) => void }) {
   const { bottom } = useBar();
+  // The lighter pill slides to the open tab, and settles there like something with weight.
+  const index = Math.max(0, tabs.indexOf(open));
+  const at = useRef(new Animated.Value(index)).current;
+  useEffect(() => {
+    const slide = Animated.spring(at, { toValue: index, speed: 16, bounciness: 7, useNativeDriver: true });
+    slide.start();
+    return () => slide.stop();
+  }, [at, index]);
   return (
     <View pointerEvents="box-none" style={[styles.barPlace, { bottom }]}>
       <Glass style={styles.bar}>
         <View accessibilityRole="tabbar" style={styles.tabs}>
+          <Animated.View
+            testID="tab-pill"
+            pointerEvents="none"
+            style={[styles.pill, { transform: [{ translateX: Animated.multiply(at, TAB_WIDTH) }] }]}
+          />
           {tabs.map((name) => {
             const on = open === name;
             return (
@@ -72,7 +87,7 @@ function Bar({ tabs, open, onOpen }: { tabs: readonly Tab[]; open: Tab; onOpen: 
                 accessibilityLabel={TABS[name].label}
                 accessibilityState={{ selected: on }}
                 onPress={() => onOpen(name)}
-                style={({ pressed }) => [styles.tab, on && styles.tabOn, pressed && styles.tabPressed]}
+                style={({ pressed }) => [styles.tab, pressed && styles.tabPressed]}
               >
                 <Icon name={TABS[name].icon} size={24} color={on ? colors.accent : colors.text} />
                 <Text maxFontSizeMultiplier={1.5} style={[styles.tabLabel, on && styles.tabLabelOn]}>
@@ -88,6 +103,7 @@ function Bar({ tabs, open, onOpen }: { tabs: readonly Tab[]; open: Tab; onOpen: 
 }
 
 export default function App() {
+  const { width } = useWindowDimensions();
   const built = useMemo(() => {
     const config = configFromBuild();
     if (typeof config === 'string') return { problem: CONFIG_PROBLEMS[config] } as const;
@@ -283,6 +299,7 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
+      <Backdrop width={width} />
       <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
         <StatusBar style="light" />
         {body}
@@ -292,7 +309,8 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
+  // Clear: the backdrop behind it is the background.
+  screen: { flex: 1 },
   grow: { flex: 1 },
   waiting: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   notice: { ...type.lead, color: colors.text, padding: space.l },
@@ -302,12 +320,13 @@ const styles = StyleSheet.create({
   barPlace: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
   bar: { height: BAR_HEIGHT, borderRadius: BAR_HEIGHT / 2, padding: space.xs },
   tabs: { flex: 1, flexDirection: 'row' },
-  // Each tab is a capsule one inset inside the bar's, so the two curves run together.
-  tab: {
-    minWidth: 92, paddingHorizontal: space.m, borderRadius: (BAR_HEIGHT - 2 * space.xs) / 2,
-    alignItems: 'center', justifyContent: 'center', gap: 2,
+  // Each tab is as wide as the next, so the pill can slide from one to the other.
+  tab: { width: TAB_WIDTH, alignItems: 'center', justifyContent: 'center', gap: 2 },
+  // A capsule one inset inside the bar's, so the two curves run together.
+  pill: {
+    position: 'absolute', left: 0, top: 0, bottom: 0, width: TAB_WIDTH,
+    borderRadius: (BAR_HEIGHT - 2 * space.xs) / 2, backgroundColor: 'rgba(255, 255, 255, 0.14)',
   },
-  tabOn: { backgroundColor: 'rgba(255, 255, 255, 0.12)' },
   tabPressed: { opacity: 0.6 },
   tabLabel: { ...type.tiny, color: colors.text, fontWeight: '600' },
   tabLabelOn: { color: colors.accent },
