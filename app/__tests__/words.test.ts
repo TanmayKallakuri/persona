@@ -15,6 +15,12 @@ test('a finished dream earns a greeting that says only what is true today', () =
     next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
     note: 'Persona does not act for you yet.',
   });
+  // A test account is not held to one dream a day, and is not told that it is.
+  expect(welcomeLines('Jane Doe', finished, true)?.next).toEqual([
+    'Start another dream when you like. It keeps what is new.',
+    'Connect more sites as they are added.',
+  ]);
+  expect(welcomeLines('Jane Doe', finished, false)?.next[0]).toMatch(/^Start another dream 24 hours/);
   // One of each is said as one.
   expect(welcomeLines('Jane', dream({ status: 'finished', sitesRead: 1, itemsKept: 1 }))?.read).toBe(
     'Persona finished a dream. It read 1 site and kept 1 thing from it.',
@@ -80,7 +86,7 @@ test('a sign-in is on its way while a site is new and not paused', () => {
 });
 
 test('every refusal has its own sentence and none is a backend message', () => {
-  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'no_site_signed_in', 'offline', 'unknown'] as const;
+  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'dream_needs_google', 'offline', 'unknown'] as const;
   const lines = codes.map(errorLine);
   expect(new Set(lines).size).toBe(codes.length);
   for (const line of lines) {
@@ -91,7 +97,7 @@ test('every refusal has its own sentence and none is a backend message', () => {
 
 test('the two refusals about dreaming say what is so', () => {
   expect(errorLine('one_dream_a_day')).toBe('One dream a day. The next can start 24 hours after the last one began.');
-  expect(errorLine('no_site_signed_in')).toBe('Dreaming needs Google, a bank or a site you are connected to.');
+  expect(errorLine('dream_needs_google')).toBe('Dreaming needs your Google account. Connect Google first.');
 });
 
 test('a moment is written in the phone\'s own time', () => {
@@ -119,17 +125,14 @@ test('the dream card says what is happening', () => {
   expect(dreamLines(dream({ status: 'unknown' })).title).toBe('Dream status not known');
 });
 
-test('a dream can be started with a signed-in site that is not paused and no dream running', () => {
-  expect(canStartDream([site('signed_in')], null)).toBe(true);
-  expect(canStartDream([site('signed_in')], dream({ status: 'finished' }))).toBe(true);
-  expect(canStartDream([site('signed_in')], dream({ status: 'open' }))).toBe(false);
-  expect(canStartDream([site('signed_in', true)], null)).toBe(false);
-  expect(canStartDream([site('new'), site('needs_sign_in'), site('not_connected')], null)).toBe(false);
-  expect(canStartDream([], null)).toBe(false);
-  // Google or a bank is enough, with no site at all. An open dream still holds the button.
-  expect(canStartDream([], null, true)).toBe(true);
-  expect(canStartDream([site('needs_sign_in')], dream({ status: 'finished' }), true)).toBe(true);
-  expect(canStartDream([], dream({ status: 'open' }), true)).toBe(false);
+test('a dream can be started only with Google connected and no dream running', () => {
+  expect(canStartDream(null, true)).toBe(true);
+  expect(canStartDream(dream({ status: 'finished' }), true)).toBe(true);
+  expect(canStartDream(dream({ status: 'stopped' }), true)).toBe(true);
+  expect(canStartDream(dream({ status: 'open' }), true)).toBe(false);
+  // Without Google there is no dream, whatever else is so.
+  expect(canStartDream(null, false)).toBe(false);
+  expect(canStartDream(dream({ status: 'finished' }), false)).toBe(false);
 });
 
 test('the time an open dream still has is counted as a day from its start', () => {

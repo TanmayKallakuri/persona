@@ -120,7 +120,9 @@ describe('codeOf', () => {
     expect(codeOf('the site is not approved for a signed-in read')).toBe('not_approved');
     expect(codeOf('this site is stopped')).toBe('site_stopped');
     expect(codeOf('a dream was started less than a day ago')).toBe('one_dream_a_day');
-    expect(codeOf('no site is signed in')).toBe('no_site_signed_in');
+    expect(codeOf('google is not connected')).toBe('dream_needs_google');
+    // The backend's older refusal is no longer one the app names.
+    expect(codeOf('no site is signed in')).toBe('unknown');
     expect(codeOf('TypeError: Network request failed')).toBe('offline');
   });
 
@@ -133,7 +135,7 @@ describe('codeOf', () => {
       expect(codeOf('text in some other wording', code)).toBe('sign_in_first');
     }
     // A raised refusal has the code P0001 and is told apart by its words.
-    expect(codeOf('no site is signed in', 'P0001', 400)).toBe('no_site_signed_in');
+    expect(codeOf('google is not connected', 'P0001', 400)).toBe('dream_needs_google');
     expect(codeOf('something else', 'P0001', 400)).toBe('unknown');
   });
 
