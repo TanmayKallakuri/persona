@@ -180,11 +180,15 @@ def labels_from_reply(reply: object, items: list) -> Labels:
             continue
         seen.add(i)
         sensitive = entry.get("sensitive")
-        if sensitive is True:
+        # A search or a purchase the model marks sensitive is left out of every trait. A
+        # note is not: the person said it to Persona about themselves, so it is labelled
+        # like any other line and can stand behind a trait (a founder's word of
+        # 18 December 2026).
+        if sensitive is True and not _said(items[i]):
             labels.sensitive.add(i)
             continue
         subject = clean_label(entry.get("subject"))
-        if sensitive is not False or subject is None:
+        if not isinstance(sensitive, bool) or subject is None:
             continue  # not labelled
         labels.subjects[i] = subject
         brand = clean_label(entry.get("brand"))
