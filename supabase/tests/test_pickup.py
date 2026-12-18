@@ -100,10 +100,20 @@ class Pickup(unittest.TestCase):
         )
         return user
 
+    def google(self, user: str) -> None:
+        """A connected Google account: without one no dream starts (step BD)."""
+        self.db.execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
+            " values (%s, %s, array['openid'], vault.create_secret(%s, %s, 'test'))"
+            " on conflict (user_id) do nothing",
+            (user, str(uuid.uuid4().int)[:21], uuid.uuid4().hex * 2, "test-" + uuid.uuid4().hex),
+        )
+
     def dreaming(self, claimed_minutes_ago: int | None = None) -> tuple[str, str]:
         """A user whose dream was opened from the app. Returns the user and the dream."""
         user = self.new_user()
         self.signed_in(user, "shop-a")
+        self.google(user)
         self.call(user, "select public.app_start_dream()")
         dream = self.one("select id::text from public.dreams where user_id = %s", user)
         if claimed_minutes_ago is not None:
@@ -582,6 +592,7 @@ class Pickup(unittest.TestCase):
             self.back_to_owner()
 
     def dream_of(self, user: str) -> str:
+        self.google(user)
         self.call(user, "select public.app_start_dream()")
         return self.one("select id::text from public.dreams where user_id = %s", user)
 
@@ -710,7 +721,11 @@ class Pickup(unittest.TestCase):
         self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
         with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
             self.call(user, "select public.app_start_dream()")
-        self.assertIn("no site is signed in", str(caught.exception))
+        self.assertIn("google is not connected", str(caught.exception))
+        # With Google a dream starts for the accounts, and the cut site is not in it.
+        self.google(user)
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.db.execute("select sites from public.dreams where user_id = %s", (user,)).fetchall(), [([],)])
 
     def test_only_the_database_owner_says_which_sites_are_practice_sites(self):
         for query in (

@@ -50,9 +50,10 @@ test('the key that reads the session is readable only on this phone and only whi
   await store.setItem('sb-session', 'a made-up session');
   expect(await store.getItem('sb-session')).toBe('a made-up session');
   await store.removeItem('sb-session');
-  expect(SecureStore.setItemAsync).toHaveBeenCalledWith('sb-session', expect.stringMatching(/^[0-9a-f]{64}$/), ON_THIS_PHONE);
-  expect(SecureStore.getItemAsync).toHaveBeenCalledWith('sb-session', ON_THIS_PHONE);
-  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('sb-session', ON_THIS_PHONE);
+  // The one kept key (step BC), under a name of its own beside the value's.
+  expect(SecureStore.setItemAsync).toHaveBeenCalledWith('sb-session.key', expect.stringMatching(/^[0-9a-f]{64}$/), ON_THIS_PHONE);
+  expect(SecureStore.getItemAsync).toHaveBeenCalledWith('sb-session.key', ON_THIS_PHONE);
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('sb-session.key', ON_THIS_PHONE);
   for (const call of [
     ...jest.mocked(SecureStore.setItemAsync).mock.calls,
     ...jest.mocked(SecureStore.getItemAsync).mock.calls,

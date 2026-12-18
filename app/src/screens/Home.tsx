@@ -7,7 +7,7 @@ import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
 import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
 import {
-  bankLabel, bankLine, canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, canStartDream, connectLabel, DREAM_NEEDS, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
   siteName, statusLine, welcomeLines,
 } from '../words';
 
@@ -170,8 +170,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       </ScrollView>
     );
   }
+  // No dream without Google. With it, the sites and the bank are read too.
+  const canStart = canStartDream(state.dream, state.google.status === 'connected');
   // After a finished dream the screen greets the user and says where things stand.
-  const welcome = welcomeLines(state.name, state.dream);
+  const welcome = welcomeLines(state.name, state.dream, state.testing === true);
   return (
     <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
@@ -200,10 +202,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
             label="Start dreaming"
             onPress={startDream}
             busy={busy === 'dream'}
-            disabled={busy !== null || !canStartDream(state.sites, state.dream)}
+            disabled={busy !== null || !canStart}
           />
-          {!canStartDream(state.sites, state.dream) ? (
-            <Text style={styles.dim}>Dreaming needs a site you are signed in to.</Text>
+          {!canStart ? (
+            <Text style={styles.dim}>{DREAM_NEEDS}</Text>
           ) : null}
         </Card>
 

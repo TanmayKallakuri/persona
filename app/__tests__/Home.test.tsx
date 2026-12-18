@@ -15,6 +15,8 @@ jest.mock('../src/Orb', () => ({
 
 const NO_GOOGLE = { status: 'not_connected', email: null } as const;
 const NO_BANK = { status: 'not_connected', name: null } as const;
+/** Google connected: without it no dream can start (step BD). */
+const WITH_GOOGLE = { status: 'connected', email: 'ada@example.com' } as const;
 /** What the screen is handed for a bank. Each test that taps the button sets what it gives. */
 const bank = jest.fn(async (): Promise<State> => RESTING);
 /** What the screen is handed for Google's sign-in. Each test that taps the button sets what it gives. */
@@ -28,7 +30,7 @@ const RESTING: State = {
     { site: 'fandango', status: 'signed_in', paused: true },
   ],
   dream: null,
-  name: null, google: NO_GOOGLE, bank: NO_BANK,
+  name: null, google: WITH_GOOGLE, bank: NO_BANK,
 };
 /** The same with nothing on its way: no sign-in is being made for any site. */
 const SETTLED: State = {
@@ -111,6 +113,13 @@ test('after a finished dream the screen greets the user by name and says what is
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
   // The family name is not on the screen.
   expect(screen.queryByText(/Doe/)).toBeNull();
+});
+
+test('a test account is not told to wait a day for its next dream', async () => {
+  const { door, ended } = setUp({ ...FINISHED, testing: true });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.getByText('\u2022 Start another dream when you like. It keeps what is new.')).toBeOnTheScreen();
+  expect(screen.queryByText(/24 hours after the last one began/)).toBeNull();
 });
 
 test('with no name the greeting has none, and with no finished dream there is no greeting', async () => {
@@ -220,11 +229,32 @@ test('a refusal is said in plain words and the screen stays', async () => {
   expect(ended).not.toHaveBeenCalled();
 });
 
-test('with no site signed in the start button is off and says why', async () => {
-  const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null, name: null, google: NO_GOOGLE, bank: NO_BANK });
+test('without Google the start button is off and says why, whatever else is connected', async () => {
+  const sites = [{ site: 'amazon', status: 'signed_in' as const, paused: false }];
+  for (const state of [
+    { sites: [], dream: null, name: null, google: NO_GOOGLE, bank: NO_BANK },
+    // A signed-in site alone, and a bank alone, start no dream.
+    { sites, dream: null, name: null, google: NO_GOOGLE, bank: NO_BANK },
+    { sites: [], dream: null, name: null, google: NO_GOOGLE, bank: { status: 'connected', name: 'A Bank' } as const },
+    // A Google account that needs a new sign-in is not a connected one.
+    { sites, dream: null, name: null, google: { status: 'needs_sign_in', email: 'ada@example.com' } as const, bank: NO_BANK },
+  ]) {
+    const { door, ended } = setUp(state);
+    const shown = await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+    expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
+    expect(screen.getByText('Dreaming needs your Google account. Connect Google first.')).toBeOnTheScreen();
+    await shown.unmount();
+  }
+});
+
+test('Google alone is enough to start a dream', async () => {
+  const sites = [{ site: 'ebay', status: 'needs_sign_in' as const, paused: false }];
+  const { door, ended } = setUp({ sites, dream: null, name: null, google: WITH_GOOGLE, bank: NO_BANK });
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
-  expect(screen.getByText('Dreaming needs a site you are signed in to.')).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeEnabled();
+  expect(screen.queryByText('Dreaming needs your Google account. Connect Google first.')).toBeNull();
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(door.startDream).toHaveBeenCalledTimes(1);
 });
 
 test('a call the backend did not take as signed in asks the app to look at the session', async () => {
@@ -672,10 +702,12 @@ test('the cards come in softly when the first state arrives, and the light more 
 // -- Google (step Z) ---------------------------------------------------------------------
 
 describe('Google', () => {
+  // The base state has Google connected (no dream starts without it): these start without.
+  const UNCONNECTED: State = { ...RESTING, google: NO_GOOGLE };
   beforeEach(() => google.mockReset());
 
   test('an account that is not connected has its own card and button', async () => {
-    const { door, ended } = setUp();
+    const { door, ended } = setUp(UNCONNECTED);
     await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
     expect(screen.getByText('Google')).toBeOnTheScreen();
     expect(screen.getByText('Not connected. Google will ask to let Persona read your calendar and your mail.')).toBeOnTheScreen();
@@ -683,7 +715,7 @@ describe('Google', () => {
   });
 
   test('a tap runs one sign-in and then reads the state again', async () => {
-    const { door, ended } = setUp();
+    const { door, ended } = setUp(UNCONNECTED);
     google.mockResolvedValueOnce('connected');
     await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
     door.state.mockResolvedValueOnce({ ...RESTING, google: { status: 'connected', email: 'ada@example.com' } });
@@ -695,7 +727,7 @@ describe('Google', () => {
   });
 
   test('a user who closed the browser is told nothing, and one whose sign-in failed is told once', async () => {
-    const { door, ended } = setUp();
+    const { door, ended } = setUp(UNCONNECTED);
     google.mockResolvedValueOnce('cancelled');
     await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
     await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
@@ -715,7 +747,7 @@ describe('Google', () => {
   });
 
   test('what the door refuses during a sign-in is said in the app\u2019s own words', async () => {
-    const { door, ended } = setUp();
+    const { door, ended } = setUp(UNCONNECTED);
     google.mockRejectedValueOnce(new DoorError('offline'));
     await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
     await fireEvent.press(screen.getByRole('button', { name: 'Connect Google' }));
