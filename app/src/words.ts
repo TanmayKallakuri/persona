@@ -210,6 +210,16 @@ export function connectLabel(site: Site): string | null {
   return null;
 }
 
+/** The few words a button shows at the end of a row that already names the thing: the
+ * row says "Google", the button says "Connect". A screen reader still hears the whole label. */
+export function briefLabel(label: string): string {
+  const again = label.endsWith(' again');
+  if (label.startsWith('Connect ')) return again ? 'Connect again' : 'Connect';
+  if (label.startsWith('Sign in ')) return again ? 'Sign in again' : 'Sign in';
+  if (label.startsWith('Try ')) return 'Try again';
+  return label;
+}
+
 /** A sign-in is on its way for one of the sites, so the state is worth another look soon. */
 export function signingIn(sites: Site[]): boolean {
   return sites.some((site) => site.status === 'new' && !site.paused);

@@ -17,8 +17,8 @@ import { Chat, type ChatLine } from './src/screens/Chat';
 import { Home } from './src/screens/Home';
 import { Start } from './src/screens/Start';
 import { makeClient } from './src/supabase';
-import { colors, CONTROL_HEIGHT, space, type } from './src/theme';
-import { Button } from './src/ui';
+import { BAR_HEIGHT, colors, space, type } from './src/theme';
+import { Button, Glass, Icon, useBar, type IconName } from './src/ui';
 import { CHAT_MODELS } from './src/words';
 
 const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
@@ -44,6 +44,46 @@ function Opening() {
     <Animated.View style={[styles.waiting, { opacity: shown }]}>
       <ActivityIndicator accessibilityLabel="Opening Persona" color={colors.dim} />
     </Animated.View>
+  );
+}
+
+type Tab = 'home' | 'chat' | 'account';
+const TABS: Record<Tab, { label: string; icon: IconName }> = {
+  home: { label: 'Home', icon: 'house.fill' },
+  chat: { label: 'Chat', icon: 'bubble.left.and.bubble.right.fill' },
+  account: { label: 'Account', icon: 'person.crop.circle.fill' },
+};
+
+/** The tabs, as the iPhone draws them now: a capsule of glass that floats over the foot
+ * of the screen, each tab a symbol over its word. The open one is tinted and stands on a
+ * lighter pill. What is on the screen scrolls under the bar. */
+function Bar({ tabs, open, onOpen }: { tabs: readonly Tab[]; open: Tab; onOpen: (tab: Tab) => void }) {
+  const { bottom } = useBar();
+  return (
+    <View pointerEvents="box-none" style={[styles.barPlace, { bottom }]}>
+      <Glass style={styles.bar}>
+        <View accessibilityRole="tabbar" style={styles.tabs}>
+          {tabs.map((name) => {
+            const on = open === name;
+            return (
+              <Pressable
+                key={name}
+                accessibilityRole="tab"
+                accessibilityLabel={TABS[name].label}
+                accessibilityState={{ selected: on }}
+                onPress={() => onOpen(name)}
+                style={({ pressed }) => [styles.tab, on && styles.tabOn, pressed && styles.tabPressed]}
+              >
+                <Icon name={TABS[name].icon} size={24} color={on ? colors.accent : colors.text} />
+                <Text maxFontSizeMultiplier={1.5} style={[styles.tabLabel, on && styles.tabLabelOn]}>
+                  {TABS[name].label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Glass>
+    </View>
   );
 }
 
@@ -78,7 +118,7 @@ export default function App() {
   // up while the phone is asked again. The read is as it was: until a session is seen, it
   // is running for as long as `unread` is off.
   const [again, setAgain] = useState(false);
-  const [tab, setTab] = useState<'home' | 'chat' | 'account'>('home');
+  const [tab, setTab] = useState<Tab>('home');
   // The chat comes when a dream is seen running, and stays for as long as the app is open.
   const [chatOn, setChatOn] = useState(false);
   // The conversation lives here, on the phone, for as long as the app is open.
@@ -236,28 +276,14 @@ export default function App() {
             />
           )}
         </View>
-        <View accessibilityRole="tabbar" style={styles.tabs}>
-          {(chatOn ? (['home', 'chat', 'account'] as const) : (['home', 'account'] as const)).map((name) => (
-            <Pressable
-              key={name}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: tab === name }}
-              onPress={() => setTab(name)}
-              style={({ pressed }) => [styles.tab, tab === name && styles.tabOn, pressed && styles.tabPressed]}
-            >
-              <Text maxFontSizeMultiplier={3} style={[styles.tabLabel, tab === name && styles.tabLabelOn]}>
-                {name === 'home' ? 'Home' : name === 'chat' ? 'Chat' : 'Account'}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
+        <Bar tabs={chatOn ? (['home', 'chat', 'account'] as const) : (['home', 'account'] as const)} open={tab} onOpen={setTab} />
       </>
     );
   }
 
   return (
     <SafeAreaProvider>
-      <SafeAreaView style={styles.screen}>
+      <SafeAreaView edges={['top', 'left', 'right']} style={styles.screen}>
         <StatusBar style="light" />
         {body}
       </SafeAreaView>
@@ -272,14 +298,17 @@ const styles = StyleSheet.create({
   notice: { ...type.lead, color: colors.text, padding: space.l },
   unread: { flexGrow: 1, padding: space.l, justifyContent: 'center', gap: space.m },
   unreadText: { ...type.lead, color: colors.text },
-  tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line },
-  // Every tab has the line above it, clear until the tab is the open one, so nothing shifts.
+  // The bar hugs its tabs and stands in the middle.
+  barPlace: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  bar: { height: BAR_HEIGHT, borderRadius: BAR_HEIGHT / 2, padding: space.xs },
+  tabs: { flex: 1, flexDirection: 'row' },
+  // Each tab is a capsule one inset inside the bar's, so the two curves run together.
   tab: {
-    flex: 1, minHeight: CONTROL_HEIGHT, alignItems: 'center', justifyContent: 'center',
-    borderTopWidth: 2, borderTopColor: 'transparent',
+    minWidth: 92, paddingHorizontal: space.m, borderRadius: (BAR_HEIGHT - 2 * space.xs) / 2,
+    alignItems: 'center', justifyContent: 'center', gap: 2,
   },
-  tabOn: { borderTopColor: colors.accent },
+  tabOn: { backgroundColor: 'rgba(255, 255, 255, 0.12)' },
   tabPressed: { opacity: 0.6 },
-  tabLabel: { ...type.body, color: colors.dim, fontWeight: '600' },
+  tabLabel: { ...type.tiny, color: colors.text, fontWeight: '600' },
   tabLabelOn: { color: colors.accent },
 });
