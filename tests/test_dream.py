@@ -193,8 +193,9 @@ class FakeBackend:
         dream, abandoned = self.dreams.get(body.get("dream_id")), 0
         if dream is None:
             sites, max_jobs = body.get("sites"), body.get("max_jobs")
-            if not isinstance(sites, list) or not 1 <= len(sites) <= 20:
-                return 400, {"error": "a dream has 1 to 20 sites"}
+            # As the table: a dream may have no site since step BB.
+            if not isinstance(sites, list) or len(sites) > 20:
+                return 400, {"error": "a dream has at most 20 sites"}
             if len(set(sites)) != len(sites):
                 return 400, {"error": "each site is given once"}
             if not isinstance(max_jobs, int) or not 1 <= max_jobs <= 50:
@@ -478,6 +479,16 @@ class MainSlotTest(DreamCase):
             [(SITE_A, "rule:first_job", True)],
         )
         self.assertIn("fallback yes", "\n".join(self.printed))
+
+    def test_a_dream_with_no_site_starts_no_job_asks_no_model_and_ends_finished(self):
+        # A dream started from Google or a bank alone (step BB): the reads that follow it
+        # are the pickup's. The runner has nothing to do and says so by finishing.
+        caller = self.caller_that_says('{"choice": "stop"}')
+        self.assertEqual(self.dream(caller=caller, sites=[], max_jobs=1), 0)
+        self.assertEqual(self.status(), "finished")
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.backend.ops("start_job"), [])
+        self.assertIn("Dream status: finished", self.printed)
 
     def test_stop_ends_the_dream_as_stopped(self):
         self.assertEqual(self.dream(caller=self.caller_that_says('{"choice": "stop"}')), 0)

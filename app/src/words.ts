@@ -48,7 +48,7 @@ export function errorLine(code: DoorCode): string {
     case 'one_dream_a_day':
       return 'One dream a day. The next can start 24 hours after the last one began.';
     case 'no_site_signed_in':
-      return 'Dreaming needs a site you are signed in to.';
+      return DREAM_NEEDS;
     case 'google_failed':
       return 'Google did not connect. Try again.';
     case 'bank_failed':
@@ -116,6 +116,9 @@ export function when(iso: string | null): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${hour}:${minutes} ${d.getHours() < 12 ? 'am' : 'pm'}`;
 }
 
+/** Said when nothing a dream could read is connected. */
+export const DREAM_NEEDS = 'Dreaming needs Google, a bank or a site you are connected to.';
+
 function sitesRead(dream: Dream): string {
   return `${dream.sitesRead} of ${dream.sites} ${dream.sites === 1 ? 'site' : 'sites'} read`;
 }
@@ -129,12 +132,10 @@ export function dreamLines(dream: Dream | null): { title: string; detail: string
   }
   if (dream.status === 'open') return { title: 'Dreaming', detail: dreamProgress(dream) };
   const finished = when(dream.finishedAt);
-  if (dream.status === 'finished') {
-    return { title: 'Last dream finished', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
-  }
-  if (dream.status === 'stopped') {
-    return { title: 'Last dream stopped early', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
-  }
+  // A dream with no site read the person's accounts: there is no count of sites to give.
+  const detail = [finished, dream.sites === 0 ? '' : sitesRead(dream)].filter((part) => part).map((part) => `${part}.`).join(' ');
+  if (dream.status === 'finished') return { title: 'Last dream finished', detail };
+  if (dream.status === 'stopped') return { title: 'Last dream stopped early', detail };
   return { title: 'Dream status not known', detail: 'Update the app.' };
 }
 
@@ -187,6 +188,7 @@ export function dreamEndsSpoken(dream: Dream, now: number): string {
 
 /** What an open dream has read so far. */
 export function dreamProgress(dream: Dream): string {
+  if (dream.sites === 0) return 'Reading your accounts. You can close the app.';
   return `${sitesRead(dream)}. You can close the app.`;
 }
 
@@ -207,9 +209,10 @@ export function signingIn(sites: Site[]): boolean {
   return sites.some((site) => site.status === 'new' && !site.paused);
 }
 
-export function canStartDream(sites: Site[], dream: Dream | null): boolean {
+/** `accounts`: Google or a bank is connected. One of them is enough: a dream reads them too. */
+export function canStartDream(sites: Site[], dream: Dream | null, accounts = false): boolean {
   if (dream?.status === 'open') return false;
-  return sites.some((site) => site.status === 'signed_in' && !site.paused);
+  return accounts || sites.some((site) => site.status === 'signed_in' && !site.paused);
 }
 
 /** The chat's first line, before the person has said anything. */

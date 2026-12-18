@@ -511,6 +511,64 @@ class Door(unittest.TestCase):
         self.call(user, "select public.app_connect('shop-a')")  # connected, not signed in
         self.refused(user, "select public.app_start_dream()", "no site is signed in")
 
+    # -- a dream with no site (step BB) ---------------------------------------------------
+
+    def secret(self) -> str:
+        return self.one("select vault.create_secret(%s, %s, 'test')::text", uuid.uuid4().hex * 2, "test-" + uuid.uuid4().hex)
+
+    def test_google_alone_starts_a_dream_with_no_site_and_a_pickup_is_handed_it(self):
+        user = self.new_user()
+        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+        self.db.execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
+            " values (%s, '1234567890', array['openid'], %s)", (user, self.secret()),
+        )
+        state = self.call(user, "select public.app_start_dream()")
+        self.assertEqual((state["dream"]["status"], state["dream"]["sites"], state["dream"]["sites_read"]), ("open", 0, 0))
+        dream = self.db.execute(
+            "select id::text, sites, max_jobs, runner_asked_at is not null from public.dreams where user_id = %s", (user,)
+        ).fetchall()
+        self.assertEqual([row[1:] for row in dream], [([], 1, True)])
+        # A second tap opens nothing more.
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.rows_of(user)["dreams"], 1)
+        # A pickup is handed the dream, as one with sites.
+        self.db.execute("set local role service_role")
+        claimed = self.one("select public.pickup_claim(array[]::text[])")
+        self.db.execute("reset role")
+        self.assertEqual(
+            (claimed["work"]["kind"], claimed["work"]["user_id"], claimed["work"]["dream_id"]), ("dream", user, dream[0][0])
+        )
+        # With no site there is no job to start, and the dream is closed as finished.
+        self.db.execute("set local role service_role")
+        self.db.execute("select public.dream_finish(%s, 'finished')", (dream[0][0],))
+        self.db.execute("reset role")
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "finished")
+
+    def test_a_bank_alone_starts_a_dream_and_a_google_that_needs_a_sign_in_does_not(self):
+        user = self.new_user()
+        self.db.execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret, status)"
+            " values (%s, '1234567890', array['openid'], %s, 'needs_sign_in')", (user, self.secret()),
+        )
+        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+        self.db.execute(
+            "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)", (user, self.secret())
+        )
+        state = self.call(user, "select public.app_start_dream()")
+        self.assertEqual((state["dream"]["status"], state["dream"]["sites"]), ("open", 0))
+
+    def test_a_site_that_is_signed_in_is_still_read_when_accounts_are_connected(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.db.execute(
+            "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)", (user, self.secret())
+        )
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(
+            self.db.execute("select sites, max_jobs from public.dreams where user_id = %s", (user,)).fetchall(), [(["shop-a"], 2)]
+        )
+
     def test_start_opens_one_dream_over_the_signed_in_sites_that_are_not_stopped(self):
         user = self.new_user()
         self.connect_site(user, "shop-a")

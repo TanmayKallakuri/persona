@@ -223,7 +223,27 @@ test('with no site signed in the start button is off and says why', async () => 
   const { door, ended } = setUp({ sites: [{ site: 'ebay', status: 'not_connected', paused: false }], dream: null, name: null, google: NO_GOOGLE, bank: NO_BANK });
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
-  expect(screen.getByText('Dreaming needs a site you are signed in to.')).toBeOnTheScreen();
+  expect(screen.getByText('Dreaming needs Google, a bank or a site you are connected to.')).toBeOnTheScreen();
+});
+
+test('Google or a bank alone is enough to start a dream', async () => {
+  const sites = [{ site: 'ebay', status: 'needs_sign_in' as const, paused: false }];
+  for (const accounts of [
+    { google: { status: 'connected', email: 'ada@example.com' } as const, bank: NO_BANK },
+    { google: NO_GOOGLE, bank: { status: 'connected', name: 'A Bank' } as const },
+  ]) {
+    const { door, ended } = setUp({ sites, dream: null, name: null, ...accounts });
+    const shown = await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+    expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeEnabled();
+    expect(screen.queryByText('Dreaming needs Google, a bank or a site you are connected to.')).toBeNull();
+    await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+    expect(door.startDream).toHaveBeenCalledTimes(1);
+    await shown.unmount();
+  }
+  // A Google account that needs a new sign-in is not enough by itself.
+  const { door, ended } = setUp({ sites, dream: null, name: null, google: { status: 'needs_sign_in', email: 'ada@example.com' }, bank: NO_BANK });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
 });
 
 test('a call the backend did not take as signed in asks the app to look at the session', async () => {
