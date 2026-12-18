@@ -44,11 +44,12 @@ export function tick() {
 // Asked once: an iPhone does not gain or lose its glass while the app runs.
 const HAS_GLASS = isLiquidGlassAvailable() && isGlassEffectAPIAvailable();
 
-/** The iPhone's glass, for what floats above the content: the bar, the chat's field and
- * its model switch. Nothing else is glass. An iPhone from before the glass gets the blur
+/** The iPhone's glass: for the bar, the chat's field and its model switch, and for every
+ * button. Not for what is read: groups and words stay on plain sheets. `tint` colours the
+ * glass, for the one main thing on a screen. An iPhone from before the glass gets the blur
  * it has always had, and someone who asked their phone for less transparency gets a plain
- * surface. The glass is never put inside something that fades: it would not be drawn. */
-export function Glass({ style, children }: { style?: StyleProp<ViewStyle>; children: ReactNode }) {
+ * surface. The glass answers a touch by itself: it swells and catches the light. */
+export function Glass({ style, tint, children }: { style?: StyleProp<ViewStyle>; tint?: string; children: ReactNode }) {
   const [plain, setPlain] = useState(false);
   useEffect(() => {
     let alive = true;
@@ -61,14 +62,15 @@ export function Glass({ style, children }: { style?: StyleProp<ViewStyle>; child
       changed.remove();
     };
   }, []);
-  if (plain) return <View style={[styles.solid, style]}>{children}</View>;
+  if (plain) return <View style={[styles.solid, style, tint ? { backgroundColor: tint } : null]}>{children}</View>;
   if (HAS_GLASS) {
     return (
-      <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={style}>
+      <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive tintColor={tint} style={style}>
         {children}
       </GlassView>
     );
   }
+  if (tint) return <View style={[style, { backgroundColor: tint }]}>{children}</View>;
   return (
     <BlurView tint="systemChromeMaterialDark" intensity={80} style={[styles.blur, style]}>
       {children}
@@ -100,46 +102,36 @@ export function Button(props: {
 }) {
   const kind = props.kind ?? 'main';
   const off = props.disabled || props.busy;
-  // A button that cannot be used goes grey, so that it is not the main thing on the screen.
-  // A busy one is doing what was asked: it keeps its colours.
+  // A button that cannot be used loses its colour, so that it is not the main thing on
+  // the screen. A busy one is doing what was asked: it keeps its colours.
   const grey = !!props.disabled && !props.busy;
-  const size = useRef(new Animated.Value(1)).current;
-  const spring = (to: number) =>
-    Animated.spring(size, { toValue: to, speed: 40, bounciness: 4, useNativeDriver: true }).start();
   return (
-    <Animated.View style={[props.small && styles.smallBox, { transform: [{ scale: size }] }]}>
+    // The glass stays where it is whatever the button's state: only its tint and its
+    // words change. A piece of glass that comes and goes is drawn worse each time.
+    <Glass tint={kind === 'main' && !grey ? colors.accent : undefined} style={[styles.button, props.small && styles.small]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={props.label}
         accessibilityState={{ disabled: !!off, busy: !!props.busy }}
         disabled={off}
         hitSlop={props.small ? 6 : undefined}
-        onPressIn={() => spring(0.97)}
-        onPressOut={() => spring(1)}
         onPress={() => {
           if (kind === 'main') tap();
           props.onPress();
         }}
-        style={({ pressed }) => [
-          styles.button,
-          props.small && styles.small,
-          styles[kind],
-          grey && styles.off,
-          props.busy && styles.busy,
-          pressed && styles.pressed,
-        ]}
+        style={({ pressed }) => [styles.hit, props.small && styles.smallHit, props.busy && styles.busy, pressed && styles.pressed]}
       >
         {props.busy ? (
           <ActivityIndicator
             style={props.small ? styles.smallSpinner : styles.spinner}
-            color={kind === 'main' ? colors.accentText : kind === 'danger' ? colors.danger : colors.accent}
+            color={kind === 'danger' ? colors.danger : colors.text}
           />
         ) : null}
         <Text
           style={[
             styles.label,
             props.small && styles.smallLabel,
-            kind === 'main' ? styles.mainLabel : kind === 'danger' ? styles.dangerLabel : styles.quietLabel,
+            kind === 'danger' ? styles.dangerLabel : styles.plainLabel,
             grey && styles.offLabel,
             // The spinner takes the words' place in a small button, which has no room for both.
             props.small && props.busy && styles.hidden,
@@ -148,7 +140,7 @@ export function Button(props: {
           {props.brief ?? props.label}
         </Text>
       </Pressable>
-    </Animated.View>
+    </Glass>
   );
 }
 
@@ -244,18 +236,14 @@ const TILE = 30;
 
 const styles = StyleSheet.create({
   blur: { overflow: 'hidden', backgroundColor: 'rgba(28, 28, 30, 0.55)' },
-  solid: { backgroundColor: colors.card, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
-  button: {
-    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, paddingHorizontal: space.l, flexDirection: 'row',
-    alignItems: 'center', justifyContent: 'center',
-  },
-  smallBox: { alignSelf: 'center' },
-  small: { minHeight: 34, borderRadius: 17, paddingHorizontal: space.m },
-  main: { backgroundColor: colors.accent },
-  // Quiet and danger are not filled with colour: one filled button a screen.
-  quiet: { backgroundColor: colors.fill },
-  danger: { backgroundColor: colors.fill },
-  off: { backgroundColor: colors.fill },
+  solid: { backgroundColor: colors.solid, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.line },
+  // The glass has the shape. What is pressed fills it.
+  button: { minHeight: CONTROL_HEIGHT, borderRadius: radius.control },
+  small: { minHeight: 34, borderRadius: 17, alignSelf: 'center' },
+  // It does not grow to fill: left to, it stretched the glass down the screen. It may
+  // grow with its words, for someone who reads large text.
+  hit: { minHeight: CONTROL_HEIGHT, paddingHorizontal: space.l, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  smallHit: { minHeight: 34, paddingHorizontal: space.m },
   busy: { opacity: 0.7 },
   pressed: { opacity: 0.6 },
   // Out of the row, so that the label stays where it is when the spinner comes.
@@ -263,13 +251,19 @@ const styles = StyleSheet.create({
   smallSpinner: { position: 'absolute' },
   label: { ...type.lead, fontWeight: '600' },
   smallLabel: { ...type.body, fontWeight: '600' },
-  mainLabel: { color: colors.accentText },
-  quietLabel: { color: colors.accent },
+  // On glass the words are plain white: the glass carries the colour.
+  plainLabel: { color: colors.text },
   dangerLabel: { color: colors.danger },
   offLabel: { color: colors.dim },
   hidden: { opacity: 0 },
-  card: { backgroundColor: colors.card, borderRadius: radius.card, borderCurve: 'continuous', padding: space.m, gap: space.m },
-  group: { backgroundColor: colors.card, borderRadius: radius.card, borderCurve: 'continuous', overflow: 'hidden' },
+  card: {
+    backgroundColor: colors.card, borderRadius: radius.card, borderCurve: 'continuous', padding: space.m, gap: space.m,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.edge,
+  },
+  group: {
+    backgroundColor: colors.card, borderRadius: radius.card, borderCurve: 'continuous', overflow: 'hidden',
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.edge,
+  },
   // It starts where the words start, as on the iPhone.
   hairline: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line, marginLeft: space.m + TILE + space.m },
   row: { flexDirection: 'row', gap: space.m, paddingHorizontal: space.m, paddingVertical: 14 },

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ElementRef } from 'react';
 import {
-  ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Animated, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 
 import { DoorError, MAX_MESSAGE, type ChatTurn, type Door } from '../door';
@@ -45,6 +45,16 @@ export function Chat(props: {
     };
   }, []);
   const fieldFoot = keys ? space.s : bar.room - space.s;
+  // The lighter piece under the chosen model slides to it.
+  const chosen = Math.max(0, CHAT_MODELS.findIndex((choice) => choice.id === model));
+  const [switchWidth, setSwitchWidth] = useState(0);
+  const step = switchWidth > 0 ? (switchWidth + space.xs) / CHAT_MODELS.length : 0;
+  const at = useRef(new Animated.Value(chosen)).current;
+  useEffect(() => {
+    const slide = Animated.spring(at, { toValue: chosen, speed: 18, bounciness: 6, useNativeDriver: true });
+    slide.start();
+    return () => slide.stop();
+  }, [at, chosen]);
 
   // The chat opens once a dream has started.
   useEffect(() => {
@@ -132,7 +142,19 @@ export function Chat(props: {
 
       <View pointerEvents="box-none" style={styles.top}>
         <Glass style={styles.models}>
-          <View accessibilityRole="radiogroup" accessibilityLabel="Model" style={styles.modelRow}>
+          <View
+            accessibilityRole="radiogroup"
+            accessibilityLabel="Model"
+            style={styles.modelRow}
+            onLayout={(event) => setSwitchWidth(event.nativeEvent.layout.width)}
+          >
+            {step > 0 ? (
+              <Animated.View
+                testID="model-thumb"
+                pointerEvents="none"
+                style={[styles.thumb, { width: step - space.xs, transform: [{ translateX: Animated.multiply(at, step) }] }]}
+              />
+            ) : null}
             {CHAT_MODELS.map((choice) => (
               <Pressable
                 key={choice.id}
@@ -142,7 +164,7 @@ export function Chat(props: {
                   if (model !== choice.id) tick();
                   onModel(choice.id);
                 }}
-                style={[styles.model, model === choice.id && styles.modelOn]}
+                style={styles.model}
               >
                 <Text maxFontSizeMultiplier={2} style={[styles.modelLabel, model === choice.id && styles.modelLabelOn]}>
                   {choice.name}
@@ -205,7 +227,7 @@ const styles = StyleSheet.create({
   modelRow: { flex: 1, flexDirection: 'row', gap: space.xs },
   // One inset inside the glass, so the two curves run together.
   model: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: (SWITCH - 2 * space.xs) / 2 },
-  modelOn: { backgroundColor: 'rgba(255, 255, 255, 0.16)' },
+  thumb: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: (SWITCH - 2 * space.xs) / 2, backgroundColor: 'rgba(255, 255, 255, 0.16)' },
   modelLabel: { ...type.small, color: colors.dim, fontWeight: '600' },
   modelLabelOn: { color: colors.text },
   talk: { paddingTop: space.s + SWITCH + space.m, paddingHorizontal: space.m, gap: space.m },

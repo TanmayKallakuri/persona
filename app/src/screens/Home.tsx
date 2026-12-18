@@ -198,9 +198,13 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
         ) : null}
 
         <Card>
-          <View accessible style={styles.pair}>
-            <Text style={styles.cardTitle}>{dream.title}</Text>
-            <Text style={styles.dim}>{dream.detail}</Text>
+          {/* The light, small and at rest. A dream makes it the whole screen. */}
+          <View style={styles.hero}>
+            <Orb size={148} />
+          </View>
+          <View accessible style={styles.heroWords}>
+            <Text style={styles.heroTitle}>{dream.title}</Text>
+            <Text style={[styles.dim, styles.centered]}>{dream.detail}</Text>
           </View>
           <Button
             label="Start dreaming"
@@ -209,7 +213,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
             disabled={busy !== null || !canStart}
           />
           {!canStart ? (
-            <Text style={styles.dim}>{DREAM_NEEDS}</Text>
+            <Text style={[styles.dim, styles.centered]}>{DREAM_NEEDS}</Text>
           ) : null}
         </Card>
 
@@ -302,6 +306,9 @@ const styles = StyleSheet.create({
   ends: { color: colors.text, ...type.lead, fontWeight: '600', textAlign: 'center' },
   centered: { textAlign: 'center' },
   skip: { marginTop: space.l },
+  hero: { alignItems: 'center', marginTop: -space.xs, marginBottom: -space.s },
+  heroWords: { gap: space.xs, alignItems: 'center' },
+  heroTitle: { color: colors.text, ...type.heading, fontWeight: '700', textAlign: 'center' },
   title: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: 0.4 },
   // A heading in plain words, as the iPhone writes them now: no small capitals.
   section: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, marginLeft: space.xs },

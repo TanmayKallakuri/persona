@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { useState } from 'react';
 
-import { StyleSheet } from 'react-native';
+import { Animated, StyleSheet } from 'react-native';
 
 import { DoorError, type State } from '../src/door';
 import { Chat, type ChatLine } from '../src/screens/Chat';
@@ -159,15 +159,24 @@ test('the person\'s words stand in a bubble and Persona\'s are plain text', asyn
   }
 });
 
-test('the model the person picked is the lighter one of the three', async () => {
+test('a lighter piece slides under the model the person picked', async () => {
+  const spring = jest.spyOn(Animated, 'spring');
   const { Holder } = setUp();
   await render(<Holder />);
   await screen.findByLabelText('Message');
   const radios = screen.getAllByRole('radio');
   expect(radios).toHaveLength(CHAT_MODELS.length);
-  expect(look(radios[0]).backgroundColor).toBe('rgba(255, 255, 255, 0.16)');
-  expect(look(radios[1]).backgroundColor).toBeUndefined();
+  // Until the switch knows how wide it is there is no piece to place.
+  expect(screen.queryByTestId('model-thumb', { includeHiddenElements: true })).toBeNull();
+  await fireEvent(screen.getByLabelText('Model'), 'layout', { nativeEvent: { layout: { width: 300, height: 36, x: 0, y: 0 } } });
+  const thumb = screen.getByTestId('model-thumb', { includeHiddenElements: true });
+  // Three equal pieces with a small gap between: (300 + 4) / 3 each step, less the gap.
+  expect(look(thumb)).toMatchObject({ position: 'absolute', backgroundColor: 'rgba(255, 255, 255, 0.16)' });
+  expect(look(thumb).width).toBeCloseTo((300 + 4) / 3 - 4);
+  expect(thumb).toHaveProp('pointerEvents', 'none');
+  expect(spring.mock.calls.at(-1)?.[1]).toMatchObject({ toValue: 0, useNativeDriver: true });
   await fireEvent.press(radios[1]);
-  expect(look(screen.getAllByRole('radio')[1]).backgroundColor).toBe('rgba(255, 255, 255, 0.16)');
-  expect(look(screen.getAllByRole('radio')[0]).backgroundColor).toBeUndefined();
+  expect(spring.mock.calls.at(-1)?.[1]).toMatchObject({ toValue: 1, useNativeDriver: true });
+  expect(screen.getAllByRole('radio')[1]).toBeSelected();
+  spring.mockRestore();
 });

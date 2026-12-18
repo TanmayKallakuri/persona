@@ -35,3 +35,13 @@ test('an iPhone from before the glass gets a blur, clipped to the shape it is gi
   expect(clipped).toContainEqual(expect.objectContaining({ height: 64, borderRadius: 32 }));
   expect(screen.getByText('Home')).toBeOnTheScreen();
 });
+
+test('on an iPhone from before the glass the main button is its plain colour', async () => {
+  jest.spyOn(AccessibilityInfo, 'isReduceTransparencyEnabled').mockResolvedValue(false);
+  await render(
+    <Glass tint="#6d7cff" style={{ height: 50, borderRadius: 25 }}>
+      <Text>Start dreaming</Text>
+    </Glass>,
+  );
+  expect(StyleSheet.flatten(screen.getByText('Start dreaming').parent!.props.style)).toMatchObject({ backgroundColor: '#6d7cff', height: 50, borderRadius: 25 });
+});
