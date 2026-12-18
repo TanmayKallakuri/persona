@@ -558,7 +558,7 @@ class Plaid(unittest.TestCase):
         for user in (one, two):
             self.db.execute("select inserted from public.ingest_events(%s, 'plaid', null, %s::jsonb)", (user, json.dumps([self.bought("transaction-a001")])))
         self.db.execute("reset role")
-        text = (MIGRATIONS / "PENDING_step_ay_plaid_read.sql").read_text(encoding="utf-8")
+        text = (MIGRATIONS / "20261218224037_step_ay_plaid_read.sql").read_text(encoding="utf-8")
         start = text.index("insert into public.plaid_transactions (user_id, site, transaction_id, item_id, institution, event_id)\nselect")
         self.db.execute(text[start : text.index(";", start)])
         # One bank: the event is named, with the bank it came from. Two: it is not, yet.
