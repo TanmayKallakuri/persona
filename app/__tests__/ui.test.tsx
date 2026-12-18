@@ -53,7 +53,10 @@ test('a button that is neither can be pressed', async () => {
   expect(button).not.toBeBusy();
 });
 
-test('a button that is off goes grey, whatever its kind, and is not made see-through', async () => {
+/** The glass a button is made of: what the pressed part sits in. */
+const glassOf = (button: Drawn) => button.parent!;
+
+test('a button that is off loses its colour, whatever its kind, and is not made see-through', async () => {
   await render(
     <>
       <Button label="Main" onPress={() => undefined} disabled />
@@ -62,13 +65,15 @@ test('a button that is off goes grey, whatever its kind, and is not made see-thr
     </>,
   );
   for (const name of ['Main', 'Quiet', 'Danger']) {
-    expect(look(screen.getByRole('button', { name }))).toMatchObject({ backgroundColor: colors.fill });
-    expect(look(screen.getByRole('button', { name })).opacity).toBeUndefined();
+    const button = screen.getByRole('button', { name });
+    // Still glass, with no tint: glass that comes and goes is drawn worse each time.
+    expect(glassOf(button).props.tintColor).toBeUndefined();
+    expect(look(button).opacity).toBeUndefined();
     expect(look(screen.getByText(name)).color).toBe(colors.dim);
   }
 });
 
-test('one kind of button is filled with the colour, and the other two are grey with their words in colour', async () => {
+test('every button is a capsule of glass, and only the main one is tinted', async () => {
   await render(
     <>
       <Button label="Main" onPress={() => undefined} />
@@ -76,19 +81,24 @@ test('one kind of button is filled with the colour, and the other two are grey w
       <Button label="Danger" onPress={() => undefined} kind="danger" />
     </>,
   );
-  expect(look(screen.getByRole('button', { name: 'Main' }))).toMatchObject({ backgroundColor: colors.accent, minHeight: CONTROL_HEIGHT });
-  expect(look(screen.getByRole('button', { name: 'Quiet' })).backgroundColor).toBe(colors.fill);
-  // Deleting is never the filled button.
-  expect(look(screen.getByRole('button', { name: 'Danger' })).backgroundColor).toBe(colors.fill);
-  expect(look(screen.getByText('Main')).color).toBe(colors.accentText);
-  expect(look(screen.getByText('Quiet')).color).toBe(colors.accent);
+  expect(glassOf(screen.getByRole('button', { name: 'Main' })).props.tintColor).toBe(colors.accent);
+  // Deleting is never the tinted button.
+  expect(glassOf(screen.getByRole('button', { name: 'Quiet' })).props.tintColor).toBeUndefined();
+  expect(glassOf(screen.getByRole('button', { name: 'Danger' })).props.tintColor).toBeUndefined();
+  // On glass the words are white. Only deleting says so in red.
+  expect(look(screen.getByText('Main')).color).toBe(colors.text);
+  expect(look(screen.getByText('Quiet')).color).toBe(colors.text);
   expect(look(screen.getByText('Danger')).color).toBe(colors.danger);
   for (const name of ['Main', 'Quiet', 'Danger']) {
-    const button = look(screen.getByRole('button', { name }));
-    expect(button.opacity).toBeUndefined();
-    // A capsule: the corners are half the height.
-    expect(button.borderRadius).toBe(CONTROL_HEIGHT / 2);
-    expect(button.borderWidth).toBeUndefined();
+    const button = screen.getByRole('button', { name });
+    expect(look(button).opacity).toBeUndefined();
+    // The glass has the shape: a capsule, its corners half its height. It answers a touch.
+    expect(look(glassOf(button))).toMatchObject({ minHeight: CONTROL_HEIGHT, borderRadius: CONTROL_HEIGHT / 2 });
+    expect(glassOf(button).props.isInteractive).toBe(true);
+    // What is pressed is as tall as the glass and does not grow to fill: left to, it
+    // stretched the glass down the screen.
+    expect(look(button)).toMatchObject({ minHeight: CONTROL_HEIGHT });
+    expect(look(button).flex).toBeUndefined();
   }
 });
 
@@ -98,7 +108,8 @@ test('a small button shows fewer words, says them all to a screen reader, and ca
   const button = screen.getByRole('button', { name: 'Connect Google' });
   expect(screen.getByText('Connect')).toBeOnTheScreen();
   expect(screen.queryByText('Connect Google')).toBeNull();
-  expect(look(button)).toMatchObject({ minHeight: 34, borderRadius: 17 });
+  expect(look(glassOf(button))).toMatchObject({ minHeight: 34, borderRadius: 17, alignSelf: 'center' });
+  expect(look(button)).toMatchObject({ minHeight: 34 });
   // 34 high and 6 more each way: Apple's 44.
   expect(button).toHaveProp('hitSlop', 6);
   await fireEvent.press(button);
@@ -122,10 +133,11 @@ test('a busy button keeps its colours, and its spinner stands outside the row so
     </>,
   );
   const main = screen.getByRole('button', { name: 'Main' });
-  expect(look(main)).toMatchObject({ backgroundColor: colors.accent, opacity: 0.7 });
+  expect(look(main)).toMatchObject({ opacity: 0.7 });
+  expect(glassOf(main).props.tintColor).toBe(colors.accent);
   expect(look(screen.getByText('Main')).color).toBe(colors.accentText);
   const danger = screen.getByRole('button', { name: 'Danger' });
-  expect(look(danger)).toMatchObject({ backgroundColor: colors.fill, opacity: 0.7 });
+  expect(look(danger)).toMatchObject({ opacity: 0.7 });
   expect(look(screen.getByText('Danger')).color).toBe(colors.danger);
   // The spinner is the button's first child, before the label.
   for (const button of [main, danger]) {
@@ -162,7 +174,7 @@ test('a card keeps its parts a full step apart, and sizes come from the one scal
     </Card>,
   );
   expect(look(screen.getByText('Amazon').parent!)).toMatchObject({ gap: space.m, padding: space.m, borderRadius: radius.card });
-  expect(look(screen.getByRole('button'))).toMatchObject({ minHeight: CONTROL_HEIGHT, borderRadius: radius.control });
+  expect(look(glassOf(screen.getByRole('button')))).toMatchObject({ minHeight: CONTROL_HEIGHT, borderRadius: radius.control });
   expect(look(screen.getByText('Connect Amazon'))).toMatchObject({ ...type.lead, fontWeight: '600' });
   expect(look(screen.getByRole('alert'))).toMatchObject({ ...type.body, color: colors.danger });
 });
@@ -295,7 +307,7 @@ test('the glass holds what is put in it, and is a plain surface for someone who 
   );
   expect(screen.getByText('Home')).toBeOnTheScreen();
   expect(look(screen.getByText('Home').parent!).backgroundColor).toBeUndefined();
-  screen.unmount();
+  await screen.unmount();
 
   asked.mockResolvedValue(true);
   await render(
@@ -304,5 +316,15 @@ test('the glass holds what is put in it, and is a plain surface for someone who 
     </Glass>,
   );
   await screen.findByText('Home');
-  expect(look(screen.getByText('Home').parent!)).toMatchObject({ backgroundColor: colors.card, height: 64 });
+  expect(look(screen.getByText('Home').parent!)).toMatchObject({ backgroundColor: colors.solid, height: 64 });
+  await screen.unmount();
+
+  // The tinted glass of the main button becomes its plain colour.
+  await render(
+    <Glass tint={colors.accent} style={{ height: 50 }}>
+      <Text>Start dreaming</Text>
+    </Glass>,
+  );
+  await screen.findByText('Start dreaming');
+  expect(look(screen.getByText('Start dreaming').parent!)).toMatchObject({ backgroundColor: colors.accent, height: 50 });
 });

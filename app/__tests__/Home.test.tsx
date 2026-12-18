@@ -4,12 +4,14 @@ import { AccessibilityInfo, Animated } from 'react-native';
 import { DoorError, type Door, type State, type ChatTurn } from '../src/door';
 import type { GoogleOutcome } from '../src/google';
 import { Home } from '../src/screens/Home';
+import { type } from '../src/theme';
 import * as ui from '../src/ui';
 
 jest.mock('../src/Orb', () => ({
-  Orb: () => {
+  // A stand-in that keeps the size it was asked for.
+  Orb: ({ size = 280 }: { size?: number }) => {
     const { View } = jest.requireActual('react-native');
-    return <View testID="orb" />;
+    return <View testID="orb" style={{ width: size, height: size }} />;
   },
 }));
 
@@ -654,6 +656,18 @@ test('an error is said to a screen reader, on the resting screen and on the drea
     'Dreaming',
     'No connection. Check the internet and try again.',
   ]);
+});
+
+test('the light is on the resting screen too, small, above what the last dream did', async () => {
+  const { door, ended } = setUp();
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.getByTestId('orb')).toHaveStyle({ width: 148, height: 148 });
+  // The dream's two lines sit under it, in the middle.
+  expect(screen.getByText('No dream yet')).toHaveStyle({ ...type.heading, fontWeight: '700', textAlign: 'center' });
+  expect(screen.getByText('No dream yet').parent).toHaveStyle({ alignItems: 'center' });
+  // A dream makes the light the whole screen.
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(screen.getByTestId('orb')).toHaveStyle({ width: 280, height: 280 });
 });
 
 test('the titles are headings, and a site is read with its status as one thing', async () => {
