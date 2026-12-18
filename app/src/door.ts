@@ -42,7 +42,7 @@ export type DoorCode =
   | 'not_approved'
   | 'site_stopped'
   | 'one_dream_a_day'
-  | 'no_site_signed_in'
+  | 'dream_needs_google'
   | 'google_failed'
   | 'bank_failed'
   | 'no_dream_yet'
@@ -107,7 +107,7 @@ export function codeOf(message: unknown, code?: unknown, status?: unknown): Door
   if (text.includes('not approved')) return 'not_approved';
   if (text.includes('site is stopped')) return 'site_stopped';
   if (text.includes('less than a day ago')) return 'one_dream_a_day';
-  if (text.includes('no site is signed in')) return 'no_site_signed_in';
+  if (text.includes('google is not connected')) return 'dream_needs_google';
   if (text.includes('network request failed') || text.includes('failed to fetch')) return 'offline';
   return 'unknown';
 }
