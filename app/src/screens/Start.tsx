@@ -56,11 +56,11 @@ export function Start({ auth, notice }: { auth: Pick<Auth, 'start'>; notice: str
 const styles = StyleSheet.create({
   screen: { flexGrow: 1, padding: space.l, justifyContent: 'center', gap: space.xl },
   top: { gap: space.s },
-  name: { ...type.title, color: colors.text, fontWeight: '700', letterSpacing: -0.5 },
+  name: { ...type.title, color: colors.text, fontWeight: '700', letterSpacing: 0.4 },
   lede: { ...type.lead, color: colors.dim },
   // As tall as an error line, the gap and a button, so that swapping the spinner for them
   // does not make the block jump.
-  form: { gap: space.m, minHeight: 87 },
+  form: { gap: space.m, minHeight: 86 },
   notice: { ...type.lead, color: colors.text },
   // On the same left edge as the text.
   spinner: { alignSelf: 'flex-start' },

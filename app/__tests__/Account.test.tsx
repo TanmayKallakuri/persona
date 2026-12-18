@@ -76,7 +76,7 @@ test('the screen and both cards have a heading, and the sizes come from the scal
     expect(title.parent?.children[1]).toHaveStyle({ ...type.body, color: colors.dim });
   }
   expect(screen.getByLabelText(ASK)).toHaveStyle({
-    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, borderWidth: 1, borderColor: colors.dim,
+    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, backgroundColor: colors.fill,
   });
 });
 

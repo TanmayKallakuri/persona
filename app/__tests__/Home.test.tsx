@@ -178,7 +178,7 @@ test('while a dream runs the screen is the dream: the light, the time left, and 
   expect(screen.getByText('Dreaming')).toBeOnTheScreen();
   expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
   expect(screen.getByText('0 of 1 site read. You can close the app.')).toBeOnTheScreen();
-  expect(screen.queryByText('Your sites')).toBeNull();
+  expect(screen.queryByText('Your Sites')).toBeNull();
   expect(screen.queryByText('Amazon')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
 });
@@ -355,7 +355,7 @@ test('no connection is said, and nothing made up is shown', async () => {
   // The screen does not know the dream or the sites, so it says nothing about either.
   expect(screen.queryByRole('button', { name: 'Start dreaming' })).toBeNull();
   expect(screen.queryByText('No dream yet')).toBeNull();
-  expect(screen.queryByText('Your sites')).toBeNull();
+  expect(screen.queryByText('Your Sites')).toBeNull();
   expect(screen.queryByLabelText('Loading')).toBeNull();
   // The one thing to tap is the way to read again.
   expect(screen.getAllByRole('button')).toHaveLength(1);
@@ -498,7 +498,7 @@ test('before the first reply the screen only waits: it does not say there is no 
   expect(screen.getByText('Persona')).toBeOnTheScreen();
   expect(screen.getByLabelText('Loading')).toBeOnTheScreen();
   expect(screen.queryByText('No dream yet')).toBeNull();
-  expect(screen.queryByText('Your sites')).toBeNull();
+  expect(screen.queryByText('Your Sites')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
   expect(screen.queryByRole('alert')).toBeNull();
   // One spinner, not two: the pull's own stays away during the first read.
@@ -547,7 +547,7 @@ test('a first read that failed shows the error and a way to try again, which rea
   expect(pulling()).toBe(false);
   await second.answer(RESTING);
   expect(screen.getByText('Amazon')).toBeOnTheScreen();
-  expect(screen.getByText('Your sites')).toBeOnTheScreen();
+  expect(screen.getByText('Your Sites')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   expect(screen.queryByLabelText('Loading')).toBeNull();
@@ -659,17 +659,16 @@ test('an error is said to a screen reader, on the resting screen and on the drea
 test('the titles are headings, and a site is read with its status as one thing', async () => {
   const { door, ended } = setUp();
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  expect(screen.getAllByRole('header').map((heading) => heading.props.children)).toEqual(['Persona', 'Your accounts', 'Your sites']);
+  expect(screen.getAllByRole('header').map((heading) => heading.props.children)).toEqual(['Persona', 'Your Accounts', 'Your Sites']);
   // Name and status share one stop. The card itself is not one, or its button could not be reached.
-  const pairs = [
-    ['No dream yet', 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.'],
-    ['Amazon', 'Signed in'],
-    ['eBay', 'Not connected'],
-  ];
-  for (const [name, status] of pairs) {
-    const pair = screen.getByText(name).parent!;
-    expect(pair.props.accessible).toBe(true);
-    expect(inside(pair)).toEqual([name, status]);
+  const dream = screen.getByText('No dream yet').parent!;
+  expect(dream.props.accessible).toBe(true);
+  expect(inside(dream)).toEqual(['No dream yet', 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.']);
+  // In a row the button stands between the two lines, so the name says both and the
+  // status is no stop of its own.
+  for (const [name, status] of [['Amazon', 'Signed in'], ['eBay', 'Not connected']]) {
+    expect(screen.getByText(name)).toHaveProp('accessibilityLabel', `${name}. ${status}`);
+    expect(screen.getByText(status)).toHaveProp('accessible', false);
   }
   expect(screen.getByRole('button', { name: 'Connect eBay' })).toBeEnabled();
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));

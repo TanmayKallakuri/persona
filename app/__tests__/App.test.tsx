@@ -554,15 +554,21 @@ test('the open tab says it is selected and the other does not, before and after 
   expect(screen.getByRole('tab', { name: 'Account' })).not.toBeSelected();
 });
 
-test('the open tab is marked by a line and a colour, and the other tab keeps the room for the line', async () => {
+test('the open tab is tinted and stands on a lighter pill, and each tab is a symbol over its word', async () => {
   setUp();
   await render(<App />);
+  const pill = { backgroundColor: 'rgba(255, 255, 255, 0.12)' };
   const shown = (name: string, on: boolean) => {
     const tab = screen.getByRole('tab', { name });
-    expect(tab).toHaveStyle({ minHeight: CONTROL_HEIGHT, borderTopWidth: 2, borderTopColor: on ? colors.accent : 'transparent' });
+    if (on) expect(tab).toHaveStyle(pill);
+    else expect(tab).not.toHaveStyle(pill);
     const label = within(tab).getByText(name);
-    expect(label).toHaveStyle({ ...type.body, fontWeight: '600', color: on ? colors.accent : colors.dim });
-    expect(label).toHaveProp('maxFontSizeMultiplier', 3);
+    expect(label).toHaveStyle({ ...type.tiny, fontWeight: '600', color: on ? colors.accent : colors.text });
+    // The bar is a fixed height: its words grow a little and no further.
+    expect(label).toHaveProp('maxFontSizeMultiplier', 1.5);
+    // The symbol comes first and takes the colour of the word.
+    const [symbol] = tab.children;
+    expect(typeof symbol === 'string' ? {} : symbol.props).toMatchObject({ tintColor: on ? colors.accent : colors.text });
   };
   shown('Home', true);
   shown('Account', false);

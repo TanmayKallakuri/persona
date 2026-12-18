@@ -5,9 +5,9 @@ import { DoorError, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
 import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
-import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
+import { Button, Card, FadeIn, Group, Problem, Row, useBar, Waiting } from '../ui';
 import {
-  bankLabel, bankLine, canStartDream, connectLabel, DREAM_NEEDS, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, connectLabel, DREAM_NEEDS, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
   siteName, statusLine, welcomeLines,
 } from '../words';
 
@@ -26,6 +26,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
 }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // The bar floats over the foot of the screen: the last line stops above it.
+  const foot = { paddingBottom: useBar().room };
   // What is being done: a site key, 'dream', 'google', 'bank' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
   const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
@@ -139,7 +141,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // While a dream runs the screen is the dream: there is nothing for the user to do.
   if (dreaming && state?.dream) {
     return (
-      <ScrollView testID="home" contentContainerStyle={styles.dreaming} refreshControl={refresh}>
+      <ScrollView testID="home" contentContainerStyle={[styles.dreaming, foot]} refreshControl={refresh}>
         <FadeIn ms={600} style={styles.dreamingBody}>
           <Orb />
           <Text accessibilityRole="header" style={styles.dreamingTitle}>{dream.title}</Text>
@@ -148,7 +150,9 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
           <Problem text={problem} />
           {/* A test account only: a founder ends the dream to try something else. */}
           {state.testing ? (
-            <Button label="Skip dreaming" onPress={skipDream} busy={busy === 'skip'} disabled={busy !== null} kind="quiet" />
+            <View style={styles.skip}>
+              <Button label="Skip dreaming" onPress={skipDream} busy={busy === 'skip'} disabled={busy !== null} kind="quiet" small />
+            </View>
           ) : null}
         </FadeIn>
       </ScrollView>
@@ -157,7 +161,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // Until the first state has come the screen says nothing about dreams or sites: it does not know.
   if (state === null) {
     return (
-      <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
+      <ScrollView testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
         <Text accessibilityRole="header" style={styles.title}>Persona</Text>
         {busy === 'refresh' ? (
           <Waiting label="Loading" />
@@ -175,7 +179,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // After a finished dream the screen greets the user and says where things stand.
   const welcome = welcomeLines(state.name, state.dream, state.testing === true);
   return (
-    <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
+    <ScrollView testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
@@ -209,78 +213,99 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
           ) : null}
         </Card>
 
-        <Text accessibilityRole="header" style={styles.section}>Your accounts</Text>
-        <Card>
-          <View accessible style={styles.pair}>
-            <Text style={styles.cardTitle}>Google</Text>
-            <Text style={[styles.dim, state.google.status === 'connected' && styles.good]}>{googleLine(state.google)}</Text>
-          </View>
-          {googleLabel(state.google) ? (
-            <Button
-              label={googleLabel(state.google)!}
-              onPress={google}
-              busy={busy === 'google'}
-              disabled={busy !== null}
-              kind="quiet"
-            />
-          ) : null}
-        </Card>
-        <Card>
-          <View accessible style={styles.pair}>
-            <Text style={styles.cardTitle}>Bank</Text>
-            <Text style={[styles.dim, state.bank.status === 'connected' && styles.good]}>{bankLine(state.bank)}</Text>
-          </View>
-          {bankLabel(state.bank) ? (
-            <Button
-              label={bankLabel(state.bank)!}
-              onPress={bank}
-              busy={busy === 'bank'}
-              disabled={busy !== null}
-              kind="quiet"
-            />
-          ) : null}
-        </Card>
+        <Text accessibilityRole="header" style={styles.section}>Your Accounts</Text>
+        <Group>
+          <Row
+            icon="envelope.fill"
+            tile={TILES.google}
+            title="Google"
+            detail={googleLine(state.google)}
+            good={state.google.status === 'connected'}
+          >
+            {googleLabel(state.google) ? (
+              <Button
+                label={googleLabel(state.google)!}
+                brief={briefLabel(googleLabel(state.google)!)}
+                onPress={google}
+                busy={busy === 'google'}
+                disabled={busy !== null}
+                kind="quiet"
+                small
+              />
+            ) : null}
+          </Row>
+          <Row
+            icon="building.columns.fill"
+            tile={TILES.bank}
+            title="Bank"
+            detail={bankLine(state.bank)}
+            good={state.bank.status === 'connected'}
+          >
+            {bankLabel(state.bank) ? (
+              <Button
+                label={bankLabel(state.bank)!}
+                brief={briefLabel(bankLabel(state.bank)!)}
+                onPress={bank}
+                busy={busy === 'bank'}
+                disabled={busy !== null}
+                kind="quiet"
+                small
+              />
+            ) : null}
+          </Row>
+        </Group>
 
-        <Text accessibilityRole="header" style={styles.section}>Your sites</Text>
+        <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
         {state.sites.length === 0 ? (
           <Text style={styles.dim}>No sites are available yet.</Text>
         ) : (
-          state.sites.map((site) => (
-            <Card key={site.site}>
-              <View accessible style={styles.pair}>
-                <Text style={styles.cardTitle}>{siteName(site.site)}</Text>
-                <Text style={[styles.dim, site.status === 'signed_in' && !site.paused && styles.good]}>{statusLine(site)}</Text>
-              </View>
-              {connectLabel(site) ? (
-                <Button
-                  label={connectLabel(site)!}
-                  onPress={() => connect(site)}
-                  busy={busy === site.site}
-                  disabled={busy !== null}
-                  kind="quiet"
-                />
-              ) : null}
-            </Card>
-          ))
+          <Group>
+            {state.sites.map((site) => (
+              <Row
+                key={site.site}
+                icon="bag.fill"
+                tile={TILES.site}
+                title={siteName(site.site)}
+                detail={statusLine(site)}
+                good={site.status === 'signed_in' && !site.paused}
+              >
+                {connectLabel(site) ? (
+                  <Button
+                    label={connectLabel(site)!}
+                    brief={briefLabel(connectLabel(site)!)}
+                    onPress={() => connect(site)}
+                    busy={busy === site.site}
+                    disabled={busy !== null}
+                    kind="quiet"
+                    small
+                  />
+                ) : null}
+              </Row>
+            ))}
+          </Group>
         )}
       </FadeIn>
     </ScrollView>
   );
 }
 
+// The colour of each row's tile, from the iPhone's own palette.
+const TILES = { google: '#0a84ff', bank: '#30d158', site: '#ff9f0a' };
+
 const styles = StyleSheet.create({
   // It fills the screen, so that the spinner of the first read sits in the middle of what is left.
-  content: { flexGrow: 1, padding: space.l, gap: space.m },
+  content: { flexGrow: 1, paddingHorizontal: space.l, paddingTop: space.s, gap: space.m },
   rest: { gap: space.m },
   dreaming: { flexGrow: 1, padding: space.l, justifyContent: 'center' },
   dreamingBody: { alignItems: 'center', gap: space.s },
-  dreamingTitle: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: -0.5, marginTop: space.m, textAlign: 'center' },
-  ends: { color: colors.accent, ...type.lead, fontWeight: '600', textAlign: 'center' },
+  dreamingTitle: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, textAlign: 'center' },
+  ends: { color: colors.text, ...type.lead, fontWeight: '600', textAlign: 'center' },
   centered: { textAlign: 'center' },
-  title: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: -0.5 },
-  section: { color: colors.dim, ...type.small, fontWeight: '600', letterSpacing: 0.6, textTransform: 'uppercase', marginTop: space.s },
+  skip: { marginTop: space.l },
+  title: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: 0.4 },
+  // A heading in plain words, as the iPhone writes them now: no small capitals.
+  section: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, marginLeft: space.xs },
   pair: { gap: space.xs },
   cardTitle: { color: colors.text, ...type.lead, fontWeight: '600' },
   dim: { color: colors.dim, ...type.body },
-  good: { color: colors.good },
 });

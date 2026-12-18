@@ -15,8 +15,8 @@ function around(element: Element, fits: (at: Element) => boolean): Element | nul
 }
 
 /** The block that holds the spinner, or the error and its button. It is one error line,
- * the gap and a button tall: 21 + 16 + 50. */
-const block = (element: Element) => around(element, (at) => StyleSheet.flatten(at.props.style)?.minHeight === 87);
+ * the gap and a button tall: 20 + 16 + 50. */
+const block = (element: Element) => around(element, (at) => StyleSheet.flatten(at.props.style)?.minHeight === 86);
 
 const setUp = (...replies: (string | null)[]) => {
   const start = jest.fn(async (): Promise<string | null> => null);
@@ -74,7 +74,7 @@ test('the spinner stands on the left edge of the text, and an error with its but
   await render(<Start auth={auth} notice={null} />);
   const spinner = screen.getByLabelText('Starting');
   expect(spinner).toHaveStyle({ alignSelf: 'flex-start' });
-  expect(block(spinner)).toHaveStyle({ minHeight: 87, gap: space.m });
+  expect(block(spinner)).toHaveStyle({ minHeight: 86, gap: space.m });
 });
 
 test('the block keeps its height when the spinner gives way to an error and a button', async () => {

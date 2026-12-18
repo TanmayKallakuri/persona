@@ -1,8 +1,11 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { useState } from 'react';
 
+import { StyleSheet } from 'react-native';
+
 import { DoorError, type State } from '../src/door';
 import { Chat, type ChatLine } from '../src/screens/Chat';
+import { colors, radius, type } from '../src/theme';
 import { CHAT_GREETING, CHAT_LOCKED, CHAT_MODELS, CHAT_NOTED } from '../src/words';
 
 const NO_DREAM: State = {
@@ -119,4 +122,52 @@ test('a state that could not be read says so and asks nothing of the chat', asyn
   expect(screen.getByText('Persona could not confirm your account. Try again.')).toBeOnTheScreen();
   expect(ended).toHaveBeenCalledTimes(1);
   expect(door.chat).not.toHaveBeenCalled();
+});
+
+/** The styles an element ends up with, as one object. */
+const look = (element: { props: { style?: unknown } }) => {
+  const style = element.props.style;
+  return StyleSheet.flatten((typeof style === 'function' ? style({ pressed: false }) : style) as never) as Record<string, unknown>;
+};
+
+test('the send button is round, grey with nothing to send and the one filled thing when there is', async () => {
+  const { Holder } = setUp();
+  await render(<Holder />);
+  await screen.findByLabelText('Message');
+  const send = () => screen.getByRole('button', { name: 'Send' });
+  expect(send()).toBeDisabled();
+  expect(look(send())).toMatchObject({ width: 36, height: 36, borderRadius: 18, backgroundColor: colors.fill });
+  // 36 across and 6 more each way: Apple's 44, and then some.
+  expect(send()).toHaveProp('hitSlop', 6);
+  await fireEvent.changeText(screen.getByLabelText('Message'), '  ');
+  expect(send()).toBeDisabled();
+  await fireEvent.changeText(screen.getByLabelText('Message'), 'I run on Sundays.');
+  expect(send()).toBeEnabled();
+  expect(look(send())).toMatchObject({ backgroundColor: colors.accent });
+});
+
+test('the person\'s words stand in a bubble and Persona\'s are plain text', async () => {
+  const { Holder } = setUp();
+  await render(<Holder />);
+  await screen.findByLabelText('Message');
+  await say('I run on Sundays.');
+  await screen.findByText('Good habit.');
+  expect(look(screen.getByText('I run on Sundays.'))).toMatchObject({ ...type.lead, backgroundColor: colors.raised, borderRadius: radius.bubble });
+  for (const words of [CHAT_GREETING, 'Good habit.']) {
+    expect(look(screen.getByText(words))).toMatchObject({ ...type.lead, color: colors.text });
+    expect(look(screen.getByText(words)).backgroundColor).toBeUndefined();
+  }
+});
+
+test('the model the person picked is the lighter one of the three', async () => {
+  const { Holder } = setUp();
+  await render(<Holder />);
+  await screen.findByLabelText('Message');
+  const radios = screen.getAllByRole('radio');
+  expect(radios).toHaveLength(CHAT_MODELS.length);
+  expect(look(radios[0]).backgroundColor).toBe('rgba(255, 255, 255, 0.16)');
+  expect(look(radios[1]).backgroundColor).toBeUndefined();
+  await fireEvent.press(radios[1]);
+  expect(look(screen.getAllByRole('radio')[1]).backgroundColor).toBe('rgba(255, 255, 255, 0.16)');
+  expect(look(screen.getAllByRole('radio')[0]).backgroundColor).toBeUndefined();
 });

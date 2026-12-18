@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type ElementRef } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+} from 'react-native';
 
 import { DoorError, MAX_MESSAGE, type ChatTurn, type Door } from '../door';
-import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
-import { Button, Problem, Waiting } from '../ui';
+import { colors, radius, space, type } from '../theme';
+import { Glass, Icon, Problem, tap, tick, useBar, Waiting } from '../ui';
 import { CHAT_GREETING, CHAT_LOCKED, CHAT_MODELS, CHAT_NOTED, errorLine } from '../words';
 
 /** One line as the screen keeps it. `noted`: the backend kept something from the message
@@ -29,6 +31,20 @@ export function Chat(props: {
   const ended = useRef(props.onSessionEnded);
   ended.current = props.onSessionEnded;
   const list = useRef<ElementRef<typeof ScrollView>>(null);
+  const bar = useBar();
+  // The field floats over the talk, above the bar. With the keyboard up the bar is under
+  // it, and the field sits on the keyboard.
+  const [keys, setKeys] = useState(false);
+  const [fieldHeight, setFieldHeight] = useState(FIELD);
+  useEffect(() => {
+    const up = Keyboard.addListener('keyboardWillShow', () => setKeys(true));
+    const down = Keyboard.addListener('keyboardWillHide', () => setKeys(false));
+    return () => {
+      up.remove();
+      down.remove();
+    };
+  }, []);
+  const fieldFoot = keys ? space.s : bar.room - space.s;
 
   // The chat opens once a dream has started.
   useEffect(() => {
@@ -51,6 +67,7 @@ export function Chat(props: {
   async function send() {
     const message = typed.trim();
     if (busy || message.length < 1) return;
+    tap();
     const before = lines;
     const said: ChatLine[] = [...before, { role: 'user', text: message }];
     setBusy(true);
@@ -84,27 +101,15 @@ export function Chat(props: {
     );
   }
 
+  const empty = typed.trim().length < 1;
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <View accessibilityRole="radiogroup" accessibilityLabel="Model" style={styles.models}>
-        {CHAT_MODELS.map((choice) => (
-          <Pressable
-            key={choice.id}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: model === choice.id }}
-            onPress={() => onModel(choice.id)}
-            style={[styles.model, model === choice.id && styles.modelOn]}
-          >
-            <Text maxFontSizeMultiplier={2} style={[styles.modelLabel, model === choice.id && styles.modelLabelOn]}>
-              {choice.name}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+      {/* The talk fills the screen and scrolls under the two pieces of glass. */}
       <ScrollView
         ref={list}
         style={styles.grow}
-        contentContainerStyle={styles.talk}
+        contentContainerStyle={[styles.talk, { paddingBottom: fieldFoot + fieldHeight + space.m }]}
+        keyboardDismissMode="interactive"
         onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })}
       >
         <Text maxFontSizeMultiplier={3} style={[styles.line, styles.theirs]}>
@@ -124,48 +129,105 @@ export function Chat(props: {
         ))}
         {busy ? <Waiting label="Persona is answering" /> : null}
       </ScrollView>
-      <Problem text={problem} />
-      <View style={styles.entry}>
-        <TextInput
-          accessibilityLabel="Message"
-          value={typed}
-          onChangeText={setTyped}
-          editable={!busy}
-          multiline
-          maxLength={MAX_MESSAGE}
-          placeholder="Message"
-          placeholderTextColor={colors.dim}
-          style={styles.input}
-        />
-        <Button label="Send" onPress={() => void send()} disabled={busy || typed.trim().length < 1} busy={busy} />
+
+      <View pointerEvents="box-none" style={styles.top}>
+        <Glass style={styles.models}>
+          <View accessibilityRole="radiogroup" accessibilityLabel="Model" style={styles.modelRow}>
+            {CHAT_MODELS.map((choice) => (
+              <Pressable
+                key={choice.id}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: model === choice.id }}
+                onPress={() => {
+                  if (model !== choice.id) tick();
+                  onModel(choice.id);
+                }}
+                style={[styles.model, model === choice.id && styles.modelOn]}
+              >
+                <Text maxFontSizeMultiplier={2} style={[styles.modelLabel, model === choice.id && styles.modelLabelOn]}>
+                  {choice.name}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </Glass>
+      </View>
+
+      <View pointerEvents="box-none" style={[styles.foot, { bottom: fieldFoot }]}>
+        <Problem text={problem} />
+        <Glass style={styles.entry}>
+          <View style={styles.entryRow} onLayout={(event) => setFieldHeight(event.nativeEvent.layout.height)}>
+            <TextInput
+              accessibilityLabel="Message"
+              value={typed}
+              onChangeText={setTyped}
+              editable={!busy}
+              multiline
+              maxLength={MAX_MESSAGE}
+              placeholder="Message"
+              placeholderTextColor={colors.dim}
+              style={styles.input}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Send"
+              accessibilityState={{ disabled: busy || empty, busy }}
+              disabled={busy || empty}
+              hitSlop={6}
+              onPress={() => void send()}
+              style={({ pressed }) => [styles.send, empty && !busy && styles.sendOff, pressed && styles.pressed]}
+            >
+              {busy ? (
+                <ActivityIndicator color={colors.accentText} />
+              ) : (
+                <Icon name="arrow.up" size={17} color={empty ? colors.dim : colors.accentText} />
+              )}
+            </Pressable>
+          </View>
+        </Glass>
       </View>
     </KeyboardAvoidingView>
   );
 }
+
+// The field with one line in it, and the round button that fits inside it.
+const FIELD = 48;
+const SEND = 36;
+const SWITCH = 44;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   grow: { flex: 1 },
   locked: { flex: 1, padding: space.l, justifyContent: 'center' },
   lockedText: { ...type.lead, color: colors.dim, textAlign: 'center' },
-  models: { flexDirection: 'row', gap: space.s, paddingHorizontal: space.m, paddingTop: space.m },
-  model: {
-    flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center',
-    borderRadius: radius.control, borderWidth: 1, borderColor: colors.line,
-  },
-  modelOn: { borderColor: colors.accent },
+  top: { position: 'absolute', top: space.s, left: space.m, right: space.m },
+  models: { height: SWITCH, borderRadius: SWITCH / 2, padding: space.xs },
+  modelRow: { flex: 1, flexDirection: 'row', gap: space.xs },
+  // One inset inside the glass, so the two curves run together.
+  model: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: (SWITCH - 2 * space.xs) / 2 },
+  modelOn: { backgroundColor: 'rgba(255, 255, 255, 0.16)' },
   modelLabel: { ...type.small, color: colors.dim, fontWeight: '600' },
-  modelLabelOn: { color: colors.accent },
-  talk: { padding: space.m, gap: space.s },
+  modelLabelOn: { color: colors.text },
+  talk: { paddingTop: space.s + SWITCH + space.m, paddingHorizontal: space.m, gap: space.m },
   mineRow: { alignItems: 'flex-end' },
   theirsRow: { alignItems: 'flex-start' },
-  line: { ...type.body, maxWidth: '88%', paddingVertical: space.s, paddingHorizontal: space.m, borderRadius: radius.card, overflow: 'hidden' },
-  mine: { backgroundColor: colors.accent, color: colors.accentText },
-  theirs: { backgroundColor: colors.card, color: colors.text, alignSelf: 'flex-start' },
-  noted: { ...type.small, color: colors.dim, paddingTop: space.xs, paddingHorizontal: space.s },
-  entry: { flexDirection: 'row', alignItems: 'flex-end', gap: space.s, padding: space.m, borderTopWidth: 1, borderTopColor: colors.line },
-  input: {
-    ...type.body, flex: 1, minHeight: CONTROL_HEIGHT, maxHeight: 140, color: colors.text, backgroundColor: colors.card,
-    borderRadius: radius.control, paddingHorizontal: space.m, paddingVertical: space.s,
+  line: { ...type.lead },
+  // The person's own words stand in a bubble. Persona's are plain text on the page.
+  mine: {
+    maxWidth: '82%', paddingVertical: 9, paddingHorizontal: 14, borderRadius: radius.bubble, borderCurve: 'continuous',
+    overflow: 'hidden', backgroundColor: colors.raised, color: colors.text,
   },
+  theirs: { color: colors.text, alignSelf: 'flex-start', paddingHorizontal: space.xs },
+  noted: { ...type.small, color: colors.dim, paddingTop: space.xs, paddingHorizontal: space.xs },
+  foot: { position: 'absolute', left: space.m, right: space.m, gap: space.s },
+  entry: { borderRadius: FIELD / 2 },
+  entryRow: { flexDirection: 'row', alignItems: 'flex-end', minHeight: FIELD, padding: (FIELD - SEND) / 2, gap: space.s },
+  input: {
+    ...type.lead, flex: 1, minHeight: SEND, maxHeight: 132, color: colors.text,
+    paddingLeft: space.m - (FIELD - SEND) / 2, paddingTop: 7, paddingBottom: 7,
+  },
+  // The one filled thing on the screen.
+  send: { width: SEND, height: SEND, borderRadius: SEND / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
+  sendOff: { backgroundColor: colors.fill },
+  pressed: { opacity: 0.6 },
 });
