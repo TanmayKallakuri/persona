@@ -47,7 +47,7 @@ export function errorLine(code: DoorCode): string {
       return 'This site is paused.';
     case 'one_dream_a_day':
       return 'One dream a day. The next can start 24 hours after the last one began.';
-    case 'no_site_signed_in':
+    case 'dream_needs_google':
       return DREAM_NEEDS;
     case 'google_failed':
       return 'Google did not connect. Try again.';
@@ -117,7 +117,7 @@ export function when(iso: string | null): string {
 }
 
 /** Said when nothing a dream could read is connected. */
-export const DREAM_NEEDS = 'Dreaming needs Google, a bank or a site you are connected to.';
+export const DREAM_NEEDS = 'Dreaming needs your Google account. Connect Google first.';
 
 function sitesRead(dream: Dream): string {
   return `${dream.sitesRead} of ${dream.sites} ${dream.sites === 1 ? 'site' : 'sites'} read`;
@@ -144,7 +144,8 @@ export type Welcome = { title: string; read: string; next: string[]; note: strin
 /** The greeting a finished dream earns: who, what was read, and what there is to do now.
  * Everything in it is true today. Nothing is promised, and nothing of what was read is
  * shown. Null: there is nothing to greet for. */
-export function welcomeLines(name: string | null, dream: Dream | null): Welcome | null {
+/** `testing`: a test account, which is not held to one dream a day. */
+export function welcomeLines(name: string | null, dream: Dream | null, testing = false): Welcome | null {
   if (dream?.status !== 'finished' || dream.sitesRead === 0) return null;
   // The first word that is not a title such as "Dr.".
   const words = (name ?? '').trim().split(/\s+/).filter((word) => word.length > 0);
@@ -158,7 +159,12 @@ export function welcomeLines(name: string | null, dream: Dream | null): Welcome 
     title: first ? `Welcome, ${first}` : 'Welcome',
     read: `Persona finished a dream. It read ${sites}${kept}.`,
     // A dream reads the same sites again and keeps only what it has not kept before.
-    next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
+    next: [
+      testing
+        ? 'Start another dream when you like. It keeps what is new.'
+        : 'Start another dream 24 hours after the last one began. It keeps what is new.',
+      'Connect more sites as they are added.',
+    ],
     note: 'Persona does not act for you yet.',
   };
 }
@@ -209,10 +215,10 @@ export function signingIn(sites: Site[]): boolean {
   return sites.some((site) => site.status === 'new' && !site.paused);
 }
 
-/** `accounts`: Google or a bank is connected. One of them is enough: a dream reads them too. */
-export function canStartDream(sites: Site[], dream: Dream | null, accounts = false): boolean {
-  if (dream?.status === 'open') return false;
-  return accounts || sites.some((site) => site.status === 'signed_in' && !site.paused);
+/** A dream needs Google connected (a founder's word of 18 December 2026). A bank or a
+ * signed-in site alone starts none. One dream at a time. */
+export function canStartDream(dream: Dream | null, google: boolean): boolean {
+  return google && dream?.status !== 'open';
 }
 
 /** The chat's first line, before the person has said anything. */

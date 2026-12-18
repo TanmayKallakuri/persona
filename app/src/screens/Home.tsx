@@ -170,11 +170,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       </ScrollView>
     );
   }
-  // Google or a bank is enough for a dream: it reads them too.
-  const accounts = state.google.status === 'connected' || state.bank.status === 'connected';
-  const canStart = canStartDream(state.sites, state.dream, accounts);
+  // No dream without Google. With it, the sites and the bank are read too.
+  const canStart = canStartDream(state.dream, state.google.status === 'connected');
   // After a finished dream the screen greets the user and says where things stand.
-  const welcome = welcomeLines(state.name, state.dream);
+  const welcome = welcomeLines(state.name, state.dream, state.testing === true);
   return (
     <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
