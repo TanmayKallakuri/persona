@@ -300,13 +300,35 @@ class TraitsScriptTest(ScriptCase):
                 "4: viewed: quibblex lantern, large",
             ],
         )
-        self.assertEqual([entry["state"] for entry in store.calls[1][4]], ["sensitive"] + ["labelled"] * 4)
+        # The note the model marked sensitive is labelled like the rest, with its own subject.
+        self.assertEqual([entry["state"] for entry in store.calls[1][4]], ["labelled"] * 5)
+        self.assertEqual(store.calls[1][4][0]["subject"], "secret subject")
         traits = {t["name"]: t for t in store.calls[2][5]}
-        # The note first, then the other items newest first. The sensitive note is in no trait.
+        # The note first, then the other items newest first.
         self.assertEqual(traits["interest:camping lanterns"]["evidence"], ["id-21", "id-22", "id-2", "id-0"])
         self.assertEqual(traits["brand:zorblat"]["evidence"], ["id-21", "id-0"])
         for word in NEVER_PRINTED + ("collects", "matter", "said", "viewed", "id-2"):
             self.assertNotIn(word, (self.notes_line + printed).lower())
+
+    def test_a_note_stored_as_sensitive_is_labelled_again_and_a_search_stored_so_is_not(self):
+        """Labels stored before notes were let into traits: the note goes to the model
+        again, the search stays out."""
+        marked = {"state": "sensitive", "subject": None, "brand": None}
+        items = [
+            {"id": "id-20", "kind": "said", "words": "The person wants a zorblat lantern", "month": "2026-03",
+             "slot": None, "sitting": None, "label": marked},
+            {**SEARCHES[0], "kind": "searched", "label": marked},
+            {**SEARCHES[2], "kind": "searched", "label": stored("camping lanterns")},
+        ]  # fmt: skip
+        store = FakeStore(searches=items, notes=(1, 0))
+        code, printed = self.run_script(store)
+        self.assertEqual(code, 0)
+        ((_, messages),) = self.asked
+        self.assertEqual(messages[-1]["content"].splitlines(), ["0: said: The person wants a zorblat lantern"])
+        self.assertEqual(
+            store.calls[1][4], [{"id": "id-20", "state": "labelled", "subject": "camping lanterns", "brand": "zorblat"}]
+        )
+        self.assertIn("Labelled now: 1 in 1 calls, sensitive: 0, not labelled: 0", printed)
 
     def test_the_role_used_is_trait_maker(self):
         self.run_script(FakeStore())

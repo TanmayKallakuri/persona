@@ -614,13 +614,31 @@ class NotesAndViewedItemsTest(unittest.TestCase):
         (trait,) = traits_from_labels(notes, labelled({n: "a" for n in range(3)}))
         self.assertNotIn("sittings", trait["value"])
 
-    def test_a_note_the_model_marks_sensitive_is_in_no_trait(self):
-        items = [said(n) for n in range(4)]
-        reply = {"labels": [entry(n, "running", sensitive=n == 0) for n in range(4)]}
+    def test_a_note_the_model_marks_sensitive_is_labelled_and_stands_behind_a_trait(self):
+        """A founder's word of 18 December 2026: what a person said about themselves is
+        counted, sensitive or not."""
+        items = [said(0, "The person is saving up for zorblat shoes.")] + [said(n) for n in range(1, 4)]
+        reply = {"labels": [entry(n, "running", "zorblat" if n == 0 else None, sensitive=n == 0) for n in range(4)]}
         labels = labels_from_reply(reply, items)
-        self.assertEqual(labels.sensitive, {0})
+        self.assertEqual((labels.sensitive, labels.not_labelled), (set(), set()))
+        self.assertEqual(labels.subjects, {n: "running" for n in range(4)})
+        self.assertEqual(labels.brands, {0: "zorblat"})
         (trait,) = traits_from_labels(items, labels)
-        self.assertEqual(trait["evidence"], ["id-1", "id-2", "id-3"])
+        self.assertEqual(trait["evidence"], ["id-0", "id-1", "id-2", "id-3"])
+
+    def test_only_a_note_is_let_in_when_marked_sensitive(self):
+        items = [said(0), search(1), bought(2), viewed(3)]
+        reply = {"labels": [entry(n, "running", sensitive=True) for n in range(4)]}
+        labels = labels_from_reply(reply, items)
+        self.assertEqual((labels.subjects, labels.sensitive), ({0: "running"}, {1, 2, 3}))
+
+    def test_a_sensitive_note_with_no_usable_subject_or_mark_is_not_labelled(self):
+        items = [said(0), said(1), said(2)]
+        reply = {"labels": [
+            entry(0, "", sensitive=True), entry(1, "running", sensitive="yes"), entry(2, "running", sensitive=1),
+        ]}  # fmt: skip
+        labels = labels_from_reply(reply, items)
+        self.assertEqual((labels.subjects, labels.sensitive, labels.not_labelled), ({}, set(), {0, 1, 2}))
 
     def test_a_brand_has_to_stand_in_what_was_said(self):
         items = [said(0, "The person only buys Zorblat boots."), said(1, "The person hikes."), viewed(2, "ZORBLAT boots")]
