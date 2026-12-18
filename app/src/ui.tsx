@@ -1,5 +1,5 @@
 import { BlurView } from 'expo-blur';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
+import { GlassView, isGlassEffectAPIAvailable, isLiquidGlassAvailable } from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { Children, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -42,7 +42,7 @@ export function tick() {
 }
 
 // Asked once: an iPhone does not gain or lose its glass while the app runs.
-const HAS_GLASS = isLiquidGlassAvailable();
+const HAS_GLASS = isLiquidGlassAvailable() && isGlassEffectAPIAvailable();
 
 /** The iPhone's glass, for what floats above the content: the bar, the chat's field and
  * its model switch. Nothing else is glass. An iPhone from before the glass gets the blur
@@ -64,7 +64,7 @@ export function Glass({ style, children }: { style?: StyleProp<ViewStyle>; child
   if (plain) return <View style={[styles.solid, style]}>{children}</View>;
   if (HAS_GLASS) {
     return (
-      <GlassView glassEffectStyle="regular" colorScheme="dark" style={style}>
+      <GlassView glassEffectStyle="regular" colorScheme="dark" isInteractive style={style}>
         {children}
       </GlassView>
     );
