@@ -295,6 +295,98 @@ class ChatNotes(unittest.TestCase):
         self.db.execute("delete from auth.users where id = %s", (self.user,))
         self.assertEqual(self.one("select count(*) from public.events where type = 'said' and user_id = %s", self.user), 0)
 
+    # -- step BI: what the chat is handed about the person --------------------------------
+
+    def context(self, user: str | None = None) -> dict:
+        return self.one("select public.chat_context(%s)", user or self.user)
+
+    def test_a_user_with_nothing_yet_gets_an_empty_picture(self):
+        nobody = self.new_user()
+        held = self.context(nobody)
+        self.assertEqual(sorted(held), ["connected", "dream", "held", "now", "traits"])
+        self.assertIsNone(held["dream"])
+        self.assertEqual(held["connected"], {"google": False, "bank": False, "sites": 0})
+        self.assertEqual(set(held["held"].values()), {0})
+        self.assertEqual(held["traits"], [])
+
+    def test_the_picture_says_how_far_the_newest_dream_is(self):
+        self.db.execute("reset role")
+        dream = str(uuid.uuid4())
+        self.db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status, created_at) values (%s, %s, array['shop-a', 'shop-b'], 9, 'open', now() + interval '1 minute')",
+            (dream, self.user),
+        )
+        self.db.execute("set local role service_role")
+        held = self.context()["dream"]
+        self.assertEqual(
+            {key: held[key] for key in ("status", "picked_up", "sites", "sites_read", "calendar_read", "new_items", "traits_remade")},
+            {"status": "open", "picked_up": False, "sites": 2, "sites_read": 0, "calendar_read": False, "new_items": 0, "traits_remade": False},
+        )
+        self.assertIsNone(held["finished_at"])
+
+        self.db.execute("reset role")
+        self.db.execute("update public.dreams set runner_claimed_at = created_at where id = %s", (dream,))
+        self.db.execute(
+            "insert into public.jobs (dream_id, seq, role, site, attempt, state, chosen_by) values (%s, 1, 'account_reader', 'shop-a', 1, 'done', 'test')",
+            (dream,),
+        )
+        # One thing kept before the dream began and two after it.
+        for ref, when in (("old", "now() - interval '1 day'"), ("new-1", "now() + interval '2 minutes'"), ("new-2", "now() + interval '2 minutes'")):
+            self.db.execute(
+                f"insert into public.events (user_id, site, collector, type, occurred_at, item_ref, captured_at) values (%s, 'shop-a', 'session', 'purchased', now(), %s, {when})",
+                (self.user, ref),
+            )
+        self.db.execute(
+            "insert into public.traits (user_id, name, kind, maker, value, confidence, computed_at) values (%s, 'interest:running', 'interest', 'model:test', '{\"purchases\": 2}', 0.8, now() + interval '3 minutes')",
+            (self.user,),
+        )
+        self.db.execute("set local role service_role")
+        held = self.context()["dream"]
+        self.assertEqual(
+            {key: held[key] for key in ("picked_up", "sites_read", "new_items", "traits_remade")},
+            {"picked_up": True, "sites_read": 1, "new_items": 2, "traits_remade": True},
+        )
+
+    def test_the_picture_counts_what_is_held_by_where_it_came_from(self):
+        self.db.execute("reset role")
+        self.db.execute("insert into public.site_registry (site) values ('gmail'), ('chat') on conflict do nothing")
+        for site, n in (("gmail", 3), ("plaid", 2), ("plaid_sandbox", 1), ("shop-a", 4), ("chat", 2)):
+            for i in range(n):
+                self.db.execute(
+                    "insert into public.events (user_id, site, collector, type, occurred_at, item_ref) values (%s, %s, 'session', 'purchased', now(), %s)",
+                    (self.user, site, f"{site}-{i}"),
+                )
+        self.db.execute("set local role service_role")
+        held = self.context()["held"]
+        self.assertEqual(
+            held,
+            {"calendar_events": 0, "mail_purchases": 3, "bank_purchases": 3, "site_items": 4, "things_said_in_chat": 2, "traits": 0},
+        )
+
+    def test_the_traits_come_the_surest_first_sixty_at_most_and_only_the_users_own(self):
+        other = self.new_user(dream=True)
+        self.db.execute("reset role")
+        for i in range(62):
+            self.db.execute(
+                "insert into public.traits (user_id, name, kind, maker, value, confidence) values (%s, %s, 'interest', 'model:test', %s::jsonb, %s)",
+                (self.user, f"interest:thing-{i:02d}", json.dumps({"purchases": i}), round(i / 100, 2)),
+            )
+        self.db.execute(
+            "insert into public.traits (user_id, name, kind, maker, value, confidence) values (%s, 'brand:theirs', 'brand', 'model:test', '{}', 1)",
+            (other,),
+        )
+        self.db.execute("set local role service_role")
+        held = self.context()
+        self.assertEqual(held["held"]["traits"], 62)
+        traits = held["traits"]
+        self.assertEqual(len(traits), 60)
+        self.assertEqual(traits[0], {"kind": "interest", "name": "interest:thing-61", "confidence": 0.61, "value": {"purchases": 61}})
+        self.assertEqual([t["confidence"] for t in traits], sorted((t["confidence"] for t in traits), reverse=True))
+        self.assertNotIn("brand:theirs", [t["name"] for t in traits])
+        # Nothing but these four of a trait: no id, no evidence, no maker.
+        self.assertEqual({key for t in traits for key in t}, {"kind", "name", "confidence", "value"})
+        self.assertEqual([t["name"] for t in self.context(other)["traits"]], ["brand:theirs"])
+
     def test_nobody_but_the_backend_reaches_any_of_it(self):
         self.db.execute("reset role")
         for role in ("anon", "authenticated"):
@@ -304,6 +396,7 @@ class ChatNotes(unittest.TestCase):
                 f"select public.chat_notes_put('{self.user}', 'm', '[]')",
                 f"select * from public.chat_notes_for_dream('{self.user}')",
                 f"select public.chat_notes_to_events('{self.user}')",
+                f"select public.chat_context('{self.user}')",
             ):
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=f"{role}: {query}"), self.db.transaction():
                     self.db.execute(f"set local role {role}")

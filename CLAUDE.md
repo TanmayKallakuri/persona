@@ -120,3 +120,10 @@
     twice: in `chat_notes` and in the payload of its event.
     The app is told how many notes were kept and never their words. The chat signs in
     nowhere, opens no page and reads no account.
+    With each message the `chat` function hands the model what Persona holds on the
+    person: how far the newest dream is, as times and counts, and the person's traits (a
+    founder's word of 18 December 2026). It is read by `chat_context`, for the user
+    Supabase Auth named and nobody the app names. It goes to no model but the chat's,
+    on its private provider. It is never sent to the app, stored again, printed, logged
+    or put in an error, and nothing of it becomes a note. The person hears of a trait
+    only in an answer of the chat.
