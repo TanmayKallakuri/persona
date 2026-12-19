@@ -20,6 +20,11 @@ SITES = {
     "lambdatest-playground": "https://ecommerce-playground.lambdatest.io/",
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
+    # Real sites: the saved login is one person's own account (rule 10). Nothing opens one
+    # until a founder has approved its read addresses and hosts and named its owner. Each
+    # address is on the host the site signs in on and keeps its account pages on.
+    "oldnavy": "https://secure-oldnavy.gap.com/",
+    "macys": "https://www.macys.com/",
 }
 
 ROLE = "site_mapper"
