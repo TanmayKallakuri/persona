@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { DoorError, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
 import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
-import { Button, Card, FadeIn, Group, Problem, Row, useBar, Waiting } from '../ui';
+import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import {
-  bankLabel, bankLine, briefLabel, canStartDream, connectLabel, DREAM_NEEDS, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, signingIn,
+  type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
 
@@ -30,7 +31,6 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const foot = { paddingBottom: useBar().room };
   // What is being done: a site key, 'dream', 'google', 'bank' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
-  const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
   const working = useRef(false); // something the user asked for is running
@@ -66,8 +66,6 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
         const next = await call();
         if (alive.current && mine === turn.current) {
           setState(next);
-          // With the state, so that the first look at a dream already counts from now.
-          setNow(Date.now());
           // A quiet look takes away only a message that a quiet look put there: what the
           // user was told about their own tap stays until they do something.
           if (what || quiet.current) setProblem(null);
@@ -107,11 +105,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const watching = dreaming || (state !== null && signingIn(state.sites));
   useEffect(() => {
     if (!watching) return;
-    const timer = setInterval(() => {
-      // Also when the look below is skipped or fails: the time left moves on regardless.
-      setNow(Date.now());
-      void run(null, () => door.state());
-    }, WATCH_MS);
+    const timer = setInterval(() => void run(null, () => door.state()), WATCH_MS);
     return () => clearInterval(timer);
   }, [watching, door, run]);
 
@@ -145,8 +139,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
         <FadeIn ms={600} style={styles.dreamingBody}>
           <Orb />
           <Text accessibilityRole="header" style={styles.dreamingTitle}>{dream.title}</Text>
-          <Text accessibilityLabel={dreamEndsSpoken(state.dream, now)} style={styles.ends}>{dreamEnds(state.dream, now)}</Text>
-          <Text style={[styles.dim, styles.centered]}>{dreamProgress(state.dream)}</Text>
+          {/* What it is doing now, and then every step with where it stands. */}
+          <Text style={styles.ends}>{dream.detail}</Text>
+          <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected')} />
+          <Text style={[styles.dim, styles.centered]}>You can close the app.</Text>
           <Problem text={problem} />
           {/* A test account only: a founder ends the dream to try something else. */}
           {state.testing ? (
@@ -206,6 +202,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
             <Text style={styles.heroTitle}>{dream.title}</Text>
             <Text style={[styles.dim, styles.centered]}>{dream.detail}</Text>
           </View>
+          {/* What the last dream did, step by step. */}
+          {state.dream ? <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected')} /> : null}
           <Button
             label="Start dreaming"
             onPress={startDream}
@@ -293,6 +291,41 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   );
 }
 
+const STEP_ICONS: Record<DreamStep['state'], { name: IconName; color: string }> = {
+  waiting: { name: 'circle.dotted', color: colors.dim },
+  running: { name: 'circle.dotted', color: colors.accent },
+  done: { name: 'checkmark.circle.fill', color: colors.good },
+  failed: { name: 'exclamationmark.circle.fill', color: colors.danger },
+  skipped: { name: 'minus.circle.fill', color: colors.dim },
+};
+
+/** The steps of a dream: one line each, with a mark for where it stands. Nothing when
+ * there is no step to show. */
+function Steps({ steps }: { steps: DreamStep[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <View testID="steps" style={styles.steps}>
+      {steps.map((step) => (
+        <View key={step.key} accessible accessibilityLabel={`${step.label}: ${step.detail}`} style={styles.step}>
+          {step.state === 'running' ? (
+            <ActivityIndicator testID="step-running" size="small" color={colors.accent} style={styles.stepMark} />
+          ) : (
+            <View style={styles.stepMark}>
+              <Icon name={STEP_ICONS[step.state].name} size={18} color={STEP_ICONS[step.state].color} />
+            </View>
+          )}
+          <Text maxFontSizeMultiplier={2} style={[styles.stepLabel, step.state === 'waiting' && styles.stepWaiting]}>
+            {step.label}
+          </Text>
+          <Text maxFontSizeMultiplier={2} style={styles.stepDetail}>
+            {step.detail}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 // The colour of each row's tile, from the iPhone's own palette.
 const TILES = { google: '#0a84ff', bank: '#30d158', site: '#ff9f0a' };
 
@@ -306,6 +339,13 @@ const styles = StyleSheet.create({
   ends: { color: colors.text, ...type.lead, fontWeight: '600', textAlign: 'center' },
   centered: { textAlign: 'center' },
   skip: { marginTop: space.l },
+  // As wide as the words above it allow, and no wider than a hand's width of text.
+  steps: { alignSelf: 'stretch', maxWidth: 340, width: '100%', marginHorizontal: 'auto', marginVertical: space.s, gap: space.s },
+  step: { flexDirection: 'row', alignItems: 'center', gap: space.s },
+  stepMark: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
+  stepLabel: { flex: 1, color: colors.text, ...type.body },
+  stepWaiting: { color: colors.dim },
+  stepDetail: { color: colors.dim, ...type.small },
   hero: { alignItems: 'center', marginTop: -space.xs, marginBottom: -space.s },
   heroWords: { gap: space.xs, alignItems: 'center' },
   heroTitle: { color: colors.text, ...type.heading, fontWeight: '700', textAlign: 'center' },

@@ -8,8 +8,8 @@
 //
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
-// connection_account_name, pickup_claim). This file only checks the token and passes the
-// call on.
+// connection_account_name, pickup_claim, dream_read_start, dream_read_wanted,
+// dream_read_end). This file only checks the token and passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -162,12 +162,28 @@ Deno.serve(async (req: Request) => {
       fn = 'pickup_claim'
       args = { p_signin_sites: value('signin_sites') }
       break
+    case 'read_start':
+      // Sent by a pickup before each read that follows a dream. The answer says whether
+      // to run it: not once the person skipped the dream.
+      fn = 'dream_read_start'
+      args = { p_dream_id: value('dream_id'), p_name: value('name') }
+      break
+    case 'read_wanted':
+      // Sent by a pickup while a read runs: whether it is still wanted.
+      fn = 'dream_read_wanted'
+      args = { p_dream_id: value('dream_id'), p_name: value('name') }
+      break
+    case 'read_end':
+      fn = 'dream_read_end'
+      args = { p_dream_id: value('dream_id'), p_name: value('name'), p_ok: value('ok') }
+      break
     default:
       return reply(400, {
         error:
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
           'connection_open, connection_signin_started, connection_signin, ' +
-          'connection_account_name, kept_sessions_pending, kept_session_done, claim',
+          'connection_account_name, kept_sessions_pending, kept_session_done, claim, ' +
+          'read_start, read_wanted, read_end',
       })
   }
 

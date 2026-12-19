@@ -362,7 +362,11 @@ class Door(unittest.TestCase):
                 {"site": "shop-b", "status": "needs_sign_in", "paused": True},
             ],
         )
-        self.assertEqual(set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read", "items_kept"})
+        self.assertEqual(
+            set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read", "items_kept", "reads", "kept"}
+        )
+        # No pickup took this dream, so it has no reads.
+        self.assertEqual(state["dream"]["reads"], [])
         self.assertEqual((state["dream"]["status"], state["dream"]["sites"], state["dream"]["sites_read"]), ("finished", 1, 1))
         self.assertNotIn("persona-", json.dumps(state))
         self.assertNotIn(mine, json.dumps(state))
@@ -577,11 +581,187 @@ class Door(unittest.TestCase):
         self.assertEqual(
             (claimed["work"]["kind"], claimed["work"]["user_id"], claimed["work"]["dream_id"]), ("dream", user, dream[0][0])
         )
-        # With no site there is no job to start, and the dream is closed as finished.
+        # With no site there is no job to start, and the sites are closed as finished. To
+        # the person the dream is still open: its four reads wait.
         self.db.execute("set local role service_role")
         self.db.execute("select public.dream_finish(%s, 'finished')", (dream[0][0],))
         self.db.execute("reset role")
+        self.assertEqual(self.one("select status from public.dreams where id = %s", dream[0][0]), "finished")
+        state = self.call(user, "select public.app_state()")["dream"]
+        self.assertEqual((state["status"], state["finished_at"]), ("open", None))
+        self.assertEqual(
+            state["reads"],
+            [{"name": name, "state": "waiting"} for name in ("calendar", "mail", "bank", "traits")],
+        )
+        # Each read is marked as it runs. The dream is finished when the last has ended.
+        for name, ok in (("calendar", True), ("mail", True), ("bank", False), ("traits", True)):
+            self.assertEqual(self.read("start", dream[0][0], name), {"start": True})
+            self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
+            self.read("end", dream[0][0], name, ok)
+        state = self.call(user, "select public.app_state()")["dream"]
+        self.assertEqual(state["status"], "finished")
+        self.assertIsNotNone(state["finished_at"])
+        self.assertEqual([read["state"] for read in state["reads"]], ["done", "done", "failed", "done"])
+
+    def read(self, step: str, dream: str, name: str, ok: bool | None = None) -> dict:
+        """One of the pickup's three calls about a read, as the pipeline's own role."""
+        self.db.execute("set local role service_role")
+        try:
+            if step == "end":
+                return self.one("select public.dream_read_end(%s, %s, %s)", dream, name, ok)
+            return self.one(f"select public.dream_read_{step}(%s, %s)", dream, name)
+        finally:
+            self.db.execute("reset role")
+
+    def picked_up(self, user: str) -> str:
+        """A dream of the user that a pickup was handed and whose sites are done."""
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("set local role service_role")
+        dream = self.one("select public.pickup_claim(array[]::text[])")["work"]["dream_id"]
+        self.db.execute("select public.dream_finish(%s, 'finished')", (dream,))
+        self.db.execute("reset role")
+        return dream
+
+    def test_a_skip_stops_the_reads_of_a_dream_the_pickup_already_took(self):
+        user = self.new_user()
+        self.google(user)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        dream = self.picked_up(user)
+        self.read("start", dream, "calendar")
+        self.read("end", dream, "calendar", True)
+        self.assertEqual(self.read("start", dream, "mail"), {"start": True})
+        self.assertEqual(self.read("wanted", dream, "mail"), {"wanted": True})
+        # The skip lands while the mail is being read.
+        state = self.call(user, "select public.app_skip_dream()")["dream"]
+        self.assertEqual(state["status"], "finished")  # its sites were done: it is no longer open
+        self.assertEqual([read["state"] for read in state["reads"]], ["done", "skipped", "skipped", "skipped"])
+        self.assertTrue(self.one("select skipped_at is not null from public.dreams where id = %s", dream))
+        # The pickup is told the running read is not wanted, and the next ones do not start.
+        self.assertEqual(self.read("wanted", dream, "mail"), {"wanted": False})
+        self.assertEqual(self.read("start", dream, "bank"), {"start": False})
+        self.assertEqual(self.read("start", dream, "traits"), {"start": False})
+        # The read that was stopped stays skipped, whatever its script ended with.
+        self.assertEqual(self.read("end", dream, "mail", True), {"state": "skipped"})
+        self.assertEqual(
+            [read["state"] for read in self.call(user, "select public.app_state()")["dream"]["reads"]],
+            ["done", "skipped", "skipped", "skipped"],
+        )
+
+    def test_a_skip_before_the_reads_begin_starts_none_of_them(self):
+        user = self.new_user()
+        self.google(user)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("set local role service_role")
+        dream = self.one("select public.pickup_claim(array[]::text[])")["work"]["dream_id"]
+        self.db.execute("reset role")
+        # The pickup has the dream, and its sites are still open when the skip lands.
+        state = self.call(user, "select public.app_skip_dream()")["dream"]
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual({read["state"] for read in state["reads"]}, {"skipped"})
+        for name in ("calendar", "mail", "bank", "traits"):
+            self.assertEqual(self.read("start", dream, name), {"start": False})
+
+    def test_a_dream_that_stopped_on_its_own_still_gets_its_reads(self):
+        user = self.new_user()
+        self.google(user)
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("set local role service_role")
+        dream = self.one("select public.pickup_claim(array[]::text[])")["work"]["dream_id"]
+        self.db.execute("select public.dream_finish(%s, 'stopped')", (dream,))
+        self.db.execute("reset role")
+        # Nobody skipped it: the accounts are read, and until then it is open to the person.
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
+        for name in ("calendar", "mail", "bank", "traits"):
+            self.assertEqual(self.read("start", dream, name), {"start": True})
+            self.read("end", dream, name, True)
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "stopped")
+
+    def test_a_read_is_marked_once_and_a_lost_reply_can_be_asked_for_again(self):
+        user = self.new_user()
+        self.google(user)
+        dream = self.picked_up(user)
+        self.assertEqual(self.read("wanted", dream, "calendar"), {"wanted": False})  # not started yet
+        self.assertEqual(self.read("start", dream, "calendar"), {"start": True})
+        self.assertEqual(self.read("start", dream, "calendar"), {"start": True})  # asked again
+        self.assertEqual(self.read("end", dream, "calendar", True), {"state": "done"})
+        self.assertEqual(self.read("end", dream, "calendar", False), {"state": "done"})  # marked twice
+        self.assertEqual(self.read("start", dream, "calendar"), {"start": False})  # it ended: not run again
+        for query, args, message in (
+            ("select public.dream_read_start(%s, %s)", (dream, "photos"), "no such read"),
+            ("select public.dream_read_end(%s, %s, %s)", (dream, "photos", True), "no such read"),
+            ("select public.dream_read_end(%s, %s, %s)", (dream, "mail", None), "ok must be true or false"),
+        ):
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(query, args)
+            self.assertIn(message, str(caught.exception))
+        # Nobody but the backend reaches a read.
+        for role in ("anon", "authenticated"):
+            for query in (
+                "select count(*) from public.dream_reads",
+                f"select public.dream_read_start('{dream}', 'mail')",
+                f"select public.dream_read_wanted('{dream}', 'mail')",
+                f"select public.dream_read_end('{dream}', 'mail', true)",
+                f"select public.dream_is_working('{dream}')",
+                f"select public.dream_reads_of('{dream}')",
+                f"select public.dream_ended_at('{dream}')",
+                f"select public.dream_kept('{dream}')",
+            ):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=f"{role}: {query}"), self.db.transaction():
+                    self.db.execute(f"set local role {role}")
+                    self.db.execute(query)
+
+    def test_reads_whose_pickup_is_gone_are_closed_and_the_dream_ends(self):
+        user = self.new_user()
+        self.google(user)
+        dream = self.picked_up(user)
+        self.read("start", dream, "calendar")
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
+        # Four hours on, no start of the host can still be running it.
+        self.db.execute("update public.dreams set runner_claimed_at = now() - interval '5 hours' where id = %s", (dream,))
         self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "finished")
+        self.db.execute("set local role service_role")
+        self.db.execute("select public.pickup_claim(array[]::text[])")
+        self.db.execute("reset role")
+        self.assertEqual(
+            self.db.execute("select distinct state from public.dream_reads where dream_id = %s", (dream,)).fetchall(),
+            [("failed",)],
+        )
+
+    def test_state_says_what_a_dream_brought_in_and_an_older_dream_keeps_its_own_numbers(self):
+        user = self.new_user()
+        self.google(user)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        self.db.execute("insert into public.site_registry (site) values ('gmail') on conflict do nothing")
+        first = self.picked_up(user)
+        self.db.execute("update public.dreams set created_at = now() - interval '2 hours' where id = %s", (first,))
+        # Before the first dream, in it, and in the second.
+        for ref, site, when in (
+            ("m0", "gmail", "3 hours"), ("m1", "gmail", "90 minutes"), ("m2", "gmail", "80 minutes"),
+            ("b1", "plaid", "70 minutes"), ("s1", "shop-a", "60 minutes"), ("m3", "gmail", "0 minutes"),
+        ):
+            self.db.execute(
+                "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, captured_at)"
+                f" values (%s, %s, 'session', 'purchased', now(), %s, now() - interval '{when}')",
+                (user, site, ref),
+            )
+        kept = self.call(user, "select public.app_state()")["dream"]["kept"]
+        # One dream so far, so everything from its start on is its own. Nothing read the
+        # calendar and no trait was made: those two are null.
+        self.assertEqual(
+            kept, {"calendar_events": None, "mail_purchases": 3, "bank_purchases": 1, "site_items": 1, "traits": None}
+        )
+        for name in ("calendar", "mail", "bank", "traits"):
+            self.read("start", first, name)
+            self.read("end", first, name, True)
+        self.db.execute("update public.dreams set created_at = now() - interval '1 minute' where id = %s", (self.picked_up(user),))
+        newest = self.call(user, "select public.app_state()")["dream"]["kept"]
+        self.assertEqual((newest["mail_purchases"], newest["bank_purchases"], newest["site_items"]), (1, 0, 0))
+        self.db.execute("set local role service_role")
+        older = self.one("select public.dream_kept(%s)", first)
+        self.db.execute("reset role")
+        self.assertEqual((older["mail_purchases"], older["bank_purchases"], older["site_items"]), (2, 1, 1))
 
     def test_a_bank_alone_starts_no_dream_and_neither_does_a_google_that_needs_a_sign_in(self):
         user = self.new_user()
@@ -709,6 +889,8 @@ class Door(unittest.TestCase):
         # Nobody else's dream or job is touched.
         self.assertEqual(self.one("select status from public.dreams where id = %s", theirs), "open")
         self.assertEqual(self.one("select state from public.jobs where dream_id = %s", theirs), "running")
+        self.assertTrue(self.one("select skipped_at is not null from public.dreams where id = %s", mine))
+        self.assertIsNone(self.one("select skipped_at from public.dreams where id = %s", theirs))
         # With nothing open a skip changes nothing, and the next dream may start at once.
         again = self.call(user, "select public.app_skip_dream()")
         self.assertEqual(again["dream"]["status"], "stopped")

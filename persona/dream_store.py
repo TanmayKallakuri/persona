@@ -244,6 +244,26 @@ class DreamStore:
         )
         return reply["done"] is True
 
+    def read_start(self, dream_id: str, name: str) -> bool:
+        """Mark that a read that follows a dream is about to run. False: it must not run,
+        because the person skipped the dream or the read already ended. Tried again like
+        finish_job: asking twice for a read that runs says yes twice."""
+        reply = self._object({"op": "read_start", "dream_id": dream_id, "name": name}, "start", tries=FINISH_JOB_TRIES)
+        return reply["start"] is True
+
+    def read_wanted(self, dream_id: str, name: str) -> bool:
+        """Whether a read that runs is still wanted. False once the person skipped the
+        dream. Asked once: the pickup asks again a little later anyway."""
+        return self._object({"op": "read_wanted", "dream_id": dream_id, "name": name}, "wanted")["wanted"] is True
+
+    def read_end(self, dream_id: str, name: str, ok: bool) -> str:
+        """Mark how a read ended and return the state it now has. A read the person
+        skipped stays skipped. Tried again like finish_job: marking twice changes nothing."""
+        reply = self._object(
+            {"op": "read_end", "dream_id": dream_id, "name": name, "ok": ok}, "state", tries=FINISH_JOB_TRIES
+        )
+        return str(reply["state"])
+
     def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
         is a welcome (user_id, site, and the claim that names this handing-out) or a dream

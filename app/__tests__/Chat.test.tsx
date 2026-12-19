@@ -15,7 +15,7 @@ const NO_DREAM: State = {
   google: { status: 'not_connected', email: null },
   bank: { status: 'not_connected', name: null },
 };
-const DREAMING: State = { ...NO_DREAM, dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0, itemsKept: 0 } };
+const DREAMING: State = { ...NO_DREAM, dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0, itemsKept: 0, reads: [], kept: null } };
 
 function setUp(state: State | DoorError = DREAMING) {
   const door = {
