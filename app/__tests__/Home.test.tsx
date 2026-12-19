@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { AccessibilityInfo, Animated } from 'react-native';
 
 import { DoorError, type Door, type State, type ChatTurn } from '../src/door';
@@ -41,13 +41,29 @@ const SETTLED: State = {
 };
 const DREAMING: State = {
   ...RESTING,
-  dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0, itemsKept: 0 },
+  dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0, itemsKept: 0, reads: [], kept: null },
 };
 const FINISHED: State = {
   ...SETTLED,
-  dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 12 },
+  dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 12, reads: [], kept: null },
   name: 'Jane Doe',
 };
+/** A dream the pipeline took: its site is read, the calendar is done and the mail is being read. */
+const READING: State = {
+  ...RESTING,
+  bank: { status: 'connected', name: 'Made-up Bank' },
+  dream: {
+    status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 3,
+    reads: [
+      { name: 'calendar', state: 'done' }, { name: 'mail', state: 'running' },
+      { name: 'bank', state: 'waiting' }, { name: 'traits', state: 'waiting' },
+    ],
+    kept: { calendarEvents: 224, mailPurchases: 2, bankPurchases: 0, siteItems: 3, traits: null },
+  },
+};
+/** What a row of the steps says to a screen reader: its name and where it stands. */
+const steps = () =>
+  within(screen.getByTestId('steps')).getAllByLabelText(/: /).map((step) => step.props.accessibilityLabel as string);
 
 function setUp(first: State | DoorError = RESTING) {
   const door: jest.Mocked<Door> = {
@@ -171,54 +187,104 @@ test('starting a dream shows it running and takes the start button away', async 
   expect(screen.queryByRole('button', { name: 'Start dreaming' })).toBeNull();
 });
 
-test('while a dream runs the screen is the dream: the light, the time left, and nothing to tap', async () => {
-  jest.useFakeTimers();
-  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
-  const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T19:00:00Z' } });
+test('while a dream runs the screen is the dream: the light, what it is doing, and nothing to tap', async () => {
+  const { door, ended } = setUp(DREAMING);
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
   expect(screen.getByTestId('orb')).toBeOnTheScreen();
   expect(screen.getByText('Dreaming')).toBeOnTheScreen();
-  expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
-  expect(screen.getByText('0 of 1 site read. You can close the app.')).toBeOnTheScreen();
+  // The pipeline has not taken it yet: there is no step to show, and no made-up time.
+  expect(screen.getByText('Starting in a minute or two.')).toBeOnTheScreen();
+  expect(screen.queryByTestId('steps')).toBeNull();
+  expect(screen.queryByText(/Ends in/)).toBeNull();
+  expect(screen.getByText('You can close the app.')).toBeOnTheScreen();
   expect(screen.queryByText('Your Sites')).toBeNull();
   expect(screen.queryByText('Amazon')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
 });
 
-test('the time left moves on while the dream runs, also when a look at the backend fails', async () => {
-  jest.useFakeTimers();
-  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
-  const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T20:00:00Z' } });
+test('a dream that is being read says what it reads now and shows every step with where it stands', async () => {
+  const { door, ended } = setUp(READING);
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  expect(screen.getByText('Ends in about 24 h')).toBeOnTheScreen();
+  expect(screen.getByText('Reading the receipts in your mail.')).toBeOnTheScreen();
+  expect(steps()).toEqual([
+    'Your sites: 1 of 1 read',
+    'Calendar: 224 events',
+    'Mail receipts: Reading now',
+    'Bank: Waiting',
+    'What it learned: Waiting',
+  ]);
+  // The step that runs turns, and nothing else does.
+  const turning = (label: string) => within(screen.getByLabelText(label)).queryAllByTestId('step-running', { includeHiddenElements: true }).length;
+  expect(turning('Mail receipts: Reading now')).toBe(1);
+  expect(turning('Calendar: 224 events')).toBe(0);
+});
+
+test('the steps move on as the backend is looked at again, and the bank is left out when none is connected', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp({ ...READING, bank: NO_BANK });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  expect(steps()).toEqual(['Your sites: 1 of 1 read', 'Calendar: 224 events', 'Mail receipts: Reading now', 'What it learned: Waiting']);
+  door.state.mockResolvedValue({
+    ...READING,
+    bank: NO_BANK,
+    dream: {
+      ...READING.dream!,
+      reads: [
+        { name: 'calendar', state: 'done' }, { name: 'mail', state: 'done' },
+        { name: 'bank', state: 'failed' }, { name: 'traits', state: 'running' },
+      ],
+    },
+  });
   await act(async () => {
     jest.advanceTimersByTime(30_000);
   });
-  expect(screen.getByText('Ends in about 24 h')).toBeOnTheScreen();
+  expect(screen.getByText('Working out what it learned.')).toBeOnTheScreen();
+  expect(steps()).toEqual(['Your sites: 1 of 1 read', 'Calendar: 224 events', 'Mail receipts: 2 new', 'What it learned: Reading now']);
+});
+
+test('a look at the backend that fails while a dream runs says nothing and leaves the steps', async () => {
+  jest.useFakeTimers();
+  const { door, ended } = setUp(READING);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
   door.state.mockRejectedValueOnce(new DoorError('offline'));
   await act(async () => {
     jest.advanceTimersByTime(30_000);
   });
-  expect(screen.getByText('Ends in about 23 h 59 min')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
+  expect(steps()).toHaveLength(5);
 });
 
-test('a dream that starts while the screen has been open counts from now, not from when the screen opened', async () => {
-  jest.useFakeTimers();
-  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
-  const { door, ended } = setUp();
+test('the last dream says what it did, step by step, under when it ended', async () => {
+  const { door, ended } = setUp({
+    ...FINISHED,
+    bank: { status: 'connected', name: 'Made-up Bank' },
+    dream: {
+      ...FINISHED.dream!,
+      reads: [
+        { name: 'calendar', state: 'done' }, { name: 'mail', state: 'done' },
+        { name: 'bank', state: 'skipped' }, { name: 'traits', state: 'failed' },
+      ],
+      kept: { calendarEvents: 1, mailPurchases: 7, bankPurchases: 0, siteItems: 12, traits: null },
+    },
+  });
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  // The user looks at the screen for two hours, then starts a dream.
-  jest.setSystemTime(new Date('2026-12-14T22:00:00Z'));
-  door.startDream.mockResolvedValueOnce({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T21:00:00Z' } });
-  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
-  expect(screen.getByText('Ends in about 23 h')).toBeOnTheScreen();
+  expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
+  expect(steps()).toEqual([
+    'Your sites: 1 of 1 read',
+    'Calendar: 1 event',
+    'Mail receipts: 7 new',
+    'Bank: Skipped',
+    'What it learned: Could not be read',
+  ]);
+  // The count of sites stands in the steps and is not said twice.
+  expect(screen.queryByText(/1 of 1 site read/)).toBeNull();
 });
 
-test('a dream whose start is not known says how long one takes', async () => {
-  const { door, ended } = setUp(DREAMING);
+test('a dream from before the steps were told shows its sites as before', async () => {
+  const { door, ended } = setUp(FINISHED);
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  expect(screen.getByText('This takes about a day.')).toBeOnTheScreen();
+  expect(screen.queryByTestId('steps')).toBeNull();
+  expect(screen.getByText('1 of 1 site read.')).toBeOnTheScreen();
 });
 
 test('a refusal is said in plain words and the screen stays', async () => {
@@ -305,7 +371,7 @@ test('no quiet look goes out while a pull is running, so its reply is the one sh
   expect(pulling()).toBe(true);
   await act(async () => finish({ ...DREAMING, dream: { ...DREAMING.dream!, sites: 2, sitesRead: 1 } }));
   expect(pulling()).toBe(false);
-  expect(screen.getByText('1 of 2 sites read. You can close the app.')).toBeOnTheScreen();
+  expect(screen.getByText('Reading your sites.')).toBeOnTheScreen();
   // The looks go on once it is done.
   await act(async () => {
     jest.advanceTimersByTime(30_000);
@@ -341,7 +407,7 @@ test('an older reply that comes late does not replace a newer one', async () => 
     jest.advanceTimersByTime(30_000);
   });
   // The user pulls, and that newer read says the dream is finished.
-  const finished: State = { ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 0 } };
+  const finished: State = { ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 0, reads: [], kept: null } };
   door.state.mockImplementationOnce(async () => finished);
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
@@ -572,24 +638,10 @@ test('with no site to connect the screen says so', async () => {
   expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeDisabled();
 });
 
-test('the time left is shown short and said to a screen reader in whole words', async () => {
-  jest.useFakeTimers();
-  jest.setSystemTime(new Date('2026-12-14T20:00:00Z'));
-  const { door, ended } = setUp({ ...DREAMING, dream: { ...DREAMING.dream!, startedAt: '2026-12-14T19:59:00Z' } });
-  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  expect(screen.getByText('Ends in about 23 h 59 min').props.accessibilityLabel).toBe('Ends in about 23 hours 59 minutes');
-  expect(screen.getByLabelText('Ends in about 23 hours 59 minutes')).toBeOnTheScreen();
-  // The spoken line moves on with the one shown.
-  await act(async () => {
-    jest.advanceTimersByTime(60_000);
-  });
-  expect(screen.getByText('Ends in about 23 h 58 min').props.accessibilityLabel).toBe('Ends in about 23 hours 58 minutes');
-});
-
 test('the lines under the light are centred, so that one that wraps does not sit to the left', async () => {
   const { door, ended } = setUp(DREAMING);
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
-  for (const line of ['Dreaming', 'This takes about a day.', '0 of 1 site read. You can close the app.']) {
+  for (const line of ['Dreaming', 'Starting in a minute or two.', 'You can close the app.']) {
     expect(screen.getByText(line)).toHaveStyle({ textAlign: 'center' });
   }
 });
@@ -607,8 +659,8 @@ test('an error while a dream runs is shown under what was read, and the light st
   expect(inside(screen.getByTestId('orb').parent!)).toEqual([
     'orb',
     'Dreaming',
-    'This takes about a day.',
-    '0 of 1 site read. You can close the app.',
+    'Starting in a minute or two.',
+    'You can close the app.',
     'No connection. Check the internet and try again.',
   ]);
 });
@@ -628,7 +680,7 @@ test('a screen reader is told once when a dream starts, and not again at every l
     jest.advanceTimersByTime(91_000);
   });
   expect(door.state).toHaveBeenCalledTimes(4);
-  expect(screen.getByText('1 of 2 sites read. You can close the app.')).toBeOnTheScreen();
+  expect(screen.getByText('Reading your sites.')).toBeOnTheScreen();
   expect(said.mock.calls).toEqual([['Dreaming']]);
 });
 
@@ -677,7 +729,10 @@ test('the titles are headings, and a site is read with its status as one thing',
   // Name and status share one stop. The card itself is not one, or its button could not be reached.
   const dream = screen.getByText('No dream yet').parent!;
   expect(dream.props.accessible).toBe(true);
-  expect(inside(dream)).toEqual(['No dream yet', 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.']);
+  expect(inside(dream)).toEqual([
+    'No dream yet',
+    'In a dream, Persona reads your calendar, your receipts and your accounts to learn how you do things. You do nothing.',
+  ]);
   // In a row the button stands between the two lines, so the name says both and the
   // status is no stop of its own.
   for (const [name, status] of [['Amazon', 'Signed in'], ['eBay', 'Not connected']]) {
@@ -706,7 +761,7 @@ test('the cards come in softly when the first state arrives, and the light more 
   await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
   expect(fades()).toEqual([250, 600]);
   // The dream ends: the cards come back the way they first came.
-  door.state.mockResolvedValueOnce({ ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 0 } });
+  door.state.mockResolvedValueOnce({ ...RESTING, dream: { status: 'finished', startedAt: null, finishedAt: null, sites: 1, sitesRead: 1, itemsKept: 0, reads: [], kept: null } });
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
   expect(fades()).toEqual([250, 600, 250]);

@@ -36,7 +36,7 @@ describe('parseState', () => {
         { site: 'amazon', status: 'signed_in', paused: false },
         { site: 'ebay', status: 'needs_sign_in', paused: true },
       ],
-      dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0 },
+      dream: { status: 'open', startedAt: '2026-12-12T20:00:00+00:00', finishedAt: null, sites: 2, sitesRead: 1, itemsKept: 0, reads: [], kept: null },
       name: null, google: { status: 'not_connected', email: null }, bank: { status: 'not_connected', name: null },
       testing: false,
     });
@@ -81,7 +81,7 @@ describe('parseState', () => {
       dream: { status: 'napping', started_at: 'soon', finished_at: 7, sites: -1, sites_read: 1.5 },
     });
     expect(state.sites).toEqual([{ site: 'amazon', status: 'unknown', paused: false }]);
-    expect(state.dream).toEqual({ status: 'unknown', startedAt: null, finishedAt: null, sites: 0, sitesRead: 0, itemsKept: 0 });
+    expect(state.dream).toEqual({ status: 'unknown', startedAt: null, finishedAt: null, sites: 0, sitesRead: 0, itemsKept: 0, reads: [], kept: null });
   });
 
   test('a time with more digits than a phone reads is cut, and more sites read than there are is not shown', () => {
@@ -91,7 +91,38 @@ describe('parseState', () => {
     });
     expect(state.dream).toEqual({
       status: 'finished', startedAt: '2026-12-12T20:00:00.123+00:00', finishedAt: '2026-12-13T08:00:00.9+00:00', sites: 2, sitesRead: 2, itemsKept: 0,
+      reads: [], kept: null,
     });
+  });
+
+  test('the reads of a dream come in the order given, and what the app does not know is left out', () => {
+    const dreamOf = (dream: Record<string, unknown>) => parseState({ sites: [], dream: { status: 'open', sites: 0, sites_read: 0, ...dream } }).dream!;
+    const told = dreamOf({
+      reads: [
+        { name: 'calendar', state: 'done' }, { name: 'mail', state: 'running' }, { name: 'bank', state: 'waiting' },
+        { name: 'traits', state: 'waiting' },
+      ],
+      kept: { calendar_events: 224, mail_purchases: 7, bank_purchases: 0, site_items: 3, traits: null },
+    });
+    expect(told.reads).toEqual([
+      { name: 'calendar', state: 'done' }, { name: 'mail', state: 'running' }, { name: 'bank', state: 'waiting' },
+      { name: 'traits', state: 'waiting' },
+    ]);
+    expect(told.kept).toEqual({ calendarEvents: 224, mailPurchases: 7, bankPurchases: 0, siteItems: 3, traits: null });
+    // A read or a state from a newer backend, a read named twice, and what is no read at all.
+    const odd = dreamOf({
+      reads: [
+        { name: 'photos', state: 'done' }, { name: 'mail', state: 'paused' }, { name: 'bank', state: 'failed' },
+        { name: 'bank', state: 'done' }, 'traits', null, { name: 'traits' }, { name: 'traits', state: 'skipped' },
+      ],
+    });
+    expect(odd.reads).toEqual([{ name: 'bank', state: 'failed' }, { name: 'traits', state: 'skipped' }]);
+    for (const reads of [undefined, null, 'calendar', {}, 7]) expect(dreamOf({ reads }).reads).toEqual([]);
+    // A count that is no count is nothing, and never a number that was not sent.
+    expect(dreamOf({ kept: { calendar_events: -1, mail_purchases: '7', bank_purchases: 1.5, traits: 29 } }).kept).toEqual({
+      calendarEvents: null, mailPurchases: 0, bankPurchases: 0, siteItems: 0, traits: 29,
+    });
+    for (const kept of [undefined, null, 'x', 7]) expect(dreamOf({ kept }).kept).toBeNull();
   });
 
   test('every status the backend reports is known, and any other is read as unknown', () => {

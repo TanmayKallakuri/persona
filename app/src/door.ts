@@ -14,7 +14,20 @@ export type SiteStatus =
   | 'unknown';
 export type Site = { site: string; status: SiteStatus; paused: boolean };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
+/** One of the reads that follow a dream's sites, and how far it is. */
+export type ReadName = 'calendar' | 'mail' | 'bank' | 'traits';
+export type ReadState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped';
+export type DreamRead = { name: ReadName; state: ReadState };
+/** What a dream brought in, as numbers. Null: that read did not happen in this dream. */
+export type DreamKept = {
+  calendarEvents: number | null;
+  mailPurchases: number;
+  bankPurchases: number;
+  siteItems: number;
+  traits: number | null;
+};
 export type Dream = {
+  /** `open` until the reads that follow the sites have ended too. */
   status: DreamStatus;
   startedAt: string | null;
   finishedAt: string | null;
@@ -22,6 +35,10 @@ export type Dream = {
   sitesRead: number;
   /** What the dream's reading kept, as a number. */
   itemsKept: number;
+  /** In the order they run. None: the pipeline has not taken the dream yet, or the
+   * backend is one from before it told. */
+  reads: DreamRead[];
+  kept: DreamKept | null;
 };
 /** The user's Google account, as the backend tells it: its status and its address. Never
  * a token. `needs_sign_in`: Google no longer takes what Persona holds, and the user
@@ -165,6 +182,41 @@ function bankOf(value: unknown): Bank {
   };
 }
 
+const READ_NAMES: readonly string[] = ['calendar', 'mail', 'bank', 'traits'];
+const READ_STATES: readonly string[] = ['waiting', 'running', 'done', 'failed', 'skipped'];
+
+/** The reads of a dream. One the app does not know, by its name or its state, is left out. */
+function readsOf(value: unknown): DreamRead[] {
+  if (!Array.isArray(value)) return [];
+  const reads: DreamRead[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { name, state } = entry as Record<string, unknown>;
+    if (typeof name !== 'string' || !READ_NAMES.includes(name)) continue;
+    if (typeof state !== 'string' || !READ_STATES.includes(state)) continue;
+    if (reads.some((read) => read.name === name)) continue;
+    reads.push({ name: name as ReadName, state: state as ReadState });
+  }
+  return reads;
+}
+
+/** A count that may be missing: null when it is not a whole number of zero or more. */
+function countOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function keptOf(value: unknown): DreamKept | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const kept = value as Record<string, unknown>;
+  return {
+    calendarEvents: countOrNull(kept.calendar_events),
+    mailPurchases: count(kept.mail_purchases),
+    bankPurchases: count(kept.bank_purchases),
+    siteItems: count(kept.site_items),
+    traits: countOrNull(kept.traits),
+  };
+}
+
 /** The state as the app uses it. Anything the app does not know is read as unknown, and a
  * reply that is not a state at all is an error. */
 export function parseState(value: unknown): State {
@@ -193,6 +245,8 @@ export function parseState(value: unknown): State {
       sites: count(d.sites),
       sitesRead: Math.min(count(d.sites_read), count(d.sites)),
       itemsKept: count(d.items_kept),
+      reads: readsOf(d.reads),
+      kept: keptOf(d.kept),
     };
   }
   return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank), testing: reply.testing === true };

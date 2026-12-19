@@ -319,8 +319,11 @@ class ChatNotes(unittest.TestCase):
         self.db.execute("set local role service_role")
         held = self.context()["dream"]
         self.assertEqual(
-            {key: held[key] for key in ("status", "picked_up", "sites", "sites_read", "calendar_read", "new_items", "traits_remade")},
-            {"status": "open", "picked_up": False, "sites": 2, "sites_read": 0, "calendar_read": False, "new_items": 0, "traits_remade": False},
+            {key: held[key] for key in ("status", "picked_up", "skipped", "sites", "sites_read", "reads")},
+            {"status": "open", "picked_up": False, "skipped": False, "sites": 2, "sites_read": 0, "reads": []},
+        )
+        self.assertEqual(
+            held["kept"], {"calendar_events": None, "mail_purchases": 0, "bank_purchases": 0, "site_items": 0, "traits": None}
         )
         self.assertIsNone(held["finished_at"])
 
@@ -342,9 +345,22 @@ class ChatNotes(unittest.TestCase):
         )
         self.db.execute("set local role service_role")
         held = self.context()["dream"]
+        self.assertEqual({key: held[key] for key in ("picked_up", "sites_read")}, {"picked_up": True, "sites_read": 1})
+        self.assertEqual((held["kept"]["site_items"], held["kept"]["traits"]), (2, 1))
+
+        # The pickup takes the dream: its reads are told, and it stays open while they run.
+        self.db.execute("reset role")
+        self.db.execute("update public.dreams set runner_claimed_at = null, runner_asked_at = now() where id = %s", (dream,))
+        self.db.execute("set local role service_role")
+        self.one("select public.pickup_claim(array[]::text[])")
+        self.one("select public.dream_finish(%s, 'finished')", dream)
+        self.one("select public.dream_read_start(%s, 'calendar')", dream)
+        held = self.context()["dream"]
+        self.assertEqual(held["status"], "open")
         self.assertEqual(
-            {key: held[key] for key in ("picked_up", "sites_read", "new_items", "traits_remade")},
-            {"picked_up": True, "sites_read": 1, "new_items": 2, "traits_remade": True},
+            held["reads"],
+            [{"name": "calendar", "state": "running"}, {"name": "mail", "state": "waiting"},
+             {"name": "bank", "state": "waiting"}, {"name": "traits", "state": "waiting"}],
         )
 
     def test_the_picture_counts_what_is_held_by_where_it_came_from(self):
