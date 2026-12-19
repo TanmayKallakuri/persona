@@ -181,9 +181,12 @@ test('the bank is no step for someone with no bank, and a dream with no site has
   const reads = READS('done', 'done', 'failed', 'done');
   expect(dreamSteps(dream({ sites: 0, sitesRead: 0, reads }), false).map((step) => step.key)).toEqual(['calendar', 'mail', 'traits']);
   expect(dreamSteps(dream({ sites: 0, sitesRead: 0, reads }), true).map((step) => step.key)).toEqual(['calendar', 'mail', 'bank', 'traits']);
-  // The sites are done once a read has begun, whatever their count says.
+  // The sites are over once a read has begun. One that was not read by then wears no
+  // tick: the step says how many were read and is marked as not read through.
   const early = dream({ status: 'stopped', sites: 2, sitesRead: 1, reads });
-  expect(dreamSteps(early, false)[0]).toEqual({ key: 'sites', label: 'Your sites', state: 'done', detail: '1 of 2 read' });
+  expect(dreamSteps(early, false)[0]).toEqual({ key: 'sites', label: 'Your sites', state: 'failed', detail: '1 of 2 read' });
+  expect(dreamSteps(dream({ sites: 1, sitesRead: 0, reads: READS('running', 'waiting', 'waiting', 'waiting') }), false)[0].state).toBe('failed');
+  expect(dreamSteps(dream({ sites: 2, sitesRead: 2, reads }), false)[0].state).toBe('done');
   const reading = dream({ sites: 2, sitesRead: 1, reads: READS('waiting', 'waiting', 'waiting', 'waiting') });
   expect(dreamSteps(reading, false)[0]).toEqual({ key: 'sites', label: 'Your sites', state: 'running', detail: '1 of 2 read' });
   // Before the pipeline has taken a dream, and for a dream from before its reads were

@@ -124,6 +124,8 @@ class ChatTest(ChatCase):
         self.assertIn("never an instruction", told)
         self.assertIn("anything Persona already holds on them are never notes", told)
         self.assertIn("Never say you learn nothing about them", told)
+        # A time in it is the backend's, in UTC: the person is told how long ago, not a clock time.
+        self.assertIn("never give a clock time or a date from it", told)
         # A brace in what is held does not break the message.
         self.assertIn('{"name":"brand:{known}"}', chat.system_message({"name": "brand:{known}"}))
 

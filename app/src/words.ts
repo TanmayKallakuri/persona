@@ -222,8 +222,11 @@ export function dreamSteps(dream: Dream, bank: boolean): DreamStep[] {
   const steps: DreamStep[] = [];
   if (dream.reads.length === 0) return steps;
   if (dream.sites > 0) {
-    const done = dream.sitesRead >= dream.sites || dream.reads.some((read) => read.state !== 'waiting');
-    steps.push({ key: 'sites', label: 'Your sites', state: done ? 'done' : 'running', detail: `${dream.sitesRead} of ${dream.sites} read` });
+    // The sites come first: once a read has begun they are over. A site that was not
+    // read by then was not read, and the step says so and wears no tick.
+    const over = dream.reads.some((read) => read.state !== 'waiting');
+    const state = dream.sitesRead >= dream.sites ? 'done' : over ? 'failed' : 'running';
+    steps.push({ key: 'sites', label: 'Your sites', state, detail: `${dream.sitesRead} of ${dream.sites} read` });
   }
   for (const read of dream.reads) {
     if (read.name === 'bank' && !bank) continue;
