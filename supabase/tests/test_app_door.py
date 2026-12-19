@@ -633,7 +633,9 @@ class Door(unittest.TestCase):
         self.assertEqual(self.read("wanted", dream, "mail"), {"wanted": True})
         # The skip lands while the mail is being read.
         state = self.call(user, "select public.app_skip_dream()")["dream"]
-        self.assertEqual(state["status"], "finished")  # its sites were done: it is no longer open
+        # Its sites were done, and still it did not finish: the person ended it.
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual(self.one("select status from public.dreams where id = %s", dream), "stopped")
         self.assertEqual([read["state"] for read in state["reads"]], ["done", "skipped", "skipped", "skipped"])
         self.assertTrue(self.one("select skipped_at is not null from public.dreams where id = %s", dream))
         # The pickup is told the running read is not wanted, and the next ones do not start.
