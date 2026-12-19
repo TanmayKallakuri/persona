@@ -76,16 +76,51 @@ test('once a dream has started it greets, takes a message and shows the answer',
   expect(kept.lines).toHaveLength(4);
 });
 
-test('the person picks the model, and the pick goes with the next message', async () => {
+test('the person picks the model from a list in the field, and the pick goes with the next message', async () => {
   const { Holder, door, kept } = setUp();
   await render(<Holder />);
-  expect(screen.getByRole('radio', { name: 'DeepSeek' })).toBeSelected();
-  await fireEvent.press(screen.getByRole('radio', { name: 'Kimi' }));
-  expect(screen.getByRole('radio', { name: 'Kimi' })).toBeSelected();
-  expect(screen.getByRole('radio', { name: 'DeepSeek' })).not.toBeSelected();
+  await screen.findByLabelText('Message');
+  // The field names the model in use. The list is put away until it is asked for.
+  const chip = () => screen.getByRole('button', { name: /^Model: / });
+  expect(chip()).toBeCollapsed();
+  expect(screen.getByRole('button', { name: 'Model: DeepSeek' })).toBeOnTheScreen();
+  expect(screen.queryByTestId('model-menu')).toBeNull();
+  expect(screen.queryByRole('radio')).toBeNull();
+  await fireEvent.press(chip());
+  expect(chip()).toBeExpanded();
+  expect(screen.getAllByRole('menuitem')).toHaveLength(CHAT_MODELS.length);
+  expect(screen.getByRole('menuitem', { name: 'DeepSeek' })).toBeSelected();
+  expect(screen.getByRole('menuitem', { name: 'Kimi' })).not.toBeSelected();
+  // A pick puts the list away and shows in the field.
+  await fireEvent.press(screen.getByRole('menuitem', { name: 'Kimi' }));
+  expect(screen.queryByTestId('model-menu')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Model: Kimi' })).toBeOnTheScreen();
   expect(kept.model).toBe('kimi-k3-1-pro');
   await say('hi');
   expect(door.chat).toHaveBeenCalledWith('hi', [], 'kimi-k3-1-pro');
+  await fireEvent.press(chip());
+  expect(screen.getByRole('menuitem', { name: 'Kimi' })).toBeSelected();
+  expect(screen.getByRole('menuitem', { name: 'DeepSeek' })).not.toBeSelected();
+});
+
+test('the list is put away by a touch elsewhere or a second touch on the model, and nothing is picked', async () => {
+  const { Holder, kept } = setUp();
+  await render(<Holder />);
+  await screen.findByLabelText('Message');
+  const chip = () => screen.getByRole('button', { name: /^Model: / });
+  await fireEvent.press(chip());
+  expect(screen.getByTestId('model-menu')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('model-scrim', { includeHiddenElements: true }));
+  expect(screen.queryByTestId('model-menu')).toBeNull();
+  expect(screen.queryByTestId('model-scrim', { includeHiddenElements: true })).toBeNull();
+  await fireEvent.press(chip());
+  await fireEvent.press(chip());
+  expect(screen.queryByTestId('model-menu')).toBeNull();
+  // Picking the one in use puts it away too.
+  await fireEvent.press(chip());
+  await fireEvent.press(screen.getByRole('menuitem', { name: 'DeepSeek' }));
+  expect(screen.queryByTestId('model-menu')).toBeNull();
+  expect(kept.model).toBe(CHAT_MODELS[0].id);
 });
 
 test('a message that got no answer goes back into the box and the reason is said', async () => {
@@ -159,24 +194,29 @@ test('the person\'s words stand in a bubble and Persona\'s are plain text', asyn
   }
 });
 
-test('a lighter piece slides under the model the person picked', async () => {
+test('the model in the field is as tall and round as the send button, and its list grows out of it', async () => {
   const spring = jest.spyOn(Animated, 'spring');
   const { Holder } = setUp();
   await render(<Holder />);
   await screen.findByLabelText('Message');
-  const radios = screen.getAllByRole('radio');
-  expect(radios).toHaveLength(CHAT_MODELS.length);
-  // Until the switch knows how wide it is there is no piece to place.
-  expect(screen.queryByTestId('model-thumb', { includeHiddenElements: true })).toBeNull();
-  await fireEvent(screen.getByLabelText('Model'), 'layout', { nativeEvent: { layout: { width: 300, height: 36, x: 0, y: 0 } } });
-  const thumb = screen.getByTestId('model-thumb', { includeHiddenElements: true });
-  // Three equal pieces with a small gap between: (300 + 4) / 3 each step, less the gap.
-  expect(look(thumb)).toMatchObject({ position: 'absolute', backgroundColor: 'rgba(255, 255, 255, 0.16)' });
-  expect(look(thumb).width).toBeCloseTo((300 + 4) / 3 - 4);
-  expect(thumb).toHaveProp('pointerEvents', 'none');
-  expect(spring.mock.calls.at(-1)?.[1]).toMatchObject({ toValue: 0, useNativeDriver: true });
-  await fireEvent.press(radios[1]);
+  const chip = screen.getByRole('button', { name: 'Model: DeepSeek' });
+  expect(look(chip)).toMatchObject({ height: 36, borderRadius: 18, flexDirection: 'row', alignItems: 'center' });
+  expect(look(screen.getByText('DeepSeek'))).toMatchObject({ ...type.small, color: colors.text, fontWeight: '600' });
+  // It comes before the words in the field.
+  const row = chip.parent!;
+  expect(row.children[0]).toBe(chip);
+  expect(spring).not.toHaveBeenCalled();
+  await fireEvent.press(chip);
+  // The list springs up from the field's left end.
   expect(spring.mock.calls.at(-1)?.[1]).toMatchObject({ toValue: 1, useNativeDriver: true });
-  expect(screen.getAllByRole('radio')[1]).toBeSelected();
+  const menu = screen.getByTestId('model-menu');
+  let place = menu.parent!;
+  while (look(place).transformOrigin === undefined) place = place.parent!;
+  expect(look(place)).toMatchObject({ alignSelf: 'flex-start', transformOrigin: 'left bottom' });
+  // Each row is Apple's 44 high, and the one in use has the tick.
+  for (const item of screen.getAllByRole('menuitem')) expect(look(item)).toMatchObject({ minHeight: 44 });
+  const ticks = (name: string) => screen.getByRole('menuitem', { name }).children.length;
+  expect(ticks('DeepSeek')).toBe(2);
+  expect(ticks('Kimi')).toBe(1);
   spring.mockRestore();
 });

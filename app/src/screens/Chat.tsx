@@ -45,16 +45,17 @@ export function Chat(props: {
     };
   }, []);
   const fieldFoot = keys ? space.s : bar.room - space.s;
-  // The lighter piece under the chosen model slides to it.
-  const chosen = Math.max(0, CHAT_MODELS.findIndex((choice) => choice.id === model));
-  const [switchWidth, setSwitchWidth] = useState(0);
-  const step = switchWidth > 0 ? (switchWidth + space.xs) / CHAT_MODELS.length : 0;
-  const at = useRef(new Animated.Value(chosen)).current;
+  // The model is picked from a small list that opens over the field.
+  const chosen = CHAT_MODELS.find((choice) => choice.id === model) ?? CHAT_MODELS[0];
+  const [picking, setPicking] = useState(false);
+  const grown = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    const slide = Animated.spring(at, { toValue: chosen, speed: 18, bounciness: 6, useNativeDriver: true });
-    slide.start();
-    return () => slide.stop();
-  }, [at, chosen]);
+    if (!picking) return undefined;
+    grown.setValue(0);
+    const grow = Animated.spring(grown, { toValue: 1, speed: 22, bounciness: 7, useNativeDriver: true });
+    grow.start();
+    return () => grow.stop();
+  }, [grown, picking]);
 
   // The chat opens once a dream has started.
   useEffect(() => {
@@ -114,7 +115,7 @@ export function Chat(props: {
   const empty = typed.trim().length < 1;
   return (
     <KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      {/* The talk fills the screen and scrolls under the two pieces of glass. */}
+      {/* The talk fills the screen and scrolls under the glass of the field. */}
       <ScrollView
         ref={list}
         style={styles.grow}
@@ -140,45 +141,70 @@ export function Chat(props: {
         {busy ? <Waiting label="Persona is answering" /> : null}
       </ScrollView>
 
-      <View pointerEvents="box-none" style={styles.top}>
-        <Glass style={styles.models}>
-          <View
-            accessibilityRole="radiogroup"
-            accessibilityLabel="Model"
-            style={styles.modelRow}
-            onLayout={(event) => setSwitchWidth(event.nativeEvent.layout.width)}
-          >
-            {step > 0 ? (
-              <Animated.View
-                testID="model-thumb"
-                pointerEvents="none"
-                style={[styles.thumb, { width: step - space.xs, transform: [{ translateX: Animated.multiply(at, step) }] }]}
-              />
-            ) : null}
-            {CHAT_MODELS.map((choice) => (
-              <Pressable
-                key={choice.id}
-                accessibilityRole="radio"
-                accessibilityState={{ selected: model === choice.id }}
-                onPress={() => {
-                  if (model !== choice.id) tick();
-                  onModel(choice.id);
-                }}
-                style={styles.model}
-              >
-                <Text maxFontSizeMultiplier={2} style={[styles.modelLabel, model === choice.id && styles.modelLabelOn]}>
-                  {choice.name}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-        </Glass>
-      </View>
+      {/* A touch anywhere else puts the list away. */}
+      {picking ? (
+        <Pressable
+          testID="model-scrim"
+          accessible={false}
+          importantForAccessibility="no"
+          onPress={() => setPicking(false)}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
 
       <View pointerEvents="box-none" style={[styles.foot, { bottom: fieldFoot }]}>
         <Problem text={problem} />
+        {picking ? (
+          <Animated.View
+            style={[
+              styles.menuPlace,
+              { transform: [{ scale: grown.interpolate({ inputRange: [0, 1], outputRange: [0.86, 1] }) }] },
+            ]}
+          >
+            <Glass style={styles.menu}>
+              <View testID="model-menu" accessibilityRole="menu" accessibilityLabel="Model">
+                {CHAT_MODELS.map((choice, index) => (
+                  <Pressable
+                    key={choice.id}
+                    accessibilityRole="menuitem"
+                    accessibilityLabel={choice.name}
+                    accessibilityState={{ selected: model === choice.id }}
+                    onPress={() => {
+                      if (model !== choice.id) tick();
+                      onModel(choice.id);
+                      setPicking(false);
+                    }}
+                    style={({ pressed }) => [styles.choice, index > 0 && styles.choiceLine, pressed && styles.choicePressed]}
+                  >
+                    <Text maxFontSizeMultiplier={2} style={styles.choiceLabel}>
+                      {choice.name}
+                    </Text>
+                    {model === choice.id ? <Icon name="checkmark" size={15} color={colors.accent} /> : null}
+                  </Pressable>
+                ))}
+              </View>
+            </Glass>
+          </Animated.View>
+        ) : null}
         <Glass style={styles.entry}>
           <View style={styles.entryRow} onLayout={(event) => setFieldHeight(event.nativeEvent.layout.height)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Model: ${chosen.name}`}
+              accessibilityHint="Opens the list of models"
+              accessibilityState={{ expanded: picking }}
+              hitSlop={4}
+              onPress={() => {
+                tick();
+                setPicking((now) => !now);
+              }}
+              style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
+            >
+              <Text maxFontSizeMultiplier={1.5} numberOfLines={1} style={styles.chipLabel}>
+                {chosen.name}
+              </Text>
+              <Icon name="chevron.up.chevron.down" size={11} color={colors.dim} />
+            </Pressable>
             <TextInput
               accessibilityLabel="Message"
               value={typed}
@@ -215,22 +241,27 @@ export function Chat(props: {
 // The field with one line in it, and the round button that fits inside it.
 const FIELD = 48;
 const SEND = 36;
-const SWITCH = 44;
+const MENU_ROW = 44;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   grow: { flex: 1 },
   locked: { flex: 1, padding: space.l, justifyContent: 'center' },
   lockedText: { ...type.lead, color: colors.dim, textAlign: 'center' },
-  top: { position: 'absolute', top: space.s, left: space.m, right: space.m },
-  models: { height: SWITCH, borderRadius: SWITCH / 2, padding: space.xs },
-  modelRow: { flex: 1, flexDirection: 'row', gap: space.xs },
-  // One inset inside the glass, so the two curves run together.
-  model: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: (SWITCH - 2 * space.xs) / 2 },
-  thumb: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: (SWITCH - 2 * space.xs) / 2, backgroundColor: 'rgba(255, 255, 255, 0.16)' },
-  modelLabel: { ...type.small, color: colors.dim, fontWeight: '600' },
-  modelLabelOn: { color: colors.text },
-  talk: { paddingTop: space.s + SWITCH + space.m, paddingHorizontal: space.m, gap: space.m },
+  // The chosen model, inside the field, as tall and as round as the send button.
+  chip: {
+    height: SEND, borderRadius: SEND / 2, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  chipLabel: { ...type.small, color: colors.text, fontWeight: '600' },
+  // The list grows out of the chip: from the field's left end, upward.
+  menuPlace: { alignSelf: 'flex-start', transformOrigin: 'left bottom' },
+  menu: { width: 220, borderRadius: 22, overflow: 'hidden' },
+  choice: { minHeight: MENU_ROW, paddingHorizontal: space.m, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  choiceLine: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.edge },
+  choicePressed: { backgroundColor: 'rgba(255, 255, 255, 0.1)' },
+  choiceLabel: { ...type.lead, color: colors.text },
+  talk: { paddingTop: space.m, paddingHorizontal: space.m, gap: space.m },
   mineRow: { alignItems: 'flex-end' },
   theirsRow: { alignItems: 'flex-start' },
   line: { ...type.lead },
@@ -246,7 +277,7 @@ const styles = StyleSheet.create({
   entryRow: { flexDirection: 'row', alignItems: 'flex-end', minHeight: FIELD, padding: (FIELD - SEND) / 2, gap: space.s },
   input: {
     ...type.lead, flex: 1, minHeight: SEND, maxHeight: 132, color: colors.text,
-    paddingLeft: space.m - (FIELD - SEND) / 2, paddingTop: 7, paddingBottom: 7,
+    paddingLeft: space.xs, paddingTop: 7, paddingBottom: 7,
   },
   // The one filled thing on the screen.
   send: { width: SEND, height: SEND, borderRadius: SEND / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
