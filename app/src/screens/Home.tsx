@@ -115,8 +115,27 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       await door.connect(site.site);
       return door.state();
     });
-  const startDream = () => void run('dream', () => door.startDream());
-  const skipDream = () => void run('skip', () => door.skipDream());
+  // A start or a skip can go through and its answer still be lost on the way back. So
+  // when one fails for a reason the backend did not give, the state is looked at once: if
+  // it shows what was asked for, that is the answer and nothing is said.
+  const settled = async (call: () => Promise<State>, done: (now: State) => boolean): Promise<State> => {
+    try {
+      return await call();
+    } catch (error) {
+      if (!(error instanceof DoorError) || (error.code !== 'unknown' && error.code !== 'offline')) throw error;
+      let now: State;
+      try {
+        now = await door.state();
+      } catch {
+        throw error;
+      }
+      if (!done(now)) throw error;
+      return now;
+    }
+  };
+  const startDream = () => void run('dream', () => settled(() => door.startDream(), (now) => now.dream?.status === 'open'));
+  const skipDream = () =>
+    void run('skip', () => settled(() => door.skipDream(), (now) => now.dream !== null && now.dream.status !== 'open'));
   const google = () =>
     void run('google', async () => {
       // A user who closed the browser is told nothing: they know. A sign-in that did not

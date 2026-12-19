@@ -126,6 +126,10 @@ class ChatTest(ChatCase):
         self.assertIn("Never say you learn nothing about them", told)
         # A time in it is the backend's, in UTC: the person is told how long ago, not a clock time.
         self.assertIn("never give a clock time or a date from it", told)
+        # The dream before the newest is explained, and a count of things is not a count of sites.
+        self.assertIn('"dream_before" is the dream before that one', told)
+        self.assertIn("is not a number of sites", told)
+        self.assertIn('When "sites_to_read" is 0 the dream reads no site at all', told)
         # A brace in what is held does not break the message.
         self.assertIn('{"name":"brand:{known}"}', chat.system_message({"name": "brand:{known}"}))
 
