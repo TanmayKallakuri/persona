@@ -7,13 +7,17 @@
 // What it does, in order:
 //   1. The token is asked of Supabase Auth. No user, no chat.
 //   2. The user may chat once a dream of theirs has started (chat_begin).
-//   3. The message goes to the pipeline's host with the shared INGEST_TOKEN. The model is
-//      called there, where the private provider's client and the spend guard are.
-//   4. The answer goes back to the app. The notes the model chose are stored
+//   3. What Persona holds on the user is read (chat_context): how far the dream is, as
+//      times and counts, and the user's traits. The app cannot hand this in: only what
+//      the database gives for the user Auth named is passed on.
+//   4. The message and that go to the pipeline's host with the shared INGEST_TOKEN. The
+//      model is called there, where the private provider's client and the spend guard are.
+//   5. The answer goes back to the app. The notes the model chose are stored
 //      (chat_notes_put) and the app is told how many, never their words.
 //
-// Nothing of a message, an answer or a note is logged or put in an error. The conversation
-// is not stored: the app sends it with each message.
+// Nothing of a message, an answer, a note or a trait is logged or put in an error. The
+// conversation is not stored: the app sends it with each message. What Persona holds is
+// never sent to the app, only to the model.
 
 export type RpcResult = { data: unknown; error: { message: string } | null }
 export type Deps = {
@@ -29,6 +33,8 @@ export type Deps = {
 export const MAX_BODY = 400_000
 export const MAX_MESSAGE = 4000
 export const MAX_HISTORY = 60
+// What Persona holds on a user, as it is passed on. Longer than this and it is left out.
+export const MAX_CONTEXT = 20_000
 const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/
 // The pipeline's host is one of Modal's own addresses and no other. Modal puts a region
@@ -110,6 +116,12 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   const allowed = await deps.rpc('chat_begin', { p_user_id: user })
   if (allowed.error) return json(502, { error: 'chat_failed' })
   if (allowed.data !== true) return json(409, { error: 'no_dream_yet' })
+
+  // An answer can be given without it: a read that fails is one log line and the chat goes on.
+  const known = await deps.rpc('chat_context', { p_user_id: user })
+  if (known.error || !isObject(known.data)) deps.log('chat: what is held on the user was not read')
+  else if (JSON.stringify(known.data).length > MAX_CONTEXT) deps.log('chat: what is held on the user is too long')
+  else request.context = known.data
 
   let answered: Response
   try {
