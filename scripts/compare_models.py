@@ -206,7 +206,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         chosen = names(args.models) or compare.candidates(load_models())
         by_model = {model_id: compare.models_for(model_id) for model_id in chosen}
-        gold = compare.load_label_set()
+        # Read only when it is used: where the tests' files are not (the Modal image), the
+        # jobs that need none of them still run.
+        gold = compare.load_label_set() if "labeller" in jobs else []
     except (ModelsError, ValueError) as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1
