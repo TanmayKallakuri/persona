@@ -65,6 +65,11 @@ MAX_ANSWER_CHARS = 200
 SCROLL_PIXELS = 600
 LOAD_MS = 45_000
 SETTLE_MS = 2_500
+# How long the page has to answer one question, and one run has in all. A page can stop
+# answering for good (a dialog, a script that never ends), and Playwright's own evaluate
+# has no limit, so every question goes through _ask.
+PAGE_MS = 15_000
+RUN_SECONDS = 240
 
 TASK = "Open the page of one product this shop sells, and report that product's name and price."
 
@@ -274,6 +279,12 @@ def messages_for(
     return [{"role": "system", "content": SYSTEM[way]}, {"role": "user", "content": content}]
 
 
+def _ask(page, script: str, argument: object = None) -> object:
+    """What the script returns in the page, or an exception after PAGE_MS."""
+    wrapped = f"(argument) => ({{value: ({script})(argument)}})"
+    return page.wait_for_function(wrapped, arg=argument, timeout=PAGE_MS).json_value()["value"]
+
+
 def _settle(page) -> None:
     try:
         page.wait_for_load_state("domcontentloaded", timeout=15_000)
@@ -285,7 +296,7 @@ def _settle(page) -> None:
 def _block(page) -> str:
     """The kind of block the loaded page is, or "" when it is none or cannot be asked."""
     try:
-        probe = page.evaluate(PROBE_JS)
+        probe = _ask(page, PROBE_JS)
     except Exception:
         return ""
     return block_kind(probe) if isinstance(probe, dict) else ""
@@ -303,7 +314,8 @@ def run_on_page(page, guard: SpendGuard, model: Model, caller: ModelCaller, site
         run.end, run.seconds = word, time.monotonic() - started
         return run
 
-    page.set_default_timeout(15_000)
+    page.set_default_timeout(PAGE_MS)
+    page.on("dialog", lambda dialog: dialog.dismiss())  # a dialog left open stops the page
     try:
         page.set_viewport_size({"width": WIDTH, "height": HEIGHT})
         page.goto(start, wait_until="domcontentloaded", timeout=LOAD_MS)
@@ -320,10 +332,12 @@ def run_on_page(page, guard: SpendGuard, model: Model, caller: ModelCaller, site
             return ended("left_site")
         if run.steps >= MAX_STEPS:
             return ended("steps_used")
+        if time.monotonic() - started > RUN_SECONDS:
+            return ended("time_used")
         try:
-            lines = page.evaluate(LINES_JS, MAX_LINES) if way == "text" else []
-            text = page.evaluate(TEXT_JS) if way == "text" else ""
-            picture = page.screenshot(type="jpeg", quality=70) if way == "screen" else None
+            lines = _ask(page, LINES_JS, MAX_LINES) if way == "text" else []
+            text = _ask(page, TEXT_JS) if way == "text" else ""
+            picture = page.screenshot(type="jpeg", quality=70, timeout=PAGE_MS * 2) if way == "screen" else None
         except Exception:
             return ended("page_not_read")
         messages = messages_for(way, page.url, run.history, picture, text, lines)
@@ -352,7 +366,7 @@ def run_on_page(page, guard: SpendGuard, model: Model, caller: ModelCaller, site
         number = len(run.history) + 1
         if step.action == "done":
             try:
-                shown = page.evaluate(TEXT_JS)
+                shown = _ask(page, TEXT_JS)
             except Exception:
                 return ended("page_not_read")
             right = moved and page.url != first and answer_right(step.name, step.price, shown)
@@ -368,7 +382,7 @@ def run_on_page(page, guard: SpendGuard, model: Model, caller: ModelCaller, site
         else:
             told = f"{step.x},{step.y}"
         try:
-            under = page.evaluate(AT_POINT_JS, [step.x, step.y])
+            under = _ask(page, AT_POINT_JS, [step.x, step.y])
         except Exception:
             return ended("page_not_read")
         if not isinstance(under, dict):

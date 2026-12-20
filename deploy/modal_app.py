@@ -94,6 +94,13 @@ def build_image() -> modal.Image:
     )
 
 
+# A run started by hand (`modal run`) makes an app of its own from this file, and Modal
+# starts that app's schedule too: a second pickup, which could take a dream and would end
+# with the run (seen on 20 December 2026: its "Nothing waits." lines in a hand-started
+# run's output). So the pickup has its schedule only where this file is deployed. Inside a
+# container nothing is scheduled from here: the app already is what it was made as.
+DEPLOYING = not modal.is_local() or sys.argv[1:2] == ["deploy"]
+
 app = modal.App("persona-pickup")
 state = modal.Volume.from_name("persona-state", create_if_missing=True)
 # The files exist only where this is deployed from. Inside the container the image is
@@ -103,7 +110,7 @@ image = build_image() if modal.is_local() else modal.Image.debian_slim(python_ve
 
 @app.function(
     image=image,
-    schedule=modal.Period(minutes=EVERY_MINUTES),
+    schedule=modal.Period(minutes=EVERY_MINUTES) if DEPLOYING else None,
     secrets=[modal.Secret.from_name(SECRET)],
     volumes={STATE: state},
     env={

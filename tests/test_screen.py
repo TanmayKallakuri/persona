@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -43,6 +44,7 @@ class Page:
         self.under, self.opens, self.text, self.probe, self.lines = under or {}, opens or {}, text, probe, list(lines)
         self.mouse = Mouse(self)
         self.pictures = 0
+        self.silent, self.limits = False, []
 
     def set_default_timeout(self, ms): ...
     def set_viewport_size(self, size): self.size = size
@@ -54,16 +56,24 @@ class Page:
         self.pictures += 1
         return b"\xff\xd8 a picture"
 
-    def evaluate(self, script, argument=None):
-        if script is screen.PROBE_JS:
-            return self.probe
-        if script is screen.TEXT_JS:
-            return self.text
-        if script is screen.LINES_JS:
-            return self.lines
-        if script is screen.AT_POINT_JS:
-            return self.under.get(tuple(argument))
-        raise AssertionError("a script the test does not know")
+    def on(self, event, handler):
+        self.handlers = {**getattr(self, "handlers", {}), event: handler}
+
+    def wait_for_function(self, expression, arg=None, timeout=None):
+        if self.silent:
+            raise TimeoutError("the page did not answer")
+        self.limits.append(timeout)
+        if screen.PROBE_JS in expression:
+            value = self.probe
+        elif screen.TEXT_JS in expression:
+            value = self.text
+        elif screen.LINES_JS in expression:
+            value = self.lines
+        elif screen.AT_POINT_JS in expression:
+            value = self.under.get(tuple(arg))
+        else:
+            raise AssertionError("a script the test does not know")
+        return SimpleNamespace(json_value=lambda: {"value": value})
 
 
 def caller_of(*replies):
@@ -212,6 +222,24 @@ class ScreenTest(unittest.TestCase):
         self.guard.cap_usd = 0.0
         with self.assertRaises(SpendCapReached):
             self.run_it(Page(), caller_of(step(action="scroll")))
+
+    def test_a_page_that_stops_answering_cannot_hold_the_run(self):
+        # Every question to the page has a time limit, and a dialog is dismissed.
+        page = Page(under={(400, 300): CARD}, opens={(400, 300): PRODUCT})
+        self.run_it(page, caller_of(step(x=400, y=300), step(action="done", name="Pliers", price="$12.01")))
+        self.assertEqual(set(page.limits), {screen.PAGE_MS})
+        dismissed = []
+        page.handlers["dialog"](SimpleNamespace(dismiss=lambda: dismissed.append(True)))
+        self.assertEqual(dismissed, [True])
+        self.assertNotIn(".evaluate(", Path(screen.__file__).read_text(encoding="utf-8"))
+        # A page that never answers the block check is not called a block, and the run
+        # ends at the next thing it has to read.
+        silent = Page()
+        silent.silent = True
+        self.assertEqual(self.run_it(silent, caller_of(), way="text").end, "page_not_read")
+        # A run has a time of its own, whatever the steps left.
+        with unittest.mock.patch.object(screen, "RUN_SECONDS", -1):
+            self.assertEqual(self.run_it(Page(), caller_of()).end, "time_used")
 
     def test_only_known_shops_and_ways_are_run_and_the_practice_store_is_the_default(self):
         self.assertEqual(screen.PRACTICE_SITES, ("practicesoftwaretesting",))

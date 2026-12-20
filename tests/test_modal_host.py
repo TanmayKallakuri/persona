@@ -92,7 +92,14 @@ class ModalAppTest(unittest.TestCase):
         keywords = function_keywords()
         self.assertEqual(ast.unparse(keywords["max_containers"]), "1")
         self.assertEqual(ast.unparse(keywords["retries"]), "0")
-        self.assertEqual(ast.unparse(keywords["schedule"]), "modal.Period(minutes=EVERY_MINUTES)")
+        # On its schedule only where the file is deployed: a run started by hand makes an
+        # app of its own, and a second pickup there would take a dream and end with the run.
+        self.assertEqual(
+            ast.unparse(keywords["schedule"]), "modal.Period(minutes=EVERY_MINUTES) if DEPLOYING else None"
+        )
+        self.assertIn('DEPLOYING = not modal.is_local() or sys.argv[1:2] == ["deploy"]', SOURCE)
+        schedules = [node for node in ast.walk(TREE) if isinstance(node, ast.keyword) and node.arg == "schedule"]
+        self.assertEqual(len(schedules), 1)
         self.assertEqual(constant("EVERY_MINUTES"), 2)
         self.assertEqual(ast.unparse(keywords["timeout"]), "TIMEOUT_SECONDS")
 
