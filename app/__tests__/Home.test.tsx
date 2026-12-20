@@ -297,6 +297,49 @@ test('a refusal is said in plain words and the screen stays', async () => {
   expect(ended).not.toHaveBeenCalled();
 });
 
+test('a start whose answer was lost is not called a failure when the dream did start', async () => {
+  for (const lost of ['unknown', 'offline'] as const) {
+    const { door, ended } = setUp();
+    await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+    door.startDream.mockRejectedValueOnce(new DoorError(lost));
+    // The look that follows finds the dream running.
+    door.state.mockResolvedValueOnce(DREAMING);
+    await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+    await screen.unmount();
+  }
+});
+
+test('a start that failed and started nothing is still said, and so is one the look could not settle', async () => {
+  const { door, ended } = setUp();
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  // The look finds no dream running: the start did fail.
+  door.startDream.mockRejectedValueOnce(new DoorError('unknown'));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('That did not work. Try again.');
+  // The look fails too: the first failure is the one said.
+  door.startDream.mockRejectedValueOnce(new DoorError('offline'));
+  door.state.mockRejectedValueOnce(new DoorError('unknown'));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('No connection. Check the internet and try again.');
+  // A refusal the backend gave is believed as it is, with no second look.
+  const looks = door.state.mock.calls.length;
+  door.startDream.mockRejectedValueOnce(new DoorError('one_dream_a_day'));
+  await fireEvent.press(screen.getByRole('button', { name: 'Start dreaming' }));
+  expect(door.state.mock.calls.length).toBe(looks);
+});
+
+test('a skip whose answer was lost is not called a failure when the dream did end', async () => {
+  const { door, ended } = setUp({ ...DREAMING, testing: true });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  door.skipDream.mockRejectedValueOnce(new DoorError('unknown'));
+  door.state.mockResolvedValueOnce({ ...FINISHED, testing: true });
+  await fireEvent.press(screen.getByRole('button', { name: 'Skip dreaming' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Last dream finished')).toBeOnTheScreen();
+});
+
 test('without Google the start button is off and says why, whatever else is connected', async () => {
   const sites = [{ site: 'amazon', status: 'signed_in' as const, paused: false }];
   for (const state of [

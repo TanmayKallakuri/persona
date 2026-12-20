@@ -303,8 +303,9 @@ class ChatNotes(unittest.TestCase):
     def test_a_user_with_nothing_yet_gets_an_empty_picture(self):
         nobody = self.new_user()
         held = self.context(nobody)
-        self.assertEqual(sorted(held), ["connected", "dream", "held", "now", "traits"])
+        self.assertEqual(sorted(held), ["connected", "dream", "dream_before", "held", "now", "traits"])
         self.assertIsNone(held["dream"])
+        self.assertIsNone(held["dream_before"])
         self.assertEqual(held["connected"], {"google": False, "bank": False, "sites": 0})
         self.assertEqual(set(held["held"].values()), {0})
         self.assertEqual(held["traits"], [])
@@ -319,13 +320,14 @@ class ChatNotes(unittest.TestCase):
         self.db.execute("set local role service_role")
         held = self.context()["dream"]
         self.assertEqual(
-            {key: held[key] for key in ("status", "picked_up", "skipped", "sites", "sites_read", "reads")},
-            {"status": "open", "picked_up": False, "skipped": False, "sites": 2, "sites_read": 0, "reads": []},
+            {key: held[key] for key in ("status", "picked_up", "skipped", "sites_to_read", "sites_read", "reads")},
+            {"status": "open", "picked_up": False, "skipped": False, "sites_to_read": 2, "sites_read": 0, "reads": []},
         )
+        self.assertNotIn("sites", held)  # one name for the number of sites, and it says what it counts
         self.assertEqual(
             held["kept"], {"calendar_events": None, "mail_purchases": 0, "bank_purchases": 0, "site_items": 0, "traits": None}
         )
-        self.assertIsNone(held["finished_at"])
+        self.assertIsNone(held["ended_at"])
 
         self.db.execute("reset role")
         self.db.execute("update public.dreams set runner_claimed_at = created_at where id = %s", (dream,))
@@ -363,6 +365,42 @@ class ChatNotes(unittest.TestCase):
              {"name": "bank", "state": "waiting"}, {"name": "traits", "state": "waiting"}],
         )
 
+    def test_the_picture_tells_the_dream_before_the_newest_one_too(self):
+        # setUp gave the user one dream. With no other, there is none before it.
+        only = self.context()
+        self.assertIsNotNone(only["dream"])
+        self.assertIsNone(only["dream_before"])
+        self.db.execute("reset role")
+        earlier, newest = str(uuid.uuid4()), str(uuid.uuid4())
+        self.db.execute("update public.dreams set created_at = now() - interval '3 days' where user_id = %s", (self.user,))
+        self.db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status, created_at, finished_at, runner_claimed_at, skipped_at)"
+            " values (%s, %s, '{}', 9, 'stopped', now() - interval '1 day', now() - interval '1 day' + interval '2 minutes',"
+            " now() - interval '1 day', now() - interval '1 day' + interval '2 minutes')",
+            (earlier, self.user),
+        )
+        self.db.execute(
+            "insert into public.dream_reads (dream_id, name, state) values (%s, 'calendar', 'done'), (%s, 'mail', 'skipped')",
+            (earlier, earlier),
+        )
+        self.db.execute(
+            "insert into public.dreams (id, user_id, sites, max_jobs, status, created_at) values (%s, %s, '{}', 9, 'open', now())",
+            (newest, self.user),
+        )
+        self.db.execute("set local role service_role")
+        held = self.context()
+        self.assertEqual((held["dream"]["status"], held["dream"]["sites_to_read"]), ("open", 0))
+        before = held["dream_before"]
+        self.assertEqual(
+            {key: before[key] for key in ("status", "skipped", "picked_up", "sites_to_read", "reads")},
+            {"status": "stopped", "skipped": True, "picked_up": True, "sites_to_read": 0,
+             "reads": [{"name": "calendar", "state": "done"}, {"name": "mail", "state": "skipped"}]},
+        )
+        self.assertIsNotNone(before["ended_at"])
+        self.assertEqual(sorted(before), sorted(held["dream"]))  # both are told the same way
+        # Only the one right before it: the dream of three days ago is not told.
+        self.assertLess(before["started_at"], held["dream"]["started_at"])
+
     def test_the_picture_counts_what_is_held_by_where_it_came_from(self):
         self.db.execute("reset role")
         self.db.execute("insert into public.site_registry (site) values ('gmail'), ('chat') on conflict do nothing")
@@ -376,7 +414,7 @@ class ChatNotes(unittest.TestCase):
         held = self.context()["held"]
         self.assertEqual(
             held,
-            {"calendar_events": 0, "mail_purchases": 3, "bank_purchases": 3, "site_items": 4, "things_said_in_chat": 2, "traits": 0},
+            {"calendar_events": 0, "mail_purchases": 3, "bank_purchases": 3, "items_from_sites": 4, "things_said_in_chat": 2, "traits": 0},
         )
 
     def test_the_traits_come_the_surest_first_sixty_at_most_and_only_the_users_own(self):
@@ -413,6 +451,7 @@ class ChatNotes(unittest.TestCase):
                 f"select * from public.chat_notes_for_dream('{self.user}')",
                 f"select public.chat_notes_to_events('{self.user}')",
                 f"select public.chat_context('{self.user}')",
+                f"select public.chat_dream_of('{uuid.uuid4()}')",
             ):
                 with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=f"{role}: {query}"), self.db.transaction():
                     self.db.execute(f"set local role {role}")
