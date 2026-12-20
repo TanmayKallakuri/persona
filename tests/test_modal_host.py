@@ -92,7 +92,14 @@ class ModalAppTest(unittest.TestCase):
         keywords = function_keywords()
         self.assertEqual(ast.unparse(keywords["max_containers"]), "1")
         self.assertEqual(ast.unparse(keywords["retries"]), "0")
-        self.assertEqual(ast.unparse(keywords["schedule"]), "modal.Period(minutes=EVERY_MINUTES)")
+        # On its schedule only where the file is deployed: a run started by hand makes an
+        # app of its own, and a second pickup there would take a dream and end with the run.
+        self.assertEqual(
+            ast.unparse(keywords["schedule"]), "modal.Period(minutes=EVERY_MINUTES) if DEPLOYING else None"
+        )
+        self.assertIn('DEPLOYING = not modal.is_local() or sys.argv[1:2] == ["deploy"]', SOURCE)
+        schedules = [node for node in ast.walk(TREE) if isinstance(node, ast.keyword) and node.arg == "schedule"]
+        self.assertEqual(len(schedules), 1)
         self.assertEqual(constant("EVERY_MINUTES"), 2)
         self.assertEqual(ast.unparse(keywords["timeout"]), "TIMEOUT_SECONDS")
 
@@ -107,9 +114,25 @@ class ModalAppTest(unittest.TestCase):
         self.assertIn('[sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id]', SOURCE)
         self.assertNotIn("shell=True", SOURCE)
         self.assertTrue((APP.parent.parent / "scripts" / "read_google_calendar.py").is_file())
-        # Six functions and no other: the pickup on its schedule, this one, the mail, the banks, the traits and the chat.
+        # Seven functions and no other: the pickup on its schedule, this one, the mail, the banks, the traits,
+        # the test ground and the chat.
         decorated = [node.name for node in TREE.body if isinstance(node, ast.FunctionDef) and node.decorator_list]
-        self.assertEqual(decorated, ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits", "chat"])
+        self.assertEqual(
+            decorated,
+            ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits", "compare_models", "chat"],
+        )
+
+    def test_the_test_ground_runs_once_under_the_days_cap_and_takes_no_user(self):
+        keywords = function_keywords("compare_models")
+        self.assertEqual(sorted(keywords), ["env", "image", "max_containers", "retries", "secrets", "timeout", "volumes"])
+        self.assertEqual(ast.unparse(keywords["retries"]), "0")
+        self.assertEqual(ast.unparse(keywords["env"]), "{'PERSONA_SPEND_FILE': f'{STATE}/spend.json'}")
+        self.assertEqual((ast.unparse(keywords["timeout"]), constant("COMPARE_SECONDS")), ("COMPARE_SECONDS", 7200))
+        function = next(node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "compare_models")
+        # No user id: it reads nobody's data. Each value is one argument of the script. No shell.
+        self.assertEqual([argument.arg for argument in function.args.args], ["jobs", "models", "screen_sites", "ways"])
+        self.assertIn('[sys.executable, "-u", f"{HOME}/scripts/compare_models.py", "--jobs", jobs]', SOURCE)
+        self.assertTrue((APP.parent.parent / "scripts" / "compare_models.py").is_file())
 
     def test_the_chat_is_a_web_app_with_the_keys_and_a_spend_file_of_its_own(self):
         (function,) = [node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "chat"]
