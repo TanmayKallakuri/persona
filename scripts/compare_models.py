@@ -3,6 +3,7 @@
     python scripts/compare_models.py
     python scripts/compare_models.py --models kimi-k3-1-pro,glm-5-3 --jobs extractor,labeller
     python scripts/compare_models.py --jobs mapper --sites lambdatest-playground
+    python scripts/compare_models.py --jobs screen --screen-sites practicesoftwaretesting,bestbuy
 
 With no --models it takes every model models.toml lists. Each candidate does up to four
 jobs: the extractor on made-up order pages, the trait maker's labels on made-up searches
@@ -10,6 +11,10 @@ and purchases, the main slot's pick of the next job in made-up dreams, and the s
 signed out, on a practice store. The first two are marked against written answers. In the
 made-up dreams there is always work left, so a job picked is right and a stop is not. The
 mapper's run is counted, not marked.
+
+A fifth job is run only when it is named: screen (persona/screen.py). Each candidate does
+one small job on a shop's public pages twice, once from a picture of the page and once
+from its text, signed out and read-only. A shop that blocks is not gone back to.
 
 Every model call goes through the spend guard. Nothing is stored: no event, no trace, no
 site record, no label. It reads no user's data. It prints counts, never a page's text or
@@ -32,11 +37,15 @@ from persona.gateway import caller_for
 from persona.mapping import ROLE as MAPPER
 from persona.mapping import SITES, run_mapping
 from persona.models import ModelsError, load_models
+from persona.screen import PRACTICE_SITES, WAYS, kernel_screen_on_headless, run_screen
+from persona.screen import SITES as SCREEN_SITES
 from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 from persona.traits import ROLE as LABELLER
 from persona.traits import label_items
 
 JOBS = ("extractor", "labeller", "orchestrator", "mapper")
+# Run only when named: it opens a browser for every candidate, site and way.
+NAMED_JOBS = ("screen",)
 MAIN = "main"
 # The practice stores the mapper is sent to when none is named.
 DEFAULT_SITES = ("lambdatest-playground", "automationexercise")
@@ -139,6 +148,30 @@ def run_mapper(config, guard, models, site: str) -> tuple:
     )  # fmt: skip
 
 
+def run_screen_job(config, guard, by_model: dict, sites: list[str], ways: list[str]) -> list[tuple]:
+    """Every candidate on every site in every way. A site that blocked once is left alone
+    for the rest of the run."""
+    rows, blocked = [], set()
+    for site in sites:
+        for model_id, models in by_model.items():
+            model = models.model_for(MAPPER)
+            caller = caller_for(models.provider_for(MAPPER), config)
+            for way in ways:
+                if site in blocked:
+                    rows.append((model_id, site, way, "not run: the site blocked", *("-",) * 8))
+                    continue
+                run = run_screen(config.kernel_api_key, guard, model, caller, site, way)
+                if run.blocked:
+                    blocked.add(site)
+                rows.append((
+                    model_id, site, way, run.end, run.steps, run.clicks, run.refused, run.bad_replies,
+                    run.model_calls, f"{run.tokens_in}/{run.tokens_out}", f"${run.cost_usd:.4f}",
+                    f"{run.seconds:.0f}",
+                ))  # fmt: skip
+                print(f"Done with the screen test: {model_id} on {site}, by {way}: {run.end}", flush=True)
+    return rows
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
@@ -147,10 +180,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", default=",".join(JOBS), help=f"of {', '.join(JOBS)}")
     parser.add_argument("--sites", default=",".join(DEFAULT_SITES), help="practice stores for the mapper")
     parser.add_argument("--repeat", type=int, default=2, help="calls for each page, the label set and each dream")
+    parser.add_argument(
+        "--screen-sites", default=",".join(PRACTICE_SITES), help=f"shops for the screen test, of {', '.join(SCREEN_SITES)}"
+    )
+    parser.add_argument("--ways", default=",".join(WAYS), help=f"how the screen test is done, of {', '.join(WAYS)}")
     args = parser.parse_args(argv)
     jobs, sites = names(args.jobs), names(args.sites)
-    if not jobs or set(jobs) - set(JOBS):
-        parser.error(f"--jobs takes {', '.join(JOBS)}")
+    screen_sites, ways = names(args.screen_sites), names(args.ways)
+    if not jobs or set(jobs) - set(JOBS) - set(NAMED_JOBS):
+        parser.error(f"--jobs takes {', '.join(JOBS + NAMED_JOBS)}")
+    if "screen" in jobs and (not screen_sites or set(screen_sites) - set(SCREEN_SITES)):
+        parser.error(f"--screen-sites takes {', '.join(SCREEN_SITES)}")
+    if "screen" in jobs and (not ways or set(ways) - set(WAYS)):
+        parser.error(f"--ways takes {', '.join(WAYS)}")
     if "mapper" in jobs and (not sites or set(sites) - set(SITES)):
         parser.error(f"--sites takes {', '.join(sorted(SITES))}")
     if not 1 <= args.repeat <= 5:
@@ -172,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     print(f"Models: {', '.join(by_model)}. Nothing is stored.")
     today = datetime.now(timezone.utc).date()
-    extractor_rows, labeller_rows, orchestrator_rows, mapper_rows = [], [], [], []
+    extractor_rows, labeller_rows, orchestrator_rows, mapper_rows, screen_rows = [], [], [], [], []
     stopped = None
     try:
         for model_id, models in by_model.items():
@@ -194,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
                 orchestrator_rows.append(
                     run_orchestrator(guard, models.model_for(MAIN), caller, args.repeat)
                 )
-            if set(jobs) - {"mapper"}:
+            if set(jobs) - {"mapper", "screen"}:
                 print(f"Done with the made-up work: {model_id}", flush=True)
         if "mapper" in jobs:
             for site in sites:
@@ -202,6 +244,10 @@ def main(argv: list[str] | None = None) -> int:
                     guard.check()  # no browser is started when model calls would be refused
                     mapper_rows.append(run_mapper(config, guard, models, site))
                     print(f"Done with the mapper: {model_id} on {site}", flush=True)
+        if "screen" in jobs:
+            guard.check()
+            print(f"Kernel's own screen controls on a headless browser: {kernel_screen_on_headless(config.kernel_api_key)}")
+            screen_rows = run_screen_job(config, guard, by_model, screen_sites, ways)
     except (SpendCapReached, SpendFileError) as error:
         stopped = str(error)
     except ModelsError as error:
@@ -236,6 +282,15 @@ def main(argv: list[str] | None = None) -> int:
                 "timed out", "tokens in/out", "cost", "seconds",
             ),
             mapper_rows,
+        )  # fmt: skip
+    if screen_rows:
+        table(
+            "Screen test: one product's page opened and its name and price reported. Signed out, read-only.",
+            (
+                "model", "shop", "way", "end", "steps", "clicks", "refused", "bad replies", "model calls",
+                "tokens in/out", "cost", "seconds",
+            ),
+            screen_rows,
         )  # fmt: skip
     print()
     try:

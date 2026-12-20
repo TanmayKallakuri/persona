@@ -38,6 +38,12 @@ and publishes their traits (scripts/traits.py). It prints counts:
 
     modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles
 
+A sixth runs the model test ground (scripts/compare_models.py) where the keys are. It
+reads no user's data and stores nothing. With no argument it does the screen test on the
+practice store:
+
+    modal run deploy/modal_app.py::compare_models --jobs screen --screen-sites practicesoftwaretesting,bestbuy
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -68,6 +74,8 @@ TIMEOUT_SECONDS = 4 * 60 * 60
 READ_SECONDS = 10 * 60
 # One read of the receipts in a mailbox: a model call for each mail.
 MAIL_SECONDS = 2 * 60 * 60
+# The test ground: every candidate on every shop in both ways, a model call for each step.
+COMPARE_SECONDS = 2 * 60 * 60
 
 
 def build_image() -> modal.Image:
@@ -186,6 +194,31 @@ def make_traits(user_id: str, tz: str = "America/Los_Angeles") -> None:
         ended = subprocess.run(
             [sys.executable, "-u", f"{HOME}/scripts/traits.py", "--user", user_id, "--tz", tz], cwd=HOME
         )
+    finally:
+        state.commit()  # what this run spent counts against the day's cap
+    if ended.returncode != 0:
+        raise RuntimeError(f"The run ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    # The day's spend total lives on the Volume, as for the pickup: one cap for all.
+    env={"PERSONA_SPEND_FILE": f"{STATE}/spend.json"},
+    max_containers=1,
+    timeout=COMPARE_SECONDS,
+    retries=0,  # a run that failed is not started again by Modal
+)
+def compare_models(jobs: str = "screen", models: str = "", screen_sites: str = "", ways: str = "") -> None:
+    # Each value goes to the script as one argument of its own, never through a shell. The
+    # script refuses a job, a model, a shop or a way it does not know.
+    asked = [sys.executable, "-u", f"{HOME}/scripts/compare_models.py", "--jobs", jobs]
+    for flag, value in (("--models", models), ("--screen-sites", screen_sites), ("--ways", ways)):
+        if value:
+            asked += [flag, value]
+    try:
+        ended = subprocess.run(asked, cwd=HOME)
     finally:
         state.commit()  # what this run spent counts against the day's cap
     if ended.returncode != 0:
