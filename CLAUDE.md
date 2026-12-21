@@ -19,8 +19,8 @@
     process, with no worker, no gateway and no model. A dream never signs in. A password
     is typed only on the host of the sign-in address saved with the login. It is never
     printed, logged, stored, put in an error or passed to a model. Coding agents never run
-    `scripts/set_login.py`, never pipe input into it, and never read a password from the
-    login store.
+    `scripts/set_login.py` or `deploy/logins_from_csv.py`, never pipe input into them, never
+    open a file of saved passwords, and never read a password from the login store.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,

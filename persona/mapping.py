@@ -20,6 +20,10 @@ SITES = {
     "lambdatest-playground": "https://ecommerce-playground.lambdatest.io/",
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
+    # A real site: the saved login is one person's own account (rule 10). Nothing opens it
+    # until a founder has approved its read addresses and hosts and named its owner. The
+    # address is on the host the site signs in on and keeps its account pages on.
+    "bestbuy": "https://www.bestbuy.com/",
 }
 
 ROLE = "site_mapper"
