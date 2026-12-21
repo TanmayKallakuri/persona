@@ -47,17 +47,20 @@ TOOLS = [
     "signin_check",
 ]  # fmt: skip
 
+WAYS_URL = f"https://{HOST}/login/ways"
 EMAIL = {"type": "email", "name": "email", "id": "email"}
 PASSWORD = {"type": "password", "name": "password", "id": "password"}
 CODE = {"type": "text", "name": "otp", "id": "totp", "autocomplete": "one-time-code"}
 
 
-def screen(url, *fields, status=200, captcha=False, document=None, moving=False):
+def screen(url, *fields, status=200, captcha=False, document=None, moving=False, password_way=None):
     """`document` is the address of the fields' own document, when it is not the page's.
-    A `moving` screen is a page on its way to another: it cannot be looked at."""
+    A `moving` screen is a page on its way to another: it cannot be looked at.
+    `password_way` is the screen that shows once the page's one way to sign in with the
+    password is ticked: a page that asks how to sign in (step BP)."""
     return SimpleNamespace(
         url=url, fields=[dict(item) for item in fields], status=status, captcha=captcha,
-        document=document or url, moving=moving,
+        document=document or url, moving=moving, password_way=password_way,
     )  # fmt: skip
 
 
@@ -188,6 +191,7 @@ class FakePage:
         self.opened: list[str] = []
         self.typed: list[tuple] = []
         self.pressed: list[tuple] = []
+        self.chosen: list[str] = []
 
     @property
     def url(self):
@@ -201,6 +205,20 @@ class FakePage:
     def locator(self, selector):
         FakePage.clock += self.look_ms
         return FakeLocator(self, selector)
+
+    def evaluate(self, script, arguments):
+        if script != signin._CHOOSE_PASSWORD_JS:
+            raise AssertionError("a script the filler does not own")
+        host, port = arguments
+        here = urlsplit(self.screen.document)
+        here_port = "" if here.port in (None, 443) else str(here.port)
+        if here.scheme != "https" or here.hostname != host or here_port != port:
+            return "wrong_host"
+        self.chosen.append(self.screen.url)
+        if self.screen.password_way is None:
+            return "none"
+        self.screen = self.screen.password_way  # the tick shows the password field
+        return "chosen"
 
     def wait_for_timeout(self, milliseconds):
         self.waits.append(milliseconds)
@@ -246,6 +264,27 @@ CASES = {
         ),
         SIGNED_IN,
         5,
+    ),
+    "a page that asks how to sign in": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL), CHECK_URL: account()},
+            [screen(WAYS_URL, CODE, password_way=screen(WAYS_URL, PASSWORD)), account()],
+        ),
+        SIGNED_IN,
+        5,
+    ),
+    "a page that asks how to sign in, with no way by password": (
+        lambda: FakePage({SIGNIN_URL: screen(SIGNIN_URL, EMAIL)}, [screen(WAYS_URL, CODE)]),
+        "signin_form_unclear",
+        3,
+    ),
+    "a page that asks how to sign in, on another host": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL)},
+            [screen(WAYS_URL, CODE, document=f"{OTHER}/ways", password_way=screen(WAYS_URL, PASSWORD))],
+        ),
+        "signin_wrong_host",
+        3,
     ),
     "sign-in address on another host": (
         lambda: one_step(
@@ -576,6 +615,26 @@ class FillerTest(FillerCase):
             self.assertEqual((page.typed, page.pressed), ([], []), name)
         page, _ = self.run_case("no password field after the username")
         self.assertEqual(self.passwords_typed(page), [])
+
+    def test_bp_a_page_that_asks_how_to_sign_in_gets_the_password_way_ticked_and_nothing_pressed(self):
+        page, _ = self.run_case("a page that asks how to sign in")
+        self.assertEqual(page.typed, [(HOST, "email", LOGIN.username), (HOST, "password", MARKER)])
+        self.assertEqual(page.chosen, [WAYS_URL])
+        # Enter after the username and Enter in the password field: nothing else was
+        # pressed, so the code field of the way ticked at first got nothing.
+        self.assertEqual(page.pressed, [(0, "Enter"), (0, "Enter")])
+
+    def test_bp_with_no_way_by_password_or_on_another_host_the_password_is_not_typed(self):
+        for name in (
+            "a page that asks how to sign in, with no way by password",
+            "a page that asks how to sign in, on another host",
+        ):
+            page, _ = self.run_case(name)
+            self.assertEqual(self.passwords_typed(page), [], name)
+            self.assertEqual(page.pressed, [(0, "Enter")], name)  # only after the username
+        # A form that shows its password field is never asked how: nothing is ticked.
+        for name in ("one step", "two steps"):
+            self.assertEqual(self.run_case(name)[0].chosen, [], name)
 
     def test_06_a_password_field_still_visible_after_enter_is_a_rejection(self):
         page, result = self.run_case("password field still there")

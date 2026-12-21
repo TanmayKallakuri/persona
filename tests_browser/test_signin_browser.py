@@ -46,6 +46,38 @@ document.getElementById('user').addEventListener('keydown', (event) => {
 CAPTCHA_FRAME = (
     '<iframe src="https://www.google.com/recaptcha/api2/anchor" width="300" height="80"></iframe>'
 )
+# After the username the site asks how to sign in, the way a large shop does (step BP): a
+# texted code is ticked at first, with its own text fields, and the password field shows
+# only once "Use password" is ticked. The button sends whatever way is ticked, so with the
+# code still ticked it would text the person. `{ways}` is the list of ways.
+WAYS = """<input name="user" id="user"><div id="next"></div><script>
+const ways = {ways};
+const show = (picked) => {
+  const rows = ways.map((way, index) =>
+    '<div><input type="radio" name="way" id="w' + index + '"' + (index === picked ? ' checked' : '') + '>'
+    + '<label for="w' + index + '">' + way + '</label></div>').join('');
+  const field = /^Use password/.test(ways[picked])
+    ? '<input type="password" name="pw"><button type="button" id="forgot">Forgot your password?</button>'
+    : '<input type="text" name="last4"><input type="text" name="lastname">';
+  document.getElementById('next').innerHTML =
+    '<form action="/done" method="post">' + rows + field + '<button id="go">Continue</button></form>';
+  ways.forEach((way, index) => document.getElementById('w' + index).addEventListener('change', () => show(index)));
+  document.getElementById('go').addEventListener('click', (event) => {
+    if (!/^Use password/.test(ways[picked])) { event.preventDefault(); fetch('/send-code', {method: 'POST', body: ways[picked]}); }
+  });
+  const forgot = document.getElementById('forgot');
+  if (forgot) forgot.addEventListener('click', () => fetch('/reset', {method: 'POST'}));
+};
+document.getElementById('user').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  document.getElementById('user').remove();
+  show(0);
+});
+</script>"""
+SHOP_WAYS = (
+    '["Text a code to my account phone number", "Send a code to my email", "Email a sign-in link",'
+    ' "Use your Google account", "Use password"]'
+)
 # A form that keeps its own state from input events and posts that state. It never reads
 # the fields.
 STATEFUL = """<input type="email" id="email"><input type="password" id="pw"><script>
@@ -181,6 +213,32 @@ class SignInTest(BrowserCase):
         result = sign_in(page, LOGIN, HOST)
         self.assertEqual((result.outcome, len(result.steps)), (SIGNED_IN, 5))
         self.assertIn(MARKER, self.posted(HOST))
+
+    def test_bp_a_site_that_asks_how_to_sign_in_gets_the_password_way_and_no_code_is_sent(self):
+        page = self.open({SIGNIN_URL: WAYS.replace("{ways}", SHOP_WAYS)})
+        result = sign_in(page, LOGIN, HOST)
+        self.assertEqual((result.outcome, len(result.steps)), (SIGNED_IN, 5))
+        sent = self.posted(HOST)
+        self.assertIn(MARKER, sent)
+        self.assertIn("/done", sent)
+        # The way ticked at first was never sent, and nothing was reset.
+        self.assertNotIn("/send-code", sent)
+        self.assertNotIn("/reset", sent)
+
+    def test_bp_with_no_way_or_two_ways_by_password_nothing_is_ticked_and_no_password_typed(self):
+        for ways in (
+            '["Text a code to my account phone number", "Send a code to my email"]',
+            '["Text a code to my account phone number", "Use password", "Use password on this device"]',
+            '["Text a code to my account phone number", "Email me a link to reset my password"]',
+            '["Text a code to my account phone number", "Text me a new password code"]',
+        ):
+            page = self.open({SIGNIN_URL: WAYS.replace("{ways}", ways)})
+            result = sign_in(page, LOGIN, HOST)
+            self.assertEqual(result.outcome, "signin_form_unclear", ways)
+            self.assertTrue(page.locator("#w0").is_checked(), ways)  # as the site showed it
+            sent = self.everything_sent()
+            for word in (MARKER, "/send-code", "/reset", "/done"):
+                self.assertNotIn(word, sent, ways)
 
     def test_2_a_form_that_keeps_its_own_state_gets_both_values(self):
         page = self.open({SIGNIN_URL: STATEFUL})
