@@ -8,9 +8,10 @@
 //
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
-// connection_account_name, pickup_claim, dream_read_start, dream_read_wanted,
-// dream_read_end, mail_reads_known, mail_reads_add). This file only checks the token and
-// passes the call on.
+// connection_account_name, signin_code_want, signin_code_take, signin_code_close,
+// pickup_claim, dream_read_start,
+// dream_read_wanted, dream_read_end, mail_reads_known, mail_reads_add). This file only
+// checks the token and passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -148,6 +149,23 @@ Deno.serve(async (req: Request) => {
       fn = 'connection_account_name'
       args = { p_connection_id: value('connection_id'), p_name: value('name') }
       break
+    case 'signin_code_want':
+      // Sent by the welcome only, when the site shows its one field for a code: the app
+      // then asks the user for it. Once a sign-in.
+      fn = 'signin_code_want'
+      args = { p_connection_id: value('connection_id') }
+      break
+    case 'signin_code_take':
+      // Sent by the welcome only, while it waits: the code the user typed into the app for
+      // this sign-in, or null. It is handed out once and is in no log.
+      fn = 'signin_code_take'
+      args = { p_connection_id: value('connection_id') }
+      break
+    case 'signin_code_close':
+      // Sent by the welcome only, when its code step has ended: nothing of a code is left.
+      fn = 'signin_code_close'
+      args = { p_connection_id: value('connection_id') }
+      break
     case 'kept_sessions_pending':
       // Sent by the runner: the Kernel profiles to delete for users who deleted everything.
       fn = 'kept_sessions_pending'
@@ -193,8 +211,9 @@ Deno.serve(async (req: Request) => {
         error:
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
           'connection_open, connection_signin_started, connection_signin, ' +
-          'connection_account_name, kept_sessions_pending, kept_session_done, claim, ' +
-          'read_start, read_wanted, read_end, mail_known, mail_read',
+          'connection_account_name, signin_code_want, signin_code_take, signin_code_close, ' +
+          'kept_sessions_pending, ' +
+          'kept_session_done, claim, read_start, read_wanted, read_end, mail_known, mail_read',
       })
   }
 

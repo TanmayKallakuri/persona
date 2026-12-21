@@ -332,8 +332,8 @@ class AllowedHostsTest(unittest.TestCase):
 
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 47)
-        self.assertEqual(len(set(REASON_CODES)), 47)
+        self.assertEqual(len(REASON_CODES), 48)
+        self.assertEqual(len(set(REASON_CODES)), 48)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -379,7 +379,7 @@ class ReasonCodesTest(unittest.TestCase):
         }  # fmt: skip
         signin_codes = {
             "signin_wrong_host", "signin_form_unclear", "signin_rejected",
-            "signin_not_confirmed", "signin_error", "no_login_stored",
+            "signin_not_confirmed", "signin_error", "signin_code_not_received", "no_login_stored",
         }  # fmt: skip
         reader_codes = {
             "address_not_approved", "no_page_opened", "reader_not_finished", "page_blocked",

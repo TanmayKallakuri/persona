@@ -57,6 +57,7 @@ REASON_CODES = (
     "signin_rejected",  # sign-in: a password field is still on the page after Enter
     "signin_not_confirmed",  # sign-in: the check address did not stay open
     "signin_error",  # sign-in: the page raised an error
+    "signin_code_not_received",  # sign-in: the site asked for a code and the user gave none in time
     "no_login_stored",  # no login is saved for the site
     "address_not_approved",  # signed in: the address is not on the approved list
     "no_page_opened",  # the reader finished without opening an approved page

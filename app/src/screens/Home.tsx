@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { DoorError, type Door, type Site, type State } from '../door';
+import { DoorError, signinCodeOf, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
 import { Orb } from '../Orb';
-import { colors, space, type } from '../theme';
+import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import {
-  bankLabel, bankLine, briefLabel, canStartDream, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, signingIn,
   type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
 
-const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
+const WATCH_MS = 30_000; // how often the state is read again while a dream runs
+// While a sign-in is on its way the state is read more often: a site may ask for a code,
+// and the user has three minutes to give it.
+const SIGNIN_WATCH_MS = 5_000;
 
 export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank }: {
   door: Door;
@@ -31,6 +34,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const foot = { paddingBottom: useBar().room };
   // What is being done: a site key, 'dream', 'google', 'bank' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
+  // What the user has typed into a site's code box. It is on the screen and nowhere else.
+  const [typed, setTyped] = useState<Record<string, string>>({});
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
   const working = useRef(false); // something the user asked for is running
@@ -102,17 +107,28 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
 
   // Somebody else is at work, a dream or a sign-in, and the screen shows what the backend
   // last said. It is asked again every so often, so the user does not have to pull.
-  const watching = dreaming || (state !== null && signingIn(state.sites));
+  const signing = state !== null && signingIn(state.sites);
+  const watching = dreaming || signing;
   useEffect(() => {
     if (!watching) return;
-    const timer = setInterval(() => void run(null, () => door.state()), WATCH_MS);
+    // While a dream runs the screen is the dream and shows no code box: the slow watch.
+    const timer = setInterval(() => void run(null, () => door.state()), dreaming ? WATCH_MS : SIGNIN_WATCH_MS);
     return () => clearInterval(timer);
-  }, [watching, door, run]);
+  }, [watching, dreaming, door, run]);
 
   const pull = () => void run('refresh', () => door.state());
   const connect = (site: Site) =>
     void run(site.site, async () => {
       await door.connect(site.site);
+      return door.state();
+    });
+  // One code a sign-in: the box is emptied whatever the backend says, and a code that was
+  // not taken is said in one line.
+  const sendCode = (site: Site) =>
+    void run(`code:${site.site}`, async () => {
+      const taken = await door.signinCode(site.site, typed[site.site] ?? '');
+      if (alive.current) setTyped((all) => ({ ...all, [site.site]: '' }));
+      if (!taken) throw new DoorError('code_not_taken');
       return door.state();
     });
   // A start or a skip can go through and its answer still be lost on the way back. So
@@ -198,6 +214,41 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
+
+        {/* A site answered the sign-in with a code it sent the user. First on the screen:
+            the user has three minutes. */}
+        {codesWanted(state.sites).map((site) => {
+          const lines = codeLines(site);
+          const value = typed[site.site] ?? '';
+          return (
+            <Card key={site.site}>
+              <View accessible style={styles.pair}>
+                <Text style={styles.cardTitle}>{lines.title}</Text>
+                <Text style={styles.dim}>{lines.detail}</Text>
+              </View>
+              <TextInput
+                testID={`code-${site.site}`}
+                accessibilityLabel={lines.field}
+                autoComplete="one-time-code"
+                autoCorrect={false}
+                keyboardType="number-pad"
+                maxLength={12}
+                onChangeText={(text) => setTyped((all) => ({ ...all, [site.site]: text }))}
+                placeholder="Code"
+                placeholderTextColor={colors.dim}
+                style={styles.input}
+                textContentType="oneTimeCode"
+                value={value}
+              />
+              <Button
+                label="Send code"
+                onPress={() => sendCode(site)}
+                busy={busy === `code:${site.site}`}
+                disabled={busy !== null || signinCodeOf(value) === null}
+              />
+            </Card>
+          );
+        })}
 
         {welcome ? (
           <Card>
@@ -373,5 +424,9 @@ const styles = StyleSheet.create({
   section: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, marginLeft: space.xs },
   pair: { gap: space.xs },
   cardTitle: { color: colors.text, ...type.lead, fontWeight: '600' },
+  input: {
+    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, backgroundColor: colors.fill, color: colors.text,
+    fontSize: type.lead.fontSize, paddingHorizontal: space.l,
+  },
   dim: { color: colors.dim, ...type.body },
 });

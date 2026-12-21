@@ -72,6 +72,7 @@ function setUp(first: State | DoorError = RESTING) {
       return first;
     }),
     connect: jest.fn(async (_site: string) => undefined),
+    signinCode: jest.fn(async (_site: string, _typed: string) => true),
     startDream: jest.fn(async () => DREAMING),
     skipDream: jest.fn(async () => SETTLED),
     deleteEverything: jest.fn(async () => undefined),
@@ -515,14 +516,15 @@ test('while a sign-in is on its way the state is read again, and the site change
   const { door, ended } = setUp(RESTING); // walmart is being signed in
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
   expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  // Every five seconds: a site may ask for a code, and the user has three minutes for it.
   await act(async () => {
-    jest.advanceTimersByTime(61_000);
+    jest.advanceTimersByTime(11_000);
   });
   expect(door.state).toHaveBeenCalledTimes(3);
   // The sign-in is done: the line changes by itself, and the watching ends with it.
   door.state.mockImplementation(async () => SETTLED);
   await act(async () => {
-    jest.advanceTimersByTime(30_000);
+    jest.advanceTimersByTime(5_000);
   });
   expect(door.state).toHaveBeenCalledTimes(4);
   expect(screen.queryByText('Signing you in. This can take a few minutes.')).toBeNull();
@@ -550,9 +552,63 @@ test('connecting a site shows the sign-in as on its way and starts the watching'
   expect(screen.queryByRole('button', { name: /eBay/ })).toBeNull(); // nothing more to ask for
   expect(door.state).toHaveBeenCalledTimes(2);
   await act(async () => {
-    jest.advanceTimersByTime(31_000);
+    jest.advanceTimersByTime(6_000);
   });
   expect(door.state).toHaveBeenCalledTimes(3);
+});
+
+const WANTS_CODE: State = {
+  ...SETTLED,
+  sites: SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const, codeWanted: true } : site)),
+};
+
+test('a site that asked for a code gets a box, and the code the user types is sent once', async () => {
+  const { door, ended } = setUp(WANTS_CODE);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.getByText('eBay sent you a code')).toBeOnTheScreen();
+  expect(screen.getByText('eBay sent you a code. Enter it above.')).toBeOnTheScreen();
+  const field = screen.getByLabelText('Code from eBay');
+  const send = () => screen.getByRole('button', { name: 'Send code' });
+  // Nothing that is no code can be sent.
+  expect(send()).toBeDisabled();
+  await fireEvent.changeText(field, '48');
+  expect(send()).toBeDisabled();
+  await fireEvent.changeText(field, '482 913');
+  expect(send()).toBeEnabled();
+  // The backend took it: the next state has no code to ask for, and the box is gone.
+  door.state.mockImplementation(async () => ({
+    ...WANTS_CODE,
+    sites: WANTS_CODE.sites.map((site) => ({ ...site, codeWanted: false })),
+  }));
+  await fireEvent.press(send());
+  expect(door.signinCode).toHaveBeenCalledTimes(1);
+  expect(door.signinCode).toHaveBeenCalledWith('ebay', '482 913');
+  expect(screen.queryByText('eBay sent you a code')).toBeNull();
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('a code the backend did not take is said in one line, and the box is emptied', async () => {
+  const { door, ended } = setUp(WANTS_CODE);
+  door.signinCode.mockResolvedValueOnce(false);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  await fireEvent.changeText(screen.getByLabelText('Code from eBay'), '482913');
+  await fireEvent.press(screen.getByRole('button', { name: 'Send code' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('That code was not taken. The sign-in may have run out of time.');
+  expect(screen.getByLabelText('Code from eBay').props.value).toBe('');
+  expect(door.signinCode).toHaveBeenCalledTimes(1);
+});
+
+test('no box for a site that is paused or whose sign-in is not running', async () => {
+  const sites = [
+    { site: 'ebay', status: 'signed_in' as const, paused: false, codeWanted: true },
+    { site: 'walmart', status: 'new' as const, paused: true, codeWanted: true },
+    { site: 'target', status: 'new' as const, paused: false },
+  ];
+  const { door, ended } = setUp({ ...SETTLED, sites });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.queryByText(/sent you a code/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull();
 });
 
 test('a dream can be skipped on a test account only', async () => {

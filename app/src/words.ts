@@ -22,6 +22,7 @@ export function statusLine(site: Site): string {
     case 'signed_in':
       return 'Signed in';
     case 'new':
+      if (site.codeWanted) return `${siteName(site.site)} sent you a code. Enter it above.`;
       return 'Signing you in. This can take a few minutes.';
     case 'signin_retry':
       return 'The sign-in did not finish. You can try again.';
@@ -59,6 +60,8 @@ export function errorLine(code: DoorCode): string {
       return 'That is all the chat can do today. It opens again tomorrow.';
     case 'chat_failed':
       return 'Persona could not answer just now. Try again.';
+    case 'code_not_taken':
+      return 'That code was not taken. The sign-in may have run out of time.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
@@ -246,6 +249,21 @@ export function connectLabel(site: Site): string | null {
   // Persona was signed out: only the user asking starts a new sign-in.
   if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
   return null;
+}
+
+/** The sites that wait for a code the user was sent, in the order the backend gives them. */
+export function codesWanted(sites: Site[]): Site[] {
+  return sites.filter((site) => site.codeWanted && site.status === 'new' && !site.paused);
+}
+
+/** What the code box says: whose code it is, and what happens to it. */
+export function codeLines(site: Site): { title: string; detail: string; field: string } {
+  const name = siteName(site.site);
+  return {
+    title: `${name} sent you a code`,
+    detail: `Enter it within three minutes. Persona types it once to finish signing in to ${name}.`,
+    field: `Code from ${name}`,
+  };
 }
 
 /** The few words a button shows at the end of a row that already names the thing: the

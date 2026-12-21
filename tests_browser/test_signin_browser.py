@@ -330,6 +330,125 @@ class SignInTest(BrowserCase):
         self.assertGreaterEqual(result.steps[3]["latency_ms"], signin.SETTLE_PAUSE_MS + 1_000)
 
 
+# Step BR: a single page that answers the password with a field for a code, as a shop does.
+# `{field}` is what it shows. Enter in that field posts what was typed, waits `{wait}`
+# milliseconds and moves on to the account when the code is `{code}`. `{meanwhile}` runs
+# once the code field is shown.
+CODE_STEP = """<div id="form"><input type="email" id="email"><input type="password" id="pw"></div><script>
+document.getElementById('pw').addEventListener('keydown', async (event) => {
+  if (event.key !== 'Enter') return;
+  await fetch('/api/login', {method: 'POST', body: 'the password was sent'});
+  document.getElementById('form').innerHTML = '{field}';
+  const field = document.querySelector('#form input');
+  field.addEventListener('keydown', async (pressed) => {
+    if (pressed.key !== 'Enter') return;
+    await fetch('/api/code', {method: 'POST', body: field.value});
+    await new Promise((done) => setTimeout(done, {wait}));
+    if (field.value === '{code}') location.href = '/account';
+  });
+  {meanwhile}
+});
+</script>"""
+CODE = "482913"
+CODE_FIELD = '<input type="tel" name="verificationCode" inputmode="numeric" autocomplete="one-time-code">'
+
+
+class Door:
+    """The code door: each take hands out the next answer, then None."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    @property
+    def door(self):
+        def take():
+            self.calls.append("take")
+            return self.answers.pop(0) if self.answers else None
+
+        return signin.CodeDoor(want=lambda: self.calls.append("want"), take=take, close=lambda: self.calls.append("close"))
+
+
+class CodeStepTest(BrowserCase):
+    """Step BR in a real Chrome: the page asks for a code and the one the user gave is typed."""
+
+    def code_step(self, door, field=CODE_FIELD, wait=0, meanwhile=""):
+        page = self.open({
+            SIGNIN_URL: CODE_STEP.replace("{field}", field).replace("{wait}", str(wait))
+            .replace("{code}", CODE).replace("{meanwhile}", meanwhile)
+        })  # fmt: skip
+        with mock.patch.object(signin, "CODE_ASK_MS", 200):
+            result = sign_in(page, LOGIN, HOST, code_door=door.door)
+        self.assertNotIn(CODE, repr(result))
+        self.assertNotIn(MARKER, repr(result))
+        return result
+
+    def codes_posted(self) -> list[str]:
+        return [text for host, path, text in self.requests if (host, path) == (HOST, "/api/code")]
+
+    def test_br_a_site_that_asks_for_a_code_gets_the_one_the_user_gave_once(self):
+        door = Door(None, None, CODE, "222222")
+        result = self.code_step(door)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual(
+            [row["tool"] for row in result.steps],
+            ["signin_open", "signin_fill_username", "signin_fill_password", "signin_submit", "signin_fill_code", "signin_check"],
+        )
+        self.assertEqual(result.steps[4]["args_redacted"], {"fields": "2"})
+        self.assertEqual(self.codes_posted(), [CODE])
+        self.assertEqual(door.calls, ["want", "take", "take", "take", "close"])
+
+    def test_br_a_code_that_is_answered_late_is_not_a_rejection(self):
+        wait = signin.SETTLE_PAUSE_MS + 1_500
+        result = self.code_step(Door(CODE), wait=wait)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertGreaterEqual(result.steps[4]["latency_ms"], wait)
+
+    def test_br_a_code_the_site_does_not_take_is_a_rejection_and_no_second_is_typed(self):
+        door = Door("111111", CODE)
+        with mock.patch.object(signin, "ANSWER_WAIT_MS", 1_000):
+            result = self.code_step(door)
+        self.assertEqual(result.outcome, "signin_rejected")
+        self.assertEqual(self.codes_posted(), ["111111"])
+        self.assertEqual(door.calls, ["want", "take", "close"])
+
+    def test_br_a_page_that_changed_while_the_code_was_waited_for_gets_no_code(self):
+        # Four seconds after the code field showed: the sign-in has looked at the page by
+        # then and is waiting. The code comes about three seconds after that.
+        swap = "setTimeout(() => { document.getElementById('form').innerHTML = '<input name=\\'search\\'>'; }, 4000);"
+        door = Door(*[None] * 30, CODE)
+        result = self.code_step(door, meanwhile=swap)
+        self.assertEqual(door.calls[0], "want")  # it did reach the code step
+        self.assertEqual(result.outcome, "signin_form_unclear")
+        self.assertEqual(self.codes_posted(), [])
+        self.assertNotIn(CODE, self.everything_sent())
+
+    def test_br_a_field_that_is_no_plain_code_field_gets_no_code_and_nobody_is_asked(self):
+        for field in (
+            '<input name="promoCode">', '<input name="securityCode" autocomplete="cc-csc">',
+            '<input type="radio" name="code" checked>',
+            '<input name="otp"><input name="otp2">',
+        ):  # fmt: skip
+            door = Door(CODE)
+            result = self.code_step(door, field=field)
+            self.assertEqual(result.outcome, "unexpected_mfa", field)
+            self.assertEqual((door.calls, self.codes_posted()), ([], []), field)
+            self.assertRegex(result.steps[-1]["args_redacted"]["fields"], r"^[012]+$", field)
+
+    def test_br_which_fields_chrome_takes_for_a_plain_code_field(self):
+        fields = [
+            ('<input name="otp">', 2), ('<input type="tel" id="verificationCode">', 2),
+            ('<input autocomplete="one-time-code">', 2), ('<input type="number" name="mfa-code">', 2),
+            ('<input name="oneTimePasscode">', 2), ('<input type="text" name="twoFactorCode">', 2),
+            ('<input name="promoCode">', 1), ('<input name="securityCode">', 1), ('<input name="postcode">', 1),
+            ('<input type="radio" name="code">', 1), ('<input type="checkbox" autocomplete="one-time-code">', 1),
+            ('<input type="radio" name="way">', 0), ('<input type="search" name="q">', 0), ('<input name="email">', 0),
+        ]  # fmt: skip
+        hidden = '<input name="otp" style="display:none"><input type="hidden" name="code">'
+        page = self.open({SIGNIN_URL: hidden + "".join(markup for markup, _ in fields)})
+        page.goto(SIGNIN_URL)
+        self.assertEqual(signin._code_fields(page), [kind for _, kind in fields])
+
+
 class TypingCallTest(BrowserCase):
     """The typing call on its own: signin._TYPE_JS on a field's handle."""
 

@@ -1,6 +1,6 @@
 import type { Dream, Site } from '../src/door';
 import {
-  briefLabel, canStartDream, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -86,13 +86,29 @@ test('a sign-in is on its way while a site is new and not paused', () => {
 });
 
 test('every refusal has its own sentence and none is a backend message', () => {
-  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'dream_needs_google', 'offline', 'unknown'] as const;
+  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'dream_needs_google', 'code_not_taken', 'offline', 'unknown'] as const;
   const lines = codes.map(errorLine);
   expect(new Set(lines).size).toBe(codes.length);
   for (const line of lines) {
     expect(line).not.toMatch(/app_|jwt|permission|exception|_/i);
     expect(line.endsWith('.')).toBe(true);
   }
+});
+
+test('a site that waits for a code says so, and only while its sign-in runs', () => {
+  const waiting: Site = { site: 'bestbuy', status: 'new', paused: false, codeWanted: true };
+  expect(statusLine(waiting)).toBe('Best Buy sent you a code. Enter it above.');
+  expect(codeLines(waiting)).toEqual({
+    title: 'Best Buy sent you a code',
+    detail: 'Enter it within three minutes. Persona types it once to finish signing in to Best Buy.',
+    field: 'Code from Best Buy',
+  });
+  expect(statusLine({ ...waiting, codeWanted: false })).toBe('Signing you in. This can take a few minutes.');
+  // A paused site, and one whose sign-in is over, ask for nothing.
+  const sites: Site[] = [waiting, { ...waiting, site: 'ebay', paused: true }, { ...waiting, site: 'target', status: 'signed_in' }, site('new')];
+  expect(codesWanted(sites)).toEqual([waiting]);
+  expect(statusLine(sites[1])).toMatch(/^Paused\./);
+  expect(statusLine(sites[2])).toBe('Signed in');
 });
 
 test('the two refusals about dreaming say what is so', () => {

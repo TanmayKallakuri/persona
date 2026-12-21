@@ -1,4 +1,4 @@
-import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_MESSAGE, parseState, type DoorFunction } from '../src/door';
+import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_MESSAGE, parseState, signinCodeOf, type DoorFunction } from '../src/door';
 
 const STATE = {
   sites: [
@@ -351,6 +351,51 @@ describe('Google', () => {
     const rpc = jest.fn(async () => ({ data: null, error: { message: 'sign in first' }, status: 400 }));
     await expect(makeDoor(rpc).googleBegin(BACK)).rejects.toMatchObject({ code: 'sign_in_first' });
     await expect(makeDoor(rpc).googleFinish(STATE)).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+});
+
+describe('a sign-in code', () => {
+  test('the state says which site waits for one, and says nothing where none is wanted', () => {
+    const state = parseState({
+      sites: [
+        { site: 'bestbuy', status: 'new', paused: false, code_wanted: true },
+        { site: 'ebay', status: 'new', paused: false, code_wanted: false },
+        { site: 'target', status: 'new', paused: false, code_wanted: 'true' },
+        { site: 'walmart', status: 'signed_in', paused: false },
+      ],
+      dream: null,
+    });
+    expect(state.sites.map((site) => site.codeWanted)).toEqual([true, undefined, undefined, undefined]);
+  });
+
+  test('the digits are sent once for the site, and the answer says whether it was taken', async () => {
+    for (const typed of ['482913', '482 913', '482-913', ' 482913 ']) {
+      const yes = jest.fn(async () => ({ data: { taken: true }, error: null }));
+      await expect(makeDoor(yes).signinCode('bestbuy', typed)).resolves.toBe(true);
+      expect(yes).toHaveBeenCalledTimes(1);
+      expect(yes).toHaveBeenCalledWith('app_signin_code', { p_site: 'bestbuy', p_code: '482913' });
+    }
+    for (const data of [{ taken: false }, { taken: 'true' }, null, {}]) {
+      const no = jest.fn(async () => ({ data, error: null }));
+      await expect(makeDoor(no).signinCode('bestbuy', '482913')).resolves.toBe(false);
+    }
+  });
+
+  test('what is no code, or no site, is not sent: a sign-in takes one code', async () => {
+    const rpc = jest.fn(async () => ({ data: { taken: true }, error: null }));
+    for (const typed of ['', '123', '123456789', 'abcdef', '12ab56', '４８２９１３']) {
+      await expect(makeDoor(rpc).signinCode('bestbuy', typed)).resolves.toBe(false);
+      expect(signinCodeOf(typed)).toBeNull();
+    }
+    await expect(makeDoor(rpc).signinCode('Best Buy', '482913')).resolves.toBe(false);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(signinCodeOf('4829')).toBe('4829');
+    expect(signinCodeOf('48291300')).toBe('48291300');
+  });
+
+  test('a refusal of the backend keeps its own code', async () => {
+    const rpc = jest.fn(async () => ({ data: null, error: { message: 'sign in first' }, status: 400 }));
+    await expect(makeDoor(rpc).signinCode('bestbuy', '482913')).rejects.toMatchObject({ code: 'sign_in_first' });
   });
 });
 

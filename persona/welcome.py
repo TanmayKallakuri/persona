@@ -44,7 +44,7 @@ from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import SITES
-from persona.signin import SIGNED_IN, sign_in, web_page_open
+from persona.signin import SIGNED_IN, CodeDoor, sign_in, web_page_open
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 
@@ -184,7 +184,16 @@ def run_welcome(
                     except DreamStoreError as error:
                         refused = error
                     if started:
-                        signed = signin(signin_page, login, host_of(SITES[site]))
+                        signed = signin(
+                            signin_page, login, host_of(SITES[site]),
+                            # When the site asks for a code: the app asks the user,
+                            # and this is how the code they type there comes back.
+                            code_door=CodeDoor(
+                                want=lambda: store.signin_code_want(connection_id),
+                                take=lambda: store.signin_code_take(connection_id),
+                                close=lambda: store.signin_code_close(connection_id),
+                            ),
+                        )  # fmt: skip
                         outcome, steps = signed.outcome, signed.steps
                         if outcome == SIGNED_IN:
                             # While the page is still the site's. A name that cannot be
