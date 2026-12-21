@@ -6,7 +6,8 @@
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
    run stops.
-4. Every model call goes through the spend guard.
+4. Every model call goes through the spend guard. The chat's calls go through a guard
+   and a daily cap of their own.
 5. The model never sees passwords or verification codes.
 6. Implement only the current step's task. No extra features.
 7. `supabase/` and `docs/` are maintained from the planning chat. Do not edit them.
@@ -20,8 +21,8 @@
     process, with no worker, no gateway and no model. A dream never signs in. A password
     is typed only on the host of the sign-in address saved with the login. It is never
     printed, logged, stored, put in an error or passed to a model. Coding agents never run
-    `scripts/set_login.py`, never pipe input into it, and never read a password from the
-    login store.
+    `scripts/set_login.py` or `deploy/logins_from_csv.py`, never pipe input into them, never
+    open a file of saved passwords, and never read a password from the login store.
     When the site answers the password with one field for a one-time code, the welcome
     types the code the user's phone forwarded, once, by code, on that same host. A code
     is never printed, logged, put in an error or passed to a model. Any other code form
@@ -58,12 +59,16 @@
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code. The code step of rule 10 is part of that one pass: a code the site
-    does not take is not followed by a second.
-16. The phone app reaches the backend only as the signed-in user, through the seven `app_`
-    functions. It never holds the ingest token, and no `app_` function takes a user id
-    from its caller. A signed-in user is given no direct read of any table.
+    does not take is not followed by a second. The user asks for a new sign-in from the app, with a tap on that
+    site: that is one new pass, by the welcome, into the same profile.
+16. The phone app reaches the backend only as the signed-in user, through the nine `app_`
+    functions and the `chat` function. It never holds the ingest token, and neither an
+    `app_` function nor the chat takes a user id from its caller. A signed-in user is
+    given no direct read of any table. A test account is one a founder named in
+    `test_users`: only it starts a dream more than once a day, and only it may end its
+    own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    seven `app_` functions and Supabase Auth are used. No key, token, password, user id or
+    nine `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. New libraries have to be ones Expo Go includes. The two backend addresses
@@ -88,12 +93,46 @@
     short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
     a purchase, and never a mail about signing in. The text goes to the extractor on the
     private provider and nowhere else, and nothing of a mail is printed or logged.
+    A mail is shown to the extractor once: the ids of the mails it has dealt with are
+    kept (`mail_reads`), an id and nothing else of a mail.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
     a bank password. A connection is begun only by the app, signed in as the user
-    (`app_plaid_begin`). Plaid's access token is kept only in the Vault: in no table of
+    (`app_plaid_begin`), and a bank is attached only when the app, signed in as the user
+    who began, hands back the link code (`app_plaid_finish`).
+    Plaid's access token is kept only in the Vault: in no table of
     ours, no log, no reply to the app or the pipeline, and never passed to a model. It
     is used only inside the `plaid` function, which asks Plaid for the transactions and
     writes what was bought as events. The pipeline is told counts. What Plaid's own call
-    to the function says is never taken on its word: Plaid is asked. Nothing of an
-    account is kept: no number, no balance, no holder's name. Plaid's test bank writes
-    to the line `plaid_sandbox` and never to `plaid`.
+    to the function says is never taken on its word: Plaid is asked. The call is checked
+    against Plaid's signature before anything of it is read, and one that fails the check
+    changes nothing. Nothing of an account is kept: no number, no balance, no holder's
+    name. Plaid's test bank writes to the line `plaid_sandbox` and never to `plaid`. When
+    a bank goes from Persona, or a try ends with a bank nobody attached, its token waits
+    in the Vault until the `plaid` function has told Plaid to remove the Item, and is
+    deleted then.
+20. The chat answers a signed-in user who has started a dream. The `chat` function asks
+    Supabase Auth whose token it was handed, and only then passes the message on. The
+    model is called on the pipeline's host, with a model from `chat_models` in
+    `models.toml`, each on a private provider. A person may pick among them: the pick
+    changes the chat only and nothing in a dream. The conversation is stored nowhere: the
+    app holds it while it is open and sends it with each message. Nothing of a message,
+    an answer or a note is printed, logged or put in an error. What is stored is a note
+    the model chose as worth keeping about the person, in `chat_notes`: three a message
+    at most, each one line, with a mark when it is sensitive. A sensitive note is kept,
+    and comes first when a dream reads the notes (a founder's word of 16 December 2026).
+    After a dream a kept note becomes an event of the line `chat` and can stand behind a
+    trait, a sensitive one too (a founder's word of 18 December 2026): only a search or
+    a purchase marked sensitive is left out of every trait. Its text goes to no model
+    but the trait maker on the private provider, and
+    nothing of a note is printed or logged. A brand label has to be a word of the note,
+    so the persona can show that one word as a brand. The note's text is then stored
+    twice: in `chat_notes` and in the payload of its event.
+    The app is told how many notes were kept and never their words. The chat signs in
+    nowhere, opens no page and reads no account.
+    With each message the `chat` function hands the model what Persona holds on the
+    person: how far the newest dream is, as times and counts, and the person's traits (a
+    founder's word of 18 December 2026). It is read by `chat_context`, for the user
+    Supabase Auth named and nobody the app names. It goes to no model but the chat's,
+    on its private provider. It is never sent to the app, stored again, printed, logged
+    or put in an error, and nothing of it becomes a note. The person hears of a trait
+    only in an answer of the chat.

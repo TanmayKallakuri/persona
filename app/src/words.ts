@@ -1,6 +1,6 @@
 /** What the app says. Plain sentences, and never a backend message. */
 
-import type { Bank, DoorCode, Dream, Google, Site } from './door';
+import type { Bank, DoorCode, Dream, DreamRead, Google, ReadName, Site } from './door';
 
 const SITE_NAMES: Record<string, string> = {
   amazon: 'Amazon',
@@ -47,12 +47,18 @@ export function errorLine(code: DoorCode): string {
       return 'This site is paused.';
     case 'one_dream_a_day':
       return 'One dream a day. The next can start 24 hours after the last one began.';
-    case 'no_site_signed_in':
-      return 'Dreaming needs a site you are signed in to.';
+    case 'dream_needs_google':
+      return DREAM_NEEDS;
     case 'google_failed':
       return 'Google did not connect. Try again.';
     case 'bank_failed':
       return 'The bank did not connect. Try again.';
+    case 'no_dream_yet':
+      return 'The chat opens when your first dream starts.';
+    case 'chat_cap_reached':
+      return 'That is all the chat can do today. It opens again tomorrow.';
+    case 'chat_failed':
+      return 'Persona could not answer just now. Try again.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
@@ -64,8 +70,7 @@ export function errorLine(code: DoorCode): string {
 export function googleLine(google: Google): string {
   switch (google.status) {
     case 'connected':
-      // Said as it is today: the account is connected and nothing reads it yet.
-      return `${google.email ? `Connected as ${google.email}` : 'Connected'}. Reading it is not built yet.`;
+      return `${google.email ? `Connected as ${google.email}` : 'Connected'}.`;
     case 'needs_sign_in':
       return 'Google no longer accepts Persona\u2019s access. Connect again.';
     case 'not_connected':
@@ -111,6 +116,9 @@ export function when(iso: string | null): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}, ${hour}:${minutes} ${d.getHours() < 12 ? 'am' : 'pm'}`;
 }
 
+/** Said when nothing a dream could read is connected. */
+export const DREAM_NEEDS = 'Dreaming needs your Google account. Connect Google first.';
+
 function sitesRead(dream: Dream): string {
   return `${dream.sitesRead} of ${dream.sites} ${dream.sites === 1 ? 'site' : 'sites'} read`;
 }
@@ -119,17 +127,17 @@ export function dreamLines(dream: Dream | null): { title: string; detail: string
   if (!dream) {
     return {
       title: 'No dream yet',
-      detail: 'In a dream, Persona reads your sites to learn how you do things. It takes about a day.',
+      detail: 'In a dream, Persona reads your calendar, your receipts and your accounts to learn how you do things. You do nothing.',
     };
   }
-  if (dream.status === 'open') return { title: 'Dreaming', detail: dreamProgress(dream) };
+  if (dream.status === 'open') return { title: 'Dreaming', detail: dreamNow(dream) };
   const finished = when(dream.finishedAt);
-  if (dream.status === 'finished') {
-    return { title: 'Last dream finished', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
-  }
-  if (dream.status === 'stopped') {
-    return { title: 'Last dream stopped early', detail: `${finished ? `${finished}. ` : ''}${sitesRead(dream)}.` };
-  }
+  // A dream with no site read the person's accounts: there is no count of sites to give.
+  // One whose reads are told says what it did in its steps, below, and not here.
+  const sites = dream.sites === 0 || dream.reads.length > 0 ? '' : sitesRead(dream);
+  const detail = [finished, sites].filter((part) => part).map((part) => `${part}.`).join(' ');
+  if (dream.status === 'finished') return { title: 'Last dream finished', detail };
+  if (dream.status === 'stopped') return { title: 'Last dream stopped early', detail };
   return { title: 'Dream status not known', detail: 'Update the app.' };
 }
 
@@ -138,7 +146,8 @@ export type Welcome = { title: string; read: string; next: string[]; note: strin
 /** The greeting a finished dream earns: who, what was read, and what there is to do now.
  * Everything in it is true today. Nothing is promised, and nothing of what was read is
  * shown. Null: there is nothing to greet for. */
-export function welcomeLines(name: string | null, dream: Dream | null): Welcome | null {
+/** `testing`: a test account, which is not held to one dream a day. */
+export function welcomeLines(name: string | null, dream: Dream | null, testing = false): Welcome | null {
   if (dream?.status !== 'finished' || dream.sitesRead === 0) return null;
   // The first word that is not a title such as "Dr.".
   const words = (name ?? '').trim().split(/\s+/).filter((word) => word.length > 0);
@@ -147,42 +156,84 @@ export function welcomeLines(name: string | null, dream: Dream | null): Welcome 
   const kept =
     dream.itemsKept === 0
       ? ''
-      : ` and found ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} you bought`;
+      : ` and kept ${dream.itemsKept} ${dream.itemsKept === 1 ? 'thing' : 'things'} from ${dream.sitesRead === 1 ? 'it' : 'them'}`;
   return {
     title: first ? `Welcome, ${first}` : 'Welcome',
     read: `Persona finished a dream. It read ${sites}${kept}.`,
     // A dream reads the same sites again and keeps only what it has not kept before.
-    next: ['Start another dream 24 hours after the last one began. It keeps what is new.', 'Connect more sites as they are added.'],
+    next: [
+      testing
+        ? 'Start another dream when you like. It keeps what is new.'
+        : 'Start another dream 24 hours after the last one began. It keeps what is new.',
+      'Connect more sites as they are added.',
+    ],
     note: 'Persona does not act for you yet.',
   };
 }
 
-// "About a day" is the app's own estimate. The backend sets no end for a dream.
-const DREAM_MS = 24 * 60 * 60 * 1000;
+const READ_LABELS: Record<ReadName, string> = { calendar: 'Calendar', mail: 'Mail receipts', bank: 'Bank', traits: 'What it learned' };
+const READ_NOW: Record<ReadName, string> = {
+  calendar: 'Reading your calendar.',
+  mail: 'Reading the receipts in your mail.',
+  bank: 'Reading what you bought through your bank.',
+  traits: 'Working out what it learned.',
+};
 
-/** How long an open dream still has, counted as a day from its start. */
-export function dreamEnds(dream: Dream, now: number): string {
-  const started = dream.startedAt ? new Date(dream.startedAt).getTime() : NaN;
-  if (Number.isNaN(started)) return 'This takes about a day.';
-  const left = Math.min(started + DREAM_MS - now, DREAM_MS);
-  if (left <= 0) return 'Taking longer than a day. Still dreaming.';
-  const minutes = Math.ceil(left / 60_000);
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  const span = hours === 0 ? `${rest} min` : rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
-  return `Ends in about ${span}`;
+/** What an open dream is doing right now, in one sentence. */
+export function dreamNow(dream: Dream): string {
+  const running = dream.reads.find((read) => read.state === 'running');
+  if (running) return READ_NOW[running.name];
+  // The pipeline looks for new dreams every two minutes.
+  if (dream.reads.length === 0 && dream.sitesRead === 0) return 'Starting in a minute or two.';
+  if (dream.sitesRead < dream.sites) return 'Reading your sites.';
+  if (dream.reads.some((read) => read.state === 'waiting')) return 'Reading your accounts.';
+  return 'Finishing.';
 }
 
-/** The same sentence for a screen reader, with "h" and "min" as the words they stand for. */
-export function dreamEndsSpoken(dream: Dream, now: number): string {
-  return dreamEnds(dream, now)
-    .replace(/(\d+) h\b/, (_, hours: string) => `${hours} ${hours === '1' ? 'hour' : 'hours'}`)
-    .replace(/(\d+) min\b/, (_, minutes: string) => `${minutes} ${minutes === '1' ? 'minute' : 'minutes'}`);
+export type DreamStep = { key: string; label: string; state: DreamRead['state']; detail: string };
+
+const STEP_WORDS: Record<DreamRead['state'], string> = {
+  waiting: 'Waiting',
+  running: 'Reading now',
+  done: 'Done',
+  failed: 'Could not be read',
+  skipped: 'Skipped',
+};
+
+function many(n: number, one: string, more: string): string {
+  return `${n} ${n === 1 ? one : more}`;
 }
 
-/** What an open dream has read so far. */
-export function dreamProgress(dream: Dream): string {
-  return `${sitesRead(dream)}. You can close the app.`;
+/** What one finished read brought in, in a few words. Empty: there is no number to give. */
+function readKept(name: ReadName, dream: Dream): string {
+  const kept = dream.kept;
+  if (!kept) return '';
+  if (name === 'calendar') return kept.calendarEvents === null ? '' : many(kept.calendarEvents, 'event', 'events');
+  if (name === 'mail') return `${kept.mailPurchases} new`;
+  if (name === 'bank') return `${kept.bankPurchases} new`;
+  return kept.traits === null ? '' : many(kept.traits, 'trait', 'traits');
+}
+
+/** The steps of a dream, in the order they run, each with where it stands. `bank`:
+ * whether a bank is connected. With none, the bank's read has nothing to read and is
+ * left out. Empty: the pipeline has not taken the dream yet, or the dream is one from
+ * before its reads were told. */
+export function dreamSteps(dream: Dream, bank: boolean): DreamStep[] {
+  const steps: DreamStep[] = [];
+  if (dream.reads.length === 0) return steps;
+  if (dream.sites > 0) {
+    // The sites come first: once a read has begun they are over. A site that was not
+    // read by then was not read, and the step says so and wears no tick.
+    const over = dream.reads.some((read) => read.state !== 'waiting');
+    const state = dream.sitesRead >= dream.sites ? 'done' : over ? 'failed' : 'running';
+    steps.push({ key: 'sites', label: 'Your sites', state, detail: `${dream.sitesRead} of ${dream.sites} read` });
+  }
+  for (const read of dream.reads) {
+    if (read.name === 'bank' && !bank) continue;
+    const kept = read.state === 'done' ? readKept(read.name, dream) : '';
+    steps.push({ key: read.name, label: READ_LABELS[read.name], state: read.state, detail: kept || STEP_WORDS[read.state] });
+  }
+  return steps;
 }
 
 /** Whether a dream may be started from what the app can see. The backend decides. */
@@ -192,7 +243,19 @@ export function connectLabel(site: Site): string | null {
   if (site.paused) return null;
   if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
   if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  // Persona was signed out: only the user asking starts a new sign-in.
+  if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
   return null;
+}
+
+/** The few words a button shows at the end of a row that already names the thing: the
+ * row says "Google", the button says "Connect". A screen reader still hears the whole label. */
+export function briefLabel(label: string): string {
+  const again = label.endsWith(' again');
+  if (label.startsWith('Connect ')) return again ? 'Connect again' : 'Connect';
+  if (label.startsWith('Sign in ')) return again ? 'Sign in again' : 'Sign in';
+  if (label.startsWith('Try ')) return 'Try again';
+  return label;
 }
 
 /** A sign-in is on its way for one of the sites, so the state is worth another look soon. */
@@ -200,7 +263,21 @@ export function signingIn(sites: Site[]): boolean {
   return sites.some((site) => site.status === 'new' && !site.paused);
 }
 
-export function canStartDream(sites: Site[], dream: Dream | null): boolean {
-  if (dream?.status === 'open') return false;
-  return sites.some((site) => site.status === 'signed_in' && !site.paused);
+/** A dream needs Google connected (a founder's word of 18 December 2026). A bank or a
+ * signed-in site alone starts none. One dream at a time. */
+export function canStartDream(dream: Dream | null, google: boolean): boolean {
+  return google && dream?.status !== 'open';
 }
+
+/** The chat's first line, before the person has said anything. */
+export const CHAT_GREETING = "While I'm learning about you, let's talk. Ask me anything.";
+export const CHAT_LOCKED = 'The chat opens when your first dream starts.';
+export const CHAT_NOTED = 'Kept a note from this.';
+
+/** The models a person may pick for the chat, the first one unless they pick. The choice
+ * changes the chat only: a dream uses its own. */
+export const CHAT_MODELS: readonly { id: string; name: string }[] = [
+  { id: 'deepseek-v4-1-flash', name: 'DeepSeek' },
+  { id: 'kimi-k3-1-pro', name: 'Kimi' },
+  { id: 'glm-5-3', name: 'GLM' },
+];

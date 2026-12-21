@@ -2,10 +2,11 @@
 
     python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 
-In order: every page of the searches and purchases is read, those with no stored label
-are labelled in chunks by a model and each chunk's labels are stored, code makes the
-subject and brand traits, and one publish counts the behaviour and buying traits and
-stores them all. It prints counts only: never a search, an item, a subject or a brand.
+In order: the notes the chat kept are made events, every page of the notes, searches and
+purchases is read, those with no stored label are labelled in chunks by a model and each
+chunk's labels are stored, code makes the subject and brand traits, and one publish
+counts the behaviour and buying traits and stores them all. It prints counts only: never
+a note, a search, an item, a subject or a brand.
 """
 
 from __future__ import annotations
@@ -51,7 +52,8 @@ def left_out(value: object) -> int:
 
 
 def read_items(store: PersonaStore, user_id: str, tz: str, maker: str) -> list[dict]:
-    """Every page of inputs, oldest first: the user's searches and purchases."""
+    """Every page of inputs, in the backend's order: the user's notes first, the sensitive
+    ones leading, then the searches and purchases, oldest first."""
     items: list[dict] = []
     page = 0
     while True:
@@ -70,13 +72,14 @@ def read_items(store: PersonaStore, user_id: str, tz: str, maker: str) -> list[d
 def stored_label(item: dict) -> tuple[str, str | None, str | None] | None:
     """The item's stored label as state, subject and brand. None when it carries none, one
     that does not fit the label rule, or unknown: that item is labelled again. A reply is
-    not the same twice, and one bad reply can leave a whole chunk unknown."""
+    not the same twice, and one bad reply can leave a whole chunk unknown. A note stored
+    as sensitive is labelled again too: a note is no longer left out for that."""
     label = item.get("label")
     if not isinstance(label, dict):
         return None
     state = label.get("state")
     if state == "sensitive":
-        return state, None, None
+        return None if item.get("kind") == "said" else (state, None, None)
     subject = clean_label(label.get("subject"))
     if state != "labelled" or subject is None:
         return None
@@ -109,6 +112,9 @@ def main(argv: list[str] | None = None) -> int:
     maker = f"model:{model.id}"
 
     try:
+        # A note the chat kept becomes an event, so that it can stand behind a trait.
+        notes = store.notes(args.user)
+        print(f"Notes: {count(notes.get('notes'))} kept, {count(notes.get('made'))} made events now")
         items = read_items(store, args.user, args.tz, maker)
         # Every label in hand, by each item's place in the list.
         labels = Labels()

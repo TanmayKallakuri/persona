@@ -100,10 +100,20 @@ class Pickup(unittest.TestCase):
         )
         return user
 
+    def google(self, user: str) -> None:
+        """A connected Google account: without one no dream starts (step BD)."""
+        self.db.execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
+            " values (%s, %s, array['openid'], vault.create_secret(%s, %s, 'test'))"
+            " on conflict (user_id) do nothing",
+            (user, str(uuid.uuid4().int)[:21], uuid.uuid4().hex * 2, "test-" + uuid.uuid4().hex),
+        )
+
     def dreaming(self, claimed_minutes_ago: int | None = None) -> tuple[str, str]:
         """A user whose dream was opened from the app. Returns the user and the dream."""
         user = self.new_user()
         self.signed_in(user, "shop-a")
+        self.google(user)
         self.call(user, "select public.app_start_dream()")
         dream = self.one("select id::text from public.dreams where user_id = %s", user)
         if claimed_minutes_ago is not None:
@@ -195,6 +205,53 @@ class Pickup(unittest.TestCase):
             " from public.account_connections where user_id = %s and site = %s",
             (user, site),
         ).fetchone()
+
+    # -- a mail is read once (step BN) --------------------------------------------------
+
+    def test_the_mails_read_are_kept_by_id_for_the_user_and_the_model_that_read_them(self):
+        user, other = self.new_user(), self.new_user()
+        known = lambda who, maker: self.one("select public.mail_reads_known(%s, %s)", who, maker)["ids"]  # noqa: E731
+        self.assertEqual(known(user, "model-a"), [])
+        marked = self.one("select public.mail_reads_add(%s, %s, %s::jsonb)", user, "model-a", json.dumps(["m2", "m1", "m2"]))
+        self.assertEqual(marked, {"marked": 2})
+        self.assertEqual(known(user, "model-a"), ["m1", "m2"])
+        # Another user has read nothing, and another model reads every mail anew.
+        self.assertEqual((known(other, "model-a"), known(user, "model-b")), ([], []))
+        # Marking again changes nothing but the model named.
+        self.one("select public.mail_reads_add(%s, %s, %s::jsonb)", user, "model-b", json.dumps(["m1"]))
+        self.assertEqual((known(user, "model-a"), known(user, "model-b")), (["m2"], ["m1"]))
+        self.assertEqual(self.one("select count(*) from public.mail_reads where user_id = %s", user), 2)
+        # An id and nothing else: the table has no other column that could hold a mail's words.
+        columns = self.db.execute(
+            "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'mail_reads' order by 1"
+        ).fetchall()
+        self.assertEqual([column for (column,) in columns], ["mail_id", "maker", "read_at", "user_id"])
+        # The rows go with the user.
+        self.db.execute("delete from auth.users where id = %s", (user,))
+        self.assertEqual(self.one("select count(*) from public.mail_reads where user_id = %s", user), 0)
+
+    def test_what_is_no_list_of_ids_is_refused_and_only_the_pipeline_may_ask(self):
+        user = self.new_user()
+        for ids, why in (
+            ('"m1"', "ids must be a list"), ("null", "ids must be a list"), ("[1]", "every id must be text"),
+            ('["has space"]', "mail_reads_mail_id"), (json.dumps(["m"] * 2001), "ids must be a list"),
+        ):  # fmt: skip
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("select public.mail_reads_add(%s, %s, %s::jsonb)", (user, "model-a", ids))
+            self.assertIn(why, str(caught.exception), ids)
+        with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+            self.db.execute("select public.mail_reads_add(%s, %s, '[]'::jsonb)", (user, "a model"))  # nothing to insert: allowed
+            self.db.execute("select public.mail_reads_add(%s, %s, '[\"m1\"]'::jsonb)", (user, "a model"))
+        self.assertIn("mail_reads_maker", str(caught.exception))
+        for signature in ("public.mail_reads_known(uuid, text)", "public.mail_reads_add(uuid, text, jsonb)"):
+            may = {
+                role: self.one("select has_function_privilege(%s, %s, 'execute')", role, signature)
+                for role in ("service_role", "authenticated", "anon")
+            }
+            self.assertEqual(may, {"service_role": True, "authenticated": False, "anon": False}, signature)
+        for role in ("authenticated", "anon"):
+            self.assertFalse(self.one("select has_table_privilege(%s, 'public.mail_reads', 'select')", role))
+        self.assertTrue(self.one("select relrowsecurity from pg_class where oid = 'public.mail_reads'::regclass"))
 
     # -- who may claim -----------------------------------------------------------------
 
@@ -582,6 +639,7 @@ class Pickup(unittest.TestCase):
             self.back_to_owner()
 
     def dream_of(self, user: str) -> str:
+        self.google(user)
         self.call(user, "select public.app_start_dream()")
         return self.one("select id::text from public.dreams where user_id = %s", user)
 
@@ -710,7 +768,11 @@ class Pickup(unittest.TestCase):
         self.db.execute("delete from public.site_login_owners where site = 'shop-d'")
         with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
             self.call(user, "select public.app_start_dream()")
-        self.assertIn("no site is signed in", str(caught.exception))
+        self.assertIn("google is not connected", str(caught.exception))
+        # With Google a dream starts for the accounts, and the cut site is not in it.
+        self.google(user)
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.db.execute("select sites from public.dreams where user_id = %s", (user,)).fetchall(), [([],)])
 
     def test_only_the_database_owner_says_which_sites_are_practice_sites(self):
         for query in (

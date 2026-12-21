@@ -65,9 +65,17 @@ class PersonaStore:
             raise PersonaStoreError(200, "the reply is not a JSON object")
         return reply
 
+    def notes(self, user_id: str) -> dict:
+        """Make an event of each note the chat kept for the user that is not one yet, so
+        that it can stand behind a trait. The reply holds counts only: notes, and made
+        for the events this call made."""
+        return self._call({"op": "notes", "user_id": user_id})
+
     def inputs(self, user_id: str, tz: str, maker: str, version: int, page: int) -> dict:
         """One page of the user's searches and purchases for labelling, under the key
-        items: 200 a page, oldest first, pages from 0. Each carries its kind, its slot (the
+        items: 200 a page, pages from 0. The notes of the chat come first, the sensitive
+        ones before the others and then the newest first; every other item follows,
+        oldest first. Each carries its kind, its slot (the
         part of the week it fell in by the clock in tz, or null for a purchase read with a
         date only), and its label as stored for that maker and version, or null."""
         return self._call(

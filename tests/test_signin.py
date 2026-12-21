@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from persona import signin
@@ -47,16 +48,20 @@ TOOLS = [
     "signin_check",
 ]  # fmt: skip
 
+WAYS_URL = f"https://{HOST}/login/ways"
 EMAIL = {"type": "email", "name": "email", "id": "email"}
 PASSWORD = {"type": "password", "name": "password", "id": "password"}
 CODE = {"type": "text", "name": "otp", "id": "totp", "autocomplete": "one-time-code"}
 
 
-def screen(url, *fields, status=200, captcha=False, document=None):
-    """`document` is the address of the fields' own document, when it is not the page's."""
+def screen(url, *fields, status=200, captcha=False, document=None, moving=False, password_way=None):
+    """`document` is the address of the fields' own document, when it is not the page's.
+    A `moving` screen is a page on its way to another: it cannot be looked at.
+    `password_way` is the screen that shows once the page's one way to sign in with the
+    password is ticked: a page that asks how to sign in (step BP)."""
     return SimpleNamespace(
         url=url, fields=[dict(item) for item in fields], status=status, captcha=captcha,
-        document=document or url,
+        document=document or url, moving=moving, password_way=password_way,
     )  # fmt: skip
 
 
@@ -107,6 +112,8 @@ class FakeHandle:
         self._still_here()
         self.page.pressed.append((self.screen.fields.index(self.item), key))
         self.page.screen = self.page.after_enter.pop(0)
+        self.page.waits = []
+        self.page.entered = FakePage.clock
 
 
 class FakeLocator:
@@ -121,6 +128,8 @@ class FakeLocator:
         return FakeLocator(self.page, self.selector, index=index)
 
     def _matches(self):
+        if self.page.screen.moving:
+            raise PlaywrightError("Execution context was destroyed")
         fields = self.page.screen.fields
         if self.selector == signin.PASSWORD_FIELD:
             found = [item for item in fields if item["type"] == "password"]
@@ -170,18 +179,33 @@ class FakeLocator:
 class FakePage:
     """`routes` maps an address to the screen that loads. `after_enter` lists the screens
     that follow each press of Enter, in order. `move_after_handle` maps a field type to
-    the screen the page moves to once that field's handle is taken."""
+    the screen the page moves to once that field's handle is taken. `late` lists the
+    screens the page turns into by itself, each with the milliseconds after the last Enter.
+    `look_ms` is how long the browser takes to answer one question about the page.
 
-    def __init__(self, routes, after_enter=(), raise_on_type="", move_after_handle=None):
+    No test sleeps. The fake pages share one clock, in milliseconds: a wait and a slow
+    look move it on, and the filler's wait reads it (see setUpModule). `waits` holds every
+    wait since the last Enter, and `entered` the clock at that Enter."""
+
+    clock = 0
+
+    def __init__(
+        self, routes, after_enter=(), raise_on_type="", move_after_handle=None, late=(),
+        look_ms=0,
+    ):  # fmt: skip
         self.routes = routes
         self.after_enter = list(after_enter)
+        self.late = list(late)
+        self.look_ms = look_ms
+        self.waits: list[int] = []
+        self.entered = 0
         self.raise_on_type = raise_on_type
         self.move_after_handle = move_after_handle or {}
         self.screen = screen("about:blank")
         self.opened: list[str] = []
         self.typed: list[tuple] = []
         self.pressed: list[tuple] = []
-        self.waits: list[int] = []
+        self.chosen: list[str] = []
 
     @property
     def url(self):
@@ -193,17 +217,46 @@ class FakePage:
         return SimpleNamespace(status=self.screen.status)
 
     def locator(self, selector):
+        FakePage.clock += self.look_ms
         return FakeLocator(self, selector)
+
+    def evaluate(self, script, arguments):
+        if script != signin._CHOOSE_PASSWORD_JS:
+            raise AssertionError("a script the filler does not own")
+        host, port = arguments
+        here = urlsplit(self.screen.document)
+        here_port = "" if here.port in (None, 443) else str(here.port)
+        if here.scheme != "https" or here.hostname != host or here_port != port:
+            return "wrong_host"
+        self.chosen.append(self.screen.url)
+        if self.screen.password_way is None:
+            return "none"
+        self.screen = self.screen.password_way  # the tick shows the password field
+        return "chosen"
 
     def wait_for_timeout(self, milliseconds):
         self.waits.append(milliseconds)
+        FakePage.clock += milliseconds
+        while self.late and self.late[0][0] <= FakePage.clock - self.entered:
+            self.screen = self.late.pop(0)[1]
 
     def wait_for_load_state(self, state, timeout):
         pass
 
 
+def setUpModule():
+    patch = mock.patch.object(signin, "_now_ms", lambda: FakePage.clock)
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 def account():
     return screen(CHECK_URL)
+
+
+def still_shown():
+    """The sign-in form as it stands while the site has not answered yet."""
+    return screen(SIGNIN_URL, EMAIL, PASSWORD)
 
 
 def one_step(**changes):
@@ -225,6 +278,27 @@ CASES = {
         ),
         SIGNED_IN,
         5,
+    ),
+    "a page that asks how to sign in": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL), CHECK_URL: account()},
+            [screen(WAYS_URL, CODE, password_way=screen(WAYS_URL, PASSWORD)), account()],
+        ),
+        SIGNED_IN,
+        5,
+    ),
+    "a page that asks how to sign in, with no way by password": (
+        lambda: FakePage({SIGNIN_URL: screen(SIGNIN_URL, EMAIL)}, [screen(WAYS_URL, CODE)]),
+        "signin_form_unclear",
+        3,
+    ),
+    "a page that asks how to sign in, on another host": (
+        lambda: FakePage(
+            {SIGNIN_URL: screen(SIGNIN_URL, EMAIL)},
+            [screen(WAYS_URL, CODE, document=f"{OTHER}/ways", password_way=screen(WAYS_URL, PASSWORD))],
+        ),
+        "signin_wrong_host",
+        3,
     ),
     "sign-in address on another host": (
         lambda: one_step(
@@ -439,6 +513,52 @@ CASES = {
         "signin_error",
         2,
     ),
+    # Step BA: the site answers the password late. The form is still shown until it does.
+    "the form goes away five seconds after Enter": (
+        lambda: one_step(after_enter=[still_shown()], late=[(5_000, account())]),
+        SIGNED_IN,
+        5,
+    ),
+    "the page cannot be looked at while it moves on": (
+        lambda: one_step(
+            after_enter=[still_shown()],
+            late=[(3_000, screen(SIGNIN_URL, moving=True)), (3_500, account())],
+        ),
+        SIGNED_IN,
+        5,
+    ),
+    "the page leaves the sign-in address late and shows a password field": (
+        lambda: one_step(
+            after_enter=[still_shown()],
+            late=[(5_000, screen(f"https://{HOST}/auth/failed", EMAIL, PASSWORD))],
+        ),
+        "signin_rejected",
+        5,
+    ),
+    "the form goes away late and the check address leads back to sign-in": (
+        lambda: one_step(
+            routes={SIGNIN_URL: still_shown(), CHECK_URL: still_shown()},
+            after_enter=[still_shown()],
+            late=[(5_000, screen(SIGNIN_URL))],
+        ),
+        "signin_not_confirmed",
+        5,
+    ),
+    "a one-time code field shows late": (
+        lambda: one_step(
+            after_enter=[still_shown()], late=[(5_000, screen(SIGNIN_URL, PASSWORD, CODE))]
+        ),
+        "unexpected_mfa",
+        5,
+    ),
+    "a captcha shows late": (
+        lambda: one_step(
+            after_enter=[still_shown()],
+            late=[(5_000, screen(SIGNIN_URL, EMAIL, PASSWORD, captcha=True))],
+        ),
+        "captcha",
+        5,
+    ),
 }
 
 
@@ -510,10 +630,36 @@ class FillerTest(FillerCase):
         page, _ = self.run_case("no password field after the username")
         self.assertEqual(self.passwords_typed(page), [])
 
+    def test_bp_a_page_that_asks_how_to_sign_in_gets_the_password_way_ticked_and_nothing_pressed(self):
+        page, _ = self.run_case("a page that asks how to sign in")
+        self.assertEqual(page.typed, [(HOST, "email", LOGIN.username), (HOST, "password", MARKER)])
+        self.assertEqual(page.chosen, [WAYS_URL])
+        # Enter after the username and Enter in the password field: nothing else was
+        # pressed, so the code field of the way ticked at first got nothing.
+        self.assertEqual(page.pressed, [(0, "Enter"), (0, "Enter")])
+
+    def test_bp_with_no_way_by_password_or_on_another_host_the_password_is_not_typed(self):
+        for name in (
+            "a page that asks how to sign in, with no way by password",
+            "a page that asks how to sign in, on another host",
+        ):
+            page, _ = self.run_case(name)
+            self.assertEqual(self.passwords_typed(page), [], name)
+            self.assertEqual(page.pressed, [(0, "Enter")], name)  # only after the username
+        # A form that shows its password field is never asked how: nothing is ticked.
+        for name in ("one step", "two steps"):
+            self.assertEqual(self.run_case(name)[0].chosen, [], name)
+
     def test_06_a_password_field_still_visible_after_enter_is_a_rejection(self):
         page, result = self.run_case("password field still there")
         self.assertEqual(page.opened, [SIGNIN_URL])  # the check address is not opened
         self.assertEqual(result.danger_kind, "")
+        # Step BA: only after the site had its time to answer, and with one Enter.
+        looks = signin.ANSWER_WAIT_MS // signin.ANSWER_LOOK_MS
+        self.assertEqual(page.waits, [signin.SETTLE_PAUSE_MS] + [signin.ANSWER_LOOK_MS] * looks)
+        self.assertEqual(signin.ANSWER_WAIT_MS, 15_000)
+        self.assertEqual(len(page.typed), 2)
+        self.assertEqual(page.pressed, [(1, "Enter")])
 
     def test_07_a_one_time_code_field_stops_the_pass(self):
         page, result = self.run_case("one-time code")
@@ -628,6 +774,69 @@ class FillerTest(FillerCase):
     def test_b8_a_check_address_that_lands_elsewhere_is_not_confirmed(self):
         self.run_case("check address lands on the home page")
         self.run_case("check address lands on the same path on another host")
+
+    def late_waits(self, milliseconds):
+        """The waits after Enter when the answer shows this long after it: the pause, the
+        looks until then, and the pause before the page that answered is read."""
+        looks = (milliseconds - signin.SETTLE_PAUSE_MS) // signin.ANSWER_LOOK_MS
+        return (
+            [signin.SETTLE_PAUSE_MS] + [signin.ANSWER_LOOK_MS] * looks + [signin.SETTLE_PAUSE_MS]
+        )
+
+    def test_ba_a_form_that_goes_away_late_is_not_a_rejection(self):
+        for name, late in (
+            ("the form goes away five seconds after Enter", 5_000),
+            ("the page cannot be looked at while it moves on", 3_500),
+        ):
+            page, result = self.run_case(name)
+            # The wait only looks. One pass: typed once, one Enter, the form opened once.
+            self.assertEqual(
+                page.typed, [(HOST, "email", LOGIN.username), (HOST, "password", MARKER)], name
+            )
+            self.assertEqual(page.pressed, [(1, "Enter")], name)
+            self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL], name)
+            # The check address's own pause comes last.
+            self.assertEqual(page.waits, self.late_waits(late) + [signin.SETTLE_PAUSE_MS], name)
+
+    def test_ba_a_form_that_goes_away_late_without_a_sign_in_is_not_confirmed(self):
+        # Main read this as signin_rejected, which stops the site. Now the check address
+        # decides, and what it shows is not a sign-in: not confirmed, and no stop.
+        page, result = self.run_case(
+            "the form goes away late and the check address leads back to sign-in"
+        )
+        self.assertEqual((result.outcome, result.danger_kind), ("signin_not_confirmed", ""))
+        self.assertEqual(len(page.typed), 2)
+        self.assertEqual(page.pressed, [(1, "Enter")])
+        self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL])
+
+    def test_ba_slow_looks_do_not_make_the_wait_longer(self):
+        # Every question to the browser takes 200 ms here, so a look takes 600 ms.
+        page = one_step(after_enter=[still_shown()], look_ms=200)
+        self.assertEqual(sign_in(page, LOGIN, HOST).outcome, "signin_rejected")
+        after_enter = FakePage.clock - page.entered
+        limit = signin.SETTLE_PAUSE_MS + signin.ANSWER_WAIT_MS
+        self.assertGreaterEqual(after_enter, limit)
+        self.assertLessEqual(after_enter, limit + 2 * 600)  # the last look, and the read
+        self.assertLess(len(page.waits), 30)  # far fewer looks than a quick browser gets
+
+    def test_ba_a_page_that_answers_at_once_is_not_waited_for(self):
+        page, _ = self.run_case("one step")
+        self.assertEqual(page.waits, [signin.SETTLE_PAUSE_MS] * 2)  # after Enter, at the check
+        page, _ = self.run_case("one-time code")
+        self.assertEqual(page.waits, [signin.SETTLE_PAUSE_MS])
+
+    def test_ba_the_wait_ends_when_the_page_shows_what_stops_a_sign_in(self):
+        for name in (
+            "the page leaves the sign-in address late and shows a password field",
+            "a one-time code field shows late",
+            "a captcha shows late",
+        ):
+            page, result = self.run_case(name)
+            self.assertEqual(page.waits, self.late_waits(5_000), name)  # not the full time
+            self.assertEqual(len(page.typed), 2, name)  # nothing typed after the password
+            self.assertEqual(page.pressed, [(1, "Enter")], name)
+            self.assertEqual(page.opened, [SIGNIN_URL], name)
+        self.assertEqual(result.danger_kind, "captcha")
 
     def test_the_row_address_drops_the_query_and_the_fragment(self):
         landed = screen(CHECK_URL + "?token=abc#part")

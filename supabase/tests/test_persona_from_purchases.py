@@ -232,6 +232,41 @@ class PersonaFromPurchases(unittest.TestCase):
             "select public.persona_publish(%s, 'UTC', %s, %s, %s)", user, MAKER, VERSION, json.dumps([trait]),
         )  # fmt: skip
 
+    def saved(self, user: str, name: object, ref: str, day: str = "2026-03-05", site: str = "shop-a") -> str | None:
+        """One item of a saved-items page, as the reader stores it: the day of the read."""
+        payload = {} if name is None else {"name": name}
+        event = {"collector": "session", "type": "saved", "occurred_at": f"{day}T00:00:00Z", "item_ref": ref,
+                 "payload": payload, "raw_ref": f"https://{site}.invalid/account/favorites"}  # fmt: skip
+        self.db.execute("select inserted from public.ingest_events(%s, %s, null, %s::jsonb)", (user, site, json.dumps([event])))
+        row = self.db.execute(
+            "select id::text from public.events where user_id = %s and site = %s and type = 'saved' and item_ref = %s",
+            (user, site, ref),
+        ).fetchone()
+        return row[0] if row else None
+
+    def test_a_saved_item_is_stored_once_labelled_and_kept_out_when_sensitive(self):
+        user = self.new_user()
+        drill = self.saved(user, " Cordless drill ", "favorites:1")
+        private = self.saved(user, "Something private", "favorites:2")
+        self.saved(user, None, "favorites:3")  # no name: nothing to label
+        self.saved(user, "Practice saw", "favorites:4", site="practice-shop")
+        # The same list read on a later day adds nothing.
+        self.assertEqual(self.saved(user, "Cordless drill", "favorites:1", day="2026-03-09"), drill)
+        self.assertEqual(self.one("select count(*) from public.events where user_id = %s and type = 'saved' and site = 'shop-a'", user), 3)
+        words = self.db.execute(
+            "select id::text, kind, words, has_time from public.persona_words(%s) order by words", (user,)
+        ).fetchall()
+        self.assertEqual(words, [(drill, "saved", "Cordless drill", False), (private, "saved", "Something private", False)])
+        self.label(user, [drill])
+        self.label(user, [private], state="sensitive")
+        # A saved item counts toward an interest, with its id as evidence.
+        self.publish(user, [{"name": "interest:hand tools", "kind": "interest", "value": {"items": 1}, "confidence": 0.5, "evidence": [drill]}])
+        self.assertEqual(self.traits(user)["interest:hand tools"]["evidence"], 1)
+        # With the label scope set, the one labelled sensitive is not among the events.
+        self.db.execute("select set_config('persona.label_scope', %s, true)", (f"{MAKER}|{VERSION}",))
+        kept = self.db.execute("select id::text from public.persona_events(%s) where type = 'saved'", (user,)).fetchall()
+        self.assertEqual(kept, [(drill,)])
+
     def test_a_purchase_that_cannot_be_labelled_is_in_no_trait(self):
         user = self.new_user()
         ids = self.four_orders(user)
@@ -264,7 +299,7 @@ class PersonaFromPurchases(unittest.TestCase):
         self.assertEqual(
             reply,
             {"maker": MAKER, "counted": 3, "stored": 0, "searches": 0, "purchases": 7, "orders": 4,
-             "left_out": {"sensitive": 0, "unknown": 0, "unlabelled": 0}},
+             "calendar_events": 0, "left_out": {"sensitive": 0, "unknown": 0, "unlabelled": 0}},
         )  # fmt: skip
         traits = self.traits(user)
         self.assertEqual(set(traits), {"buying_cadence", "order_size", "buying_days"})

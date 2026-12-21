@@ -17,11 +17,14 @@ Nothing of a mail is printed: this module gives back counts.
 from __future__ import annotations
 
 import base64
+import email.utils
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
+from collections.abc import Collection
 from typing import Any, Callable
 
 import httpx
@@ -40,6 +43,9 @@ LIST_PAGE = 500
 OPEN_FIELDS = "id,internalDate,payload"
 REQUEST_SECONDS = 30
 DEFAULT_LIMIT = 150
+# How many mails are dealt with before their ids are handed over. A run that is stopped
+# (the person skipped the dream) loses at most this many, and opens them again next time.
+MARK_EVERY = 10
 LINE_LONGEST = 1000
 
 _ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
@@ -47,15 +53,35 @@ _DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0
 # A mail about signing in, by its subject. Wide on purpose.
 _SIGN_IN = re.compile(
     r"\b(?:verification|verify|verifying|otp|passcode|password|passkey|2fa|mfa|two[- ]factor|two[- ]step|2[- ]step"
-    r"|one[- ]time|single[- ]use|magic link|security (?:alert|code|notice|warning)|sign[- ]?in|sign[- ]?on|log[- ]?in"
-    r"|log[- ]?on|authenticat\w*|access code|login code|confirmation code|confirm your (?:e-?mail|account|identity)"
-    r"|reset|recover\w*|new device)\b",
+    r"|one[- ]time (?:code|pass\w*|pin|link)|single[- ]use|magic link|security (?:alert|notice|warning)"
+    r"|sign(?:ing|ed)?[- ]?in|sign[- ]?on|log(?:ging|ged)?[- ]?in|log[- ]?on|authenticat\w*|codes?"
+    r"|confirm your (?:e-?mail|account|identity)|reset|recover\w*|new device (?:sign|log)\w*"
+    # The commonest words of some other languages.
+    r"|verificaci[oó]n|c[oó]digo|contrase[nñ]a|iniciar sesi[oó]n|inicio de sesi[oó]n|clave de acceso"
+    r"|anmeld\w*|best[aä]tigungscode|passwort|kennwort|sicherheitscode"
+    r"|connexion|mot de passe|v[eé]rification|senha|verifica[cç][aã]o|accesso)\b"
+    r"|認証|確認コード|ログイン|パスワード|暗証|验证码|驗證碼|密码|密碼|登录|登入"
+    r"|सत्यापन|पासवर्ड|ओटीपी|लॉगिन|कोड|пароль|код подтверждения",
     re.IGNORECASE,
 )
-# A line that speaks of a code or a password is not shown to the model, in any mail.
-_SECRET_LINE = re.compile(r"code|c.digo|kode|\bpin\b|passwor[dt]|passcode|\botp\b", re.IGNORECASE)
-_LINK = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S*", re.IGNORECASE)
-_ADDRESS = re.compile(r"\S+@\S+\.\S+")
+# PIN in capitals: an enamel pin is a thing one buys.
+_PIN = re.compile(r"\bPIN\b")
+# A line that speaks of a code or a password is not shown to the model, in any mail, and
+# neither is the line after it: a code often stands alone below its label.
+_SECRET_LINE = re.compile(
+    r"\bcodes?\b|verif\w*|authenticat\w*|one[- ]time|\b2fa\b|sign[- ]?in|log[- ]?in|c[oó]digo|codic[ei]|kode|\bkod\b|passwor[dt]|passcode|passphrase|\btokens?\b|\botp\b|contrase[nñ]a|\bclave\b|mot de passe|kennwort|senha"
+    r"|認証|コード|パスワード|暗証|验证码|驗證碼|密码|密碼|कोड|पासवर्ड|ओटीपी|пароль|\bкод\b",
+    re.IGNORECASE,
+)
+# A line that is nothing but four to eight digits is a code more often than a thing bought.
+_BARE_DIGITS = re.compile(r"\W*\d(?:[\s-]?\d){3,7}\W*")
+# Styles that keep text off the screen: what a reader cannot see is not shown to the model.
+_UNSEEN = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?:px|pt|em)?\s*(?:;|!|$)|opacity\s*:\s*0(?:\.0+)?\s*(?:;|!|$)", re.IGNORECASE)
+# An address of the web: with its scheme, with www, or a bare host and path.
+_LINK = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)\S*|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/\S*", re.IGNORECASE)
+_ADDRESS = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+# A price as a mail writes one: a currency sign or letters on one side, or a decimal part.
+_MONEY = re.compile(r"(?:[$\u20ac\u00a3\u00a5\u20b9]|[A-Z]{2,3}\$?)\s?\d[\d,.' ]*|\d[\d,.' ]*\s?(?:[$\u20ac\u00a3\u00a5\u20b9]|[A-Z]{3})|\d[\d,' ]*[.,]\d{2}")
 _BLANKS = re.compile(r"[^\S\t\n]+")
 _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")  # fmt: skip
 
@@ -93,6 +119,7 @@ class Mail:
 @dataclass
 class MailRun:
     listed: int = 0  # mails Gmail marks as a purchase, up to the limit
+    known: int = 0  # of those, mails dealt with before and not opened again
     opened: int = 0  # mails shown to the model
     sign_in: int = 0  # mails about signing in, never shown
     unreadable: int = 0  # mails Google did not give, or with no text in them
@@ -104,6 +131,7 @@ class MailRun:
     not_stored: int = 0  # mails whose events the backend did not take
     cost_usd: float = 0.0
     cap_reached: bool = False
+    token_ended: bool = False  # Google stopped taking the access token: the rest was not read
 
 
 Get = Callable[[str, str, list], tuple[int, Any]]
@@ -117,7 +145,7 @@ def gmail_get(access: str, path: str, params: list) -> tuple[int, Any]:
         response = client.get(GMAIL_MESSAGES + path, params=params, headers={"Authorization": f"Bearer {access}"})
     try:
         return response.status_code, response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return response.status_code, None
 
 
@@ -152,14 +180,20 @@ def purchase_ids(get: Get, access: str, limit: int) -> list[str]:
     """The ids of the mails Gmail marks as a purchase, newest first, at most `limit`."""
     ids: list[str] = []
     page = ""
-    while len(ids) < limit:
+    pages = 0
+    while len(ids) < limit and pages < 50:  # 50 pages hold 25,000 mails: no list goes on for ever
+        pages += 1
         params = [("q", PURCHASES), ("maxResults", str(min(LIST_PAGE, limit - len(ids)))), ("fields", "messages(id),nextPageToken")]
         if page:
             params.append(("pageToken", page))
-        status, reply = get(access, "", params)
+        try:
+            status, reply = get(access, "", params)
+        except httpx.HTTPError as error:
+            raise MailError(0, f"Google was not reached ({type(error).__name__})") from None
         if status != 200 or not isinstance(reply, dict):
             raise MailError(status, "Google did not give the list of mails")
-        for entry in reply.get("messages") or []:
+        listed = reply.get("messages")
+        for entry in listed if isinstance(listed, list) else []:
             found = entry.get("id") if isinstance(entry, dict) else None
             if isinstance(found, str) and _ID.fullmatch(found) and found not in ids:
                 ids.append(found)
@@ -176,19 +210,40 @@ class _Text(HTMLParser):
     ROW, CELL = ("tr",), ("td", "th")
     LINE = ("p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "hr")
     HIDDEN = ("script", "style", "head", "title")
+    VOID = ("br", "img", "hr", "meta", "input", "link", "area", "base", "col", "embed", "source", "track", "wbr")
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.hidden = 0
+        # The element whose style keeps it off the screen, and how deep in tags of its
+        # name the reader is. Everything up to its end is left out.
+        self.unseen: str | None = None
+        self.unseen_depth = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.HIDDEN:
+        if self.unseen is not None:
+            self.unseen_depth += tag == self.unseen
+            return
+        style = next((value for name, value in attrs if name == "style" and value), "")
+        if tag not in self.VOID and (_UNSEEN.search(style) or any(name == "hidden" for name, _ in attrs)):
+            self.unseen, self.unseen_depth = tag, 1
+            return
+        if tag == "body":
+            self.hidden = 0  # a head that was never closed ends where the body begins
+        elif tag in self.HIDDEN:
             self.hidden += 1
+        elif tag in self.CELL:
+            self.parts.append("\t")  # also for a cell whose end tag was left out
         elif tag in self.LINE or tag in self.ROW:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if self.unseen is not None:
+            self.unseen_depth -= tag == self.unseen
+            if self.unseen_depth == 0:
+                self.unseen = None
+            return
         if tag in self.HIDDEN:
             self.hidden = max(0, self.hidden - 1)
         elif tag in self.CELL:
@@ -197,7 +252,7 @@ class _Text(HTMLParser):
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.hidden:
+        if not self.hidden and self.unseen is None:
             self.parts.append(data)
 
 
@@ -215,12 +270,27 @@ def shown(text: str) -> str:
     """Text as the model is shown it: no link, no mail address, no line that speaks of a
     code or a password, no empty line, and no longer than an order page may be."""
     lines = []
-    for line in text[: 10 * extract.MAX_PAGE_CHARS].replace("\r", "\n").split("\n"):
-        # A line is looked through up to this length: the patterns slow down on a long one.
-        line = _ADDRESS.sub(" ", _LINK.sub(" ", line[:LINE_LONGEST]))
-        cells = [cell for cell in (_BLANKS.sub(" ", cell).strip() for cell in line.split("\t")) if cell]
-        if cells and not _SECRET_LINE.search(line):
-            lines.append("\t".join(cells))
+    after_secret = False
+    # Letters nobody sees (a zero-width space inside a word) are taken out first: with
+    # them a word is not found.
+    seen = "".join(char for char in text[: 10 * extract.MAX_PAGE_CHARS] if unicodedata.category(char) != "Cf")
+    for line in seen.replace("\r", "\n").split("\n"):
+        # Links and addresses are looked for up to this length: those patterns slow down on
+        # a long line. Nothing past it is shown.
+        cut = _ADDRESS.sub(" ", _LINK.sub(" ", line[:LINE_LONGEST]))
+        # The word is looked for in what is left, and in the rest of the line however long
+        # it is. A word inside a link (login, token) does not count: the link is gone.
+        rest = line[LINE_LONGEST:]
+        secret = bool(_SECRET_LINE.search(cut) or _PIN.search(cut) or _SECRET_LINE.search(rest) or _PIN.search(rest))
+        cells = [cell for cell in (_BLANKS.sub(" ", cell).strip() for cell in cut.split("\t")) if cell]
+        if not cells and not secret:
+            continue  # an empty line is not the line after
+        if secret or after_secret:
+            after_secret = secret
+            continue
+        if _BARE_DIGITS.fullmatch(" ".join(cells)):
+            continue
+        lines.append("\t".join(cells))
     return "\n".join(lines)[: extract.MAX_PAGE_CHARS]
 
 
@@ -232,21 +302,30 @@ def _decoded(part: dict) -> str:
         raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
     except ValueError:
         return ""
+    # The part says which letters its bytes are. UTF-8 when it does not, or names none Python knows.
+    named = re.search(r"charset\s*=\s*\"?([A-Za-z0-9._-]{1,40})", _header(part, "content-type"))
+    for charset in ([named.group(1)] if named else []) + ["utf-8"]:
+        try:
+            return raw.decode(charset)
+        except (LookupError, UnicodeDecodeError):
+            continue
     return raw.decode("utf-8", errors="replace")
 
 
-def _parts(payload: object) -> list[dict]:
-    """Every part of a mail, the mail itself first."""
-    if not isinstance(payload, dict):
+def _parts(payload: object, depth: int = 0) -> list[dict]:
+    """Every part of a mail, the mail itself first. No deeper than a mail is ever nested."""
+    if not isinstance(payload, dict) or depth > 50:
         return []
     found = [payload]
-    for part in payload.get("parts") or []:
-        found.extend(_parts(part))
+    parts = payload.get("parts")
+    for part in parts if isinstance(parts, list) else []:
+        found.extend(_parts(part, depth + 1))
     return found[:200]
 
 
 def _header(payload: dict, name: str) -> str:
-    for entry in payload.get("headers") or []:
+    headers = payload.get("headers")
+    for entry in headers if isinstance(headers, list) else []:
         if isinstance(entry, dict) and str(entry.get("name", "")).lower() == name and isinstance(entry.get("value"), str):
             return entry["value"]
     return ""
@@ -254,13 +333,15 @@ def _header(payload: dict, name: str) -> str:
 
 def domain_of(sender: str) -> str | None:
     """The domain behind the @ of a From header. The name and the address are dropped."""
-    found = re.match(r"[A-Za-z0-9.-]+", sender.rsplit("@", 1)[-1]) if "@" in sender else None
+    # The address itself, without the name before it or a comment after it.
+    address = email.utils.parseaddr(sender)[1]
+    found = re.match(r"[A-Za-z0-9.-]+", address.rsplit("@", 1)[-1]) if "@" in address else None
     domain = found.group(0).lower().rstrip(".") if found else ""
     return domain if _DOMAIN.fullmatch(domain) else None
 
 
 def is_sign_in(subject: str) -> bool:
-    return bool(_SIGN_IN.search(subject))
+    return bool(_SIGN_IN.search(subject) or _PIN.search(subject))
 
 
 def mail_from(message: object) -> Mail | str:
@@ -281,7 +362,9 @@ def mail_from(message: object) -> Mail | str:
     parts = _parts(payload)
     html = next((_decoded(part) for part in parts if part.get("mimeType") == "text/html" and _decoded(part)), "")
     plain = next((_decoded(part) for part in parts if part.get("mimeType") == "text/plain" and _decoded(part)), "")
-    body = shown(html_text(html)) if html else shown(plain)
+    # A mail whose HTML gives no text (a head that is never closed hides all of it) is read
+    # from its plain text.
+    body = (shown(html_text(html)) if html else "") or shown(plain)
     if not body:
         return "unreadable"
     # The day the mail came, in a form the extractor reads, for a mail that names no date.
@@ -291,8 +374,8 @@ def mail_from(message: object) -> Mail | str:
 
 def items_shown(reply: object, text: str, address: str, today: date) -> extract.Extraction:
     """The check of the extractor's reply for a mail. A mail is not laid out like a shop's
-    order page, so the rule is plain: an item is kept when the mail shows its name word for
-    word, and its price is kept when the mail shows that too. It never raises."""
+    order page, so the rule is plain: an item is kept when one line of the mail shows its
+    name word for word, and its price is kept when the mail shows that too. It never raises."""
     try:
         data = json.loads(reply)
     except Exception:
@@ -300,20 +383,37 @@ def items_shown(reply: object, text: str, address: str, today: date) -> extract.
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list) or len(items) > extract.MAX_ITEMS:
         return extract.Extraction(usable=False)
-    flat = " ".join(text.split())
+    # The mail's own lines. The line this module adds for the day the mail came is not one.
+    lines = [" ".join(line.split()) for line in text.split("\n") if not line.startswith("Mail received\t")]
+    flat = " ".join(lines)
     events: list[dict] = []
     kept: dict[str, int] = {}
+    times: dict[str, int] = {}
     for item in items:
         name = " ".join(item["name"].split()) if isinstance(item, dict) and isinstance(item.get("name"), str) else ""
-        if not 3 <= len(name) <= extract.MAX_NAME_CHARS or name not in flat:
+        # The line of the mail that shows the name. The key is made from that line and not
+        # from the model's wording, so that a second read of the mail gives the same key.
+        # Whole words: "ank" is not shown by a line that says "thanks".
+        whole = re.compile(r"(?<!\w)" + re.escape(name) + r"(?!\w)") if 3 <= len(name) <= extract.MAX_NAME_CHARS else None
+        line = next((line for line in lines if whole.search(line)), None) if whole else None
+        if line is None:
+            continue
+        # No more often than the mail shows the name: a reply that repeats one item is cut down.
+        times[name] = times.get(name, 0) + 1
+        if times[name] > sum(len(whole.findall(each)) for each in lines):
             continue
         price = " ".join(item["price"].split()) if isinstance(item.get("price"), str) else ""
-        if not any(sign.isdigit() for sign in price) or price not in flat:
+        # A price is kept when it is written like one and the mail shows it as a whole:
+        # not "9.00" out of "$149.00", and not an order number.
+        if not (_MONEY.fullmatch(price) and re.search(r"(?<![\w.,$])" + re.escape(price) + r"(?![.,]?\d)", flat)):
             price = None
         quantity = item.get("quantity")
         if isinstance(quantity, bool) or not isinstance(quantity, int) or not 1 <= quantity <= extract.MAX_QUANTITY:
             quantity = 1
-        key = extract.item_key(address, name)
+        try:
+            key = extract.item_key(address, line)
+        except UnicodeError:  # a letter that cannot be written down
+            continue
         kept[key] = kept.get(key, 0) + 1
         if kept[key] > 1:
             key = f"{key}:{kept[key]}"
@@ -331,6 +431,16 @@ def events_of(mail: Mail, extraction: extract.Extraction) -> list[dict]:
     ]
 
 
+def _stored(send, ingest_url: str, ingest_token: str, body: dict) -> dict | None:
+    """What the backend says it stored of a batch, or None when it took none of it."""
+    try:
+        status, text = send(ingest_url, ingest_token, body)
+        stored = json.loads(text) if status == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
 def read_purchases(
     google_url: str,
     ingest_url: str,
@@ -345,9 +455,17 @@ def read_purchases(
     post=None,
     send=ingest.send,
     progress: Callable[[MailRun], None] | None = None,
+    known: Collection[str] = (),
+    mark: Callable[[list[str]], Any] | None = None,
 ) -> MailRun:
     """Open the mails Gmail marks as purchases, newest first, let the extractor read each
-    one, and store what was bought. Gives back counts and nothing of a mail."""
+    one, and store what was bought. Gives back counts and nothing of a mail.
+
+    A mail whose id is in `known` was dealt with before and is not opened. `mark` is
+    handed the ids of the mails this run has dealt with, a few at a time: a mail about
+    signing in, and a mail whose model call answered and whose items, if any, were stored.
+    A mail whose call failed or whose items were not stored is not handed over, so the
+    next run opens it again. A mark that fails changes nothing of this run."""
     from persona.dream_store import http_post
 
     today = today or datetime.now(timezone.utc).date()
@@ -356,22 +474,45 @@ def read_purchases(
     ids = purchase_ids(get, access, limit)
     run.listed = len(ids)
     first = True
+    dealt: list[str] = []
+
+    def hand_over(least: int) -> None:
+        if mark is not None and len(dealt) >= least:
+            try:
+                mark(list(dealt))
+            except Exception:  # the mails stay unmarked and are opened again next time
+                pass
+            dealt.clear()
+
     for found in ids:
-        status, reply = get(access, f"/{found}", [("format", "full"), ("fields", OPEN_FIELDS)])
+        if found in known:
+            run.known += 1
+            continue
+        try:
+            status, reply = get(access, f"/{found}", [("format", "full"), ("fields", OPEN_FIELDS)])
+        except httpx.HTTPError:
+            status, reply = 0, None
+        if status == 401:
+            # The token lasts an hour. The rest of the list is left for another run.
+            run.token_ended = True
+            break
         mail = mail_from(reply) if status == 200 else "unreadable"
         if isinstance(mail, str):
             run.sign_in += mail == "sign_in"
             run.unreadable += mail == "unreadable"
+            if mail == "sign_in":
+                dealt.append(found)  # never shown, today or later
             continue
-        run.opened += 1
         call = extract.extract_page(guard, model, caller, f"gmail/{mail.id}", mail.text, today, MAIL_SYSTEM_MESSAGE, items_shown)
         run.cost_usd += call.cost_usd
         if call.cap_reached:
             run.cap_reached = True
             break
+        run.opened += 1
         if call.code is not None or call.extraction is None:
             run.failed_calls += 1
         else:
+            kept = True
             run.items_kept += call.extraction.items_kept
             run.items_dropped += call.extraction.items_dropped
             events = events_of(mail, call.extraction)
@@ -381,16 +522,21 @@ def read_purchases(
                 if first:
                     # The first batch brings the line for this source, as a proposal.
                     body["site_record"] = {"summary": "Receipts in the user's Gmail, read through Google's API."}
-                status, text = send(ingest_url, ingest_token, body)
-                try:
-                    stored = json.loads(text) if status == 200 else None
-                except ValueError:
-                    stored = None
+                stored = _stored(send, ingest_url, ingest_token, body)
+                if stored is None and "site_record" in body:
+                    # The backend takes no proposal for a line it already approved: once more without.
+                    del body["site_record"]
+                    stored = _stored(send, ingest_url, ingest_token, body)
                 if isinstance(stored, dict) and isinstance(stored.get("inserted"), int):
                     run.events_new += stored["inserted"]
                     first = False
                 else:
                     run.not_stored += 1
+                    kept = False
+            if kept:
+                dealt.append(found)
+        hand_over(MARK_EVERY)
         if progress:
             progress(run)
+    hand_over(1)
     return run

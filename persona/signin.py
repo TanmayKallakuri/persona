@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import urlsplit
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from persona.guards import host_of, text_for_trace
@@ -38,6 +39,8 @@ DANGER_KINDS = ("http_403", "http_429", "captcha", "unexpected_mfa")
 FIELD_WAIT_MS = 15_000
 SETTLE_PAUSE_MS = 2_000
 SETTLE_WAIT_MS = 15_000
+ANSWER_WAIT_MS = 15_000  # how long the site has to answer the password
+ANSWER_LOOK_MS = 250
 ADDRESS_CHARS = 300
 # A forwarded code is asked for every five seconds until two minutes have passed by the
 # clock. An ask that hangs uses up the time too, so the wait cannot outlast the welcome.
@@ -66,6 +69,29 @@ _TYPE_JS = """(field, [value, host, port]) => {
   field.dispatchEvent(new Event('input', {bubbles: true}));
   field.dispatchEvent(new Event('change', {bubbles: true}));
   return 'typed';
+}"""
+
+# After the username some sites ask how to sign in before they show a password field: a
+# list of ways (a texted code, a mailed link, the password), one of them to be picked.
+# This picks the password, and only when the page leaves no doubt: exactly one choice whose
+# words name the password and nothing else that a click would start (a code, a link, a
+# reset). It ticks that one choice. It presses no button and sends nothing: with another
+# way still ticked, a button there would send a code to the person's phone.
+_CHOOSE_PASSWORD_JS = r"""([host, port]) => {
+  const here = document.location;
+  if (here.protocol !== 'https:' || here.hostname !== host || here.port !== port) return 'wrong_host';
+  const words = (radio) => {
+    const label = (radio.labels && radio.labels[0]) || radio.closest('label');
+    return ((label && label.innerText) || radio.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  };
+  const fits = [...document.querySelectorAll('input[type="radio"]')].filter((radio) => {
+    const said = words(radio);
+    return !radio.disabled && /\bpassword\b/i.test(said)
+      && !/forgot|reset|create|change|new|code|link|text|email|sms/i.test(said);
+  });
+  if (fits.length !== 1) return 'none';
+  if (!fits[0].checked) fits[0].click();
+  return fits[0].checked ? 'chosen' : 'none';
 }"""
 
 # The type of each matched field, in the order the fields stand on the page.
@@ -180,6 +206,42 @@ def _settle(page) -> None:
         page.wait_for_load_state("networkidle", timeout=SETTLE_WAIT_MS)
     except PlaywrightTimeout:
         pass  # a page that never goes quiet is read as it stands
+
+
+def _now_ms() -> float:
+    """The clock of the wait for the site's answer. The tests put a clock of their own here."""
+    return time.monotonic() * 1000
+
+
+def _wait_for_answer(page, pressed_at: str) -> bool:
+    """After Enter in the password field: look at the page until the site has answered.
+    The last look starts ANSWER_WAIT_MS after the first at the latest, however long a look
+    takes. Returns whether the answer came after the first look.
+
+    A form that is still shown while its request is on the way looks like a form the site
+    refused, and a rejection stops the site. So the outcome is read only once the password
+    field is gone, the page has left `pressed_at` (its address when Enter was pressed), a
+    code field or a CAPTCHA shows, or the time is up. It only looks: nothing is typed,
+    pressed or opened. What the answer is, the step that follows decides."""
+    deadline = _now_ms() + ANSWER_WAIT_MS
+    first = True
+    while True:
+        try:
+            answered = bool(
+                page.locator(PASSWORD_FIELD).count() == 0
+                or _address_for_trace(page) != pressed_at
+                or any(_code_fields(page))
+                or _captcha_visible(page)
+            )
+        except PlaywrightError:
+            answered = False  # a page on its way to another cannot be looked at yet
+        if answered:
+            return not first
+        left = deadline - _now_ms()
+        if left <= 0:
+            return False  # no answer in time: the page is read as it stands
+        page.wait_for_timeout(min(ANSWER_LOOK_MS, left))
+        first = False
 
 
 def _wait_for(page, selector: str) -> None:
@@ -383,6 +445,13 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None)
         if _captcha_visible(page):
             raise _Stop("captcha")
         _wait_for(page, PASSWORD_FIELD)
+        if page.locator(PASSWORD_FIELD).count() == 0:
+            # No password field: the site may be asking how to sign in first.
+            answer = page.evaluate(_CHOOSE_PASSWORD_JS, [signin_host, signin_port])
+            if answer == "wrong_host":
+                raise _Stop("signin_wrong_host")
+            if answer == "chosen":
+                _wait_for(page, PASSWORD_FIELD)
         if page.locator(PASSWORD_FIELD).count() != 1:
             raise _Stop("signin_form_unclear")
     _require_host(page, signin_host, signin_port)
@@ -397,8 +466,11 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None)
             take_code()
         except Exception:
             take_code = None
+    pressed_at = _address_for_trace(page)
     password_field.press("Enter")
     _settle(page)
+    if _wait_for_answer(page, pressed_at):
+        _settle(page)  # the answer came late: its page is read once it is quiet, as above
     trace.end()
 
     # 6: read the outcome. A site that asks for a code gets the forwarded one, once.

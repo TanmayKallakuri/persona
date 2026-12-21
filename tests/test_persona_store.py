@@ -48,6 +48,7 @@ class PersonaStoreTest(unittest.TestCase):
              {"op": "publish", "user_id": USER, "tz": "America/Los_Angeles", "maker": "model:model-a",
               "version": 2, "traits": traits}),
             (lambda: store.read(USER), {"op": "read", "user_id": USER}),
+            (lambda: store.notes(USER), {"op": "notes", "user_id": USER}),
         )  # fmt: skip
         for call, body in calls:
             self.sent.clear()

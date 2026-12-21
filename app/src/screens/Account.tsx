@@ -4,7 +4,7 @@ import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Auth } from '../auth';
 import { DoorError, type Door } from '../door';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
-import { Button, Card, Problem } from '../ui';
+import { Button, Card, Problem, useBar } from '../ui';
 import { errorLine } from '../words';
 
 const WORD = 'DELETE';
@@ -19,6 +19,8 @@ export function Account(props: {
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // The bar floats over the foot of the screen: the last line stops above it.
+  const foot = { paddingBottom: useBar().room };
 
   async function deleteEverything() {
     if (busy || typed.trim() !== WORD) return;
@@ -41,7 +43,7 @@ export function Account(props: {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <ScrollView contentContainerStyle={[styles.content, foot]} keyboardShouldPersistTaps="handled">
       <Text accessibilityRole="header" style={styles.title}>
         Account
       </Text>
@@ -95,14 +97,14 @@ export function Account(props: {
 }
 
 const styles = StyleSheet.create({
-  content: { padding: space.l, gap: space.m },
-  title: { ...type.title, color: colors.text, fontWeight: '700', letterSpacing: -0.5 },
+  content: { paddingHorizontal: space.l, paddingTop: space.s, gap: space.m },
+  title: { ...type.title, color: colors.text, fontWeight: '700', letterSpacing: 0.4 },
   words: { gap: space.xs },
   cardTitle: { ...type.lead, color: colors.text, fontWeight: '600' },
   dim: { ...type.body, color: colors.dim },
   // The size of the lead text with no line height of its own: one line, held in the middle.
   input: {
-    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, borderWidth: 1, borderColor: colors.dim,
-    backgroundColor: colors.background, color: colors.text, fontSize: type.lead.fontSize, paddingHorizontal: space.m,
+    minHeight: CONTROL_HEIGHT, borderRadius: radius.control, backgroundColor: colors.fill, color: colors.text,
+    fontSize: type.lead.fontSize, paddingHorizontal: space.l,
   },
 });

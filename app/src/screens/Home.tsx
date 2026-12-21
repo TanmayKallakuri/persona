@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { DoorError, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
 import { Orb } from '../Orb';
 import { colors, space, type } from '../theme';
-import { Button, Card, FadeIn, Problem, Waiting } from '../ui';
+import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import {
-  bankLabel, bankLine, canStartDream, connectLabel, dreamEnds, dreamEndsSpoken, dreamLines, dreamProgress, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, signingIn,
+  type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs or a sign-in is on its way
 
-export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
+export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank }: {
   door: Door;
   onSessionEnded: () => void;
+  /** Told each time a dream is seen running. The chat comes with it. */
+  onDreaming?: () => void;
   /** One Google sign-in in the system browser, from the tap to its end. */
   connectGoogle: () => Promise<GoogleOutcome>;
   /** One try at connecting a bank on Plaid's page, from the tap to the closed browser.
@@ -24,9 +27,10 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
 }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // The bar floats over the foot of the screen: the last line stops above it.
+  const foot = { paddingBottom: useBar().room };
   // What is being done: a site key, 'dream', 'google', 'bank' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
-  const [now, setNow] = useState(() => Date.now()); // the time the dreaming screen counts down from
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
   const working = useRef(false); // something the user asked for is running
@@ -35,6 +39,8 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   // Held in a ref, so that a parent that hands over a new function does not start a new read.
   const ended = useRef(onSessionEnded);
   ended.current = onSessionEnded;
+  const dreamSeen = useRef(onDreaming);
+  dreamSeen.current = onDreaming;
 
   const failed = useCallback((error: unknown, fromLook: boolean) => {
     const code = error instanceof DoorError ? error.code : 'unknown';
@@ -60,8 +66,6 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
         const next = await call();
         if (alive.current && mine === turn.current) {
           setState(next);
-          // With the state, so that the first look at a dream already counts from now.
-          setNow(Date.now());
           // A quiet look takes away only a message that a quiet look put there: what the
           // user was told about their own tap stays until they do something.
           if (what || quiet.current) setProblem(null);
@@ -89,6 +93,7 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   const dreaming = state?.dream?.status === 'open';
   useEffect(() => {
     if (!dreaming) return;
+    dreamSeen.current?.();
     // The light takes the screen without a sound, so a screen reader is told. Queued: the
     // button that had the focus is going away, and an iPhone drops what is said while it
     // moves the focus.
@@ -100,11 +105,7 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   const watching = dreaming || (state !== null && signingIn(state.sites));
   useEffect(() => {
     if (!watching) return;
-    const timer = setInterval(() => {
-      // Also when the look below is skipped or fails: the time left moves on regardless.
-      setNow(Date.now());
-      void run(null, () => door.state());
-    }, WATCH_MS);
+    const timer = setInterval(() => void run(null, () => door.state()), WATCH_MS);
     return () => clearInterval(timer);
   }, [watching, door, run]);
 
@@ -114,7 +115,27 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
       await door.connect(site.site);
       return door.state();
     });
-  const startDream = () => void run('dream', () => door.startDream());
+  // A start or a skip can go through and its answer still be lost on the way back. So
+  // when one fails for a reason the backend did not give, the state is looked at once: if
+  // it shows what was asked for, that is the answer and nothing is said.
+  const settled = async (call: () => Promise<State>, done: (now: State) => boolean): Promise<State> => {
+    try {
+      return await call();
+    } catch (error) {
+      if (!(error instanceof DoorError) || (error.code !== 'unknown' && error.code !== 'offline')) throw error;
+      let now: State;
+      try {
+        now = await door.state();
+      } catch {
+        throw error;
+      }
+      if (!done(now)) throw error;
+      return now;
+    }
+  };
+  const startDream = () => void run('dream', () => settled(() => door.startDream(), (now) => now.dream?.status === 'open'));
+  const skipDream = () =>
+    void run('skip', () => settled(() => door.skipDream(), (now) => now.dream !== null && now.dream.status !== 'open'));
   const google = () =>
     void run('google', async () => {
       // A user who closed the browser is told nothing: they know. A sign-in that did not
@@ -133,13 +154,21 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   // While a dream runs the screen is the dream: there is nothing for the user to do.
   if (dreaming && state?.dream) {
     return (
-      <ScrollView testID="home" contentContainerStyle={styles.dreaming} refreshControl={refresh}>
+      <ScrollView testID="home" contentContainerStyle={[styles.dreaming, foot]} refreshControl={refresh}>
         <FadeIn ms={600} style={styles.dreamingBody}>
           <Orb />
           <Text accessibilityRole="header" style={styles.dreamingTitle}>{dream.title}</Text>
-          <Text accessibilityLabel={dreamEndsSpoken(state.dream, now)} style={styles.ends}>{dreamEnds(state.dream, now)}</Text>
-          <Text style={[styles.dim, styles.centered]}>{dreamProgress(state.dream)}</Text>
+          {/* What it is doing now, and then every step with where it stands. */}
+          <Text style={styles.ends}>{dream.detail}</Text>
+          <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected')} />
+          <Text style={[styles.dim, styles.centered]}>You can close the app.</Text>
           <Problem text={problem} />
+          {/* A test account only: a founder ends the dream to try something else. */}
+          {state.testing ? (
+            <View style={styles.skip}>
+              <Button label="Skip dreaming" onPress={skipDream} busy={busy === 'skip'} disabled={busy !== null} kind="quiet" small />
+            </View>
+          ) : null}
         </FadeIn>
       </ScrollView>
     );
@@ -147,7 +176,7 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
   // Until the first state has come the screen says nothing about dreams or sites: it does not know.
   if (state === null) {
     return (
-      <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
+      <ScrollView testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
         <Text accessibilityRole="header" style={styles.title}>Persona</Text>
         {busy === 'refresh' ? (
           <Waiting label="Loading" />
@@ -160,10 +189,12 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
       </ScrollView>
     );
   }
+  // No dream without Google. With it, the sites and the bank are read too.
+  const canStart = canStartDream(state.dream, state.google.status === 'connected');
   // After a finished dream the screen greets the user and says where things stand.
-  const welcome = welcomeLines(state.name, state.dream);
+  const welcome = welcomeLines(state.name, state.dream, state.testing === true);
   return (
-    <ScrollView testID="home" contentContainerStyle={styles.content} refreshControl={refresh}>
+    <ScrollView testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
@@ -182,96 +213,165 @@ export function Home({ door, onSessionEnded, connectGoogle, connectBank }: {
         ) : null}
 
         <Card>
-          <View accessible style={styles.pair}>
-            <Text style={styles.cardTitle}>{dream.title}</Text>
-            <Text style={styles.dim}>{dream.detail}</Text>
+          {/* The light, small and at rest. A dream makes it the whole screen. */}
+          <View style={styles.hero}>
+            <Orb size={148} />
           </View>
+          <View accessible style={styles.heroWords}>
+            <Text style={styles.heroTitle}>{dream.title}</Text>
+            <Text style={[styles.dim, styles.centered]}>{dream.detail}</Text>
+          </View>
+          {/* What the last dream did, step by step. */}
+          {state.dream ? <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected')} /> : null}
           <Button
             label="Start dreaming"
             onPress={startDream}
             busy={busy === 'dream'}
-            disabled={busy !== null || !canStartDream(state.sites, state.dream)}
+            disabled={busy !== null || !canStart}
           />
-          {!canStartDream(state.sites, state.dream) ? (
-            <Text style={styles.dim}>Dreaming needs a site you are signed in to.</Text>
+          {!canStart ? (
+            <Text style={[styles.dim, styles.centered]}>{DREAM_NEEDS}</Text>
           ) : null}
         </Card>
 
-        <Text accessibilityRole="header" style={styles.section}>Your accounts</Text>
-        <Card>
-          <View accessible style={styles.pair}>
-            <Text style={styles.cardTitle}>Google</Text>
-            <Text style={[styles.dim, state.google.status === 'connected' && styles.good]}>{googleLine(state.google)}</Text>
-          </View>
-          {googleLabel(state.google) ? (
-            <Button
-              label={googleLabel(state.google)!}
-              onPress={google}
-              busy={busy === 'google'}
-              disabled={busy !== null}
-              kind="quiet"
-            />
-          ) : null}
-        </Card>
-        <Card>
-          <View accessible style={styles.pair}>
-            <Text style={styles.cardTitle}>Bank</Text>
-            <Text style={[styles.dim, state.bank.status === 'connected' && styles.good]}>{bankLine(state.bank)}</Text>
-          </View>
-          {bankLabel(state.bank) ? (
-            <Button
-              label={bankLabel(state.bank)!}
-              onPress={bank}
-              busy={busy === 'bank'}
-              disabled={busy !== null}
-              kind="quiet"
-            />
-          ) : null}
-        </Card>
+        <Text accessibilityRole="header" style={styles.section}>Your Accounts</Text>
+        <Group>
+          <Row
+            icon="envelope.fill"
+            tile={TILES.google}
+            title="Google"
+            detail={googleLine(state.google)}
+            good={state.google.status === 'connected'}
+          >
+            {googleLabel(state.google) ? (
+              <Button
+                label={googleLabel(state.google)!}
+                brief={briefLabel(googleLabel(state.google)!)}
+                onPress={google}
+                busy={busy === 'google'}
+                disabled={busy !== null}
+                kind="quiet"
+                small
+              />
+            ) : null}
+          </Row>
+          <Row
+            icon="building.columns.fill"
+            tile={TILES.bank}
+            title="Bank"
+            detail={bankLine(state.bank)}
+            good={state.bank.status === 'connected'}
+          >
+            {bankLabel(state.bank) ? (
+              <Button
+                label={bankLabel(state.bank)!}
+                brief={briefLabel(bankLabel(state.bank)!)}
+                onPress={bank}
+                busy={busy === 'bank'}
+                disabled={busy !== null}
+                kind="quiet"
+                small
+              />
+            ) : null}
+          </Row>
+        </Group>
 
-        <Text accessibilityRole="header" style={styles.section}>Your sites</Text>
+        <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
         {state.sites.length === 0 ? (
           <Text style={styles.dim}>No sites are available yet.</Text>
         ) : (
-          state.sites.map((site) => (
-            <Card key={site.site}>
-              <View accessible style={styles.pair}>
-                <Text style={styles.cardTitle}>{siteName(site.site)}</Text>
-                <Text style={[styles.dim, site.status === 'signed_in' && !site.paused && styles.good]}>{statusLine(site)}</Text>
-              </View>
-              {connectLabel(site) ? (
-                <Button
-                  label={connectLabel(site)!}
-                  onPress={() => connect(site)}
-                  busy={busy === site.site}
-                  disabled={busy !== null}
-                  kind="quiet"
-                />
-              ) : null}
-              {site.status === 'needs_sign_in' && !site.paused ? (
-                <Text style={styles.dim}>Signing in again from the app is not built yet.</Text>
-              ) : null}
-            </Card>
-          ))
+          <Group>
+            {state.sites.map((site) => (
+              <Row
+                key={site.site}
+                icon="bag.fill"
+                tile={TILES.site}
+                title={siteName(site.site)}
+                detail={statusLine(site)}
+                good={site.status === 'signed_in' && !site.paused}
+              >
+                {connectLabel(site) ? (
+                  <Button
+                    label={connectLabel(site)!}
+                    brief={briefLabel(connectLabel(site)!)}
+                    onPress={() => connect(site)}
+                    busy={busy === site.site}
+                    disabled={busy !== null}
+                    kind="quiet"
+                    small
+                  />
+                ) : null}
+              </Row>
+            ))}
+          </Group>
         )}
       </FadeIn>
     </ScrollView>
   );
 }
 
+const STEP_ICONS: Record<DreamStep['state'], { name: IconName; color: string }> = {
+  waiting: { name: 'circle.dotted', color: colors.dim },
+  running: { name: 'circle.dotted', color: colors.accent },
+  done: { name: 'checkmark.circle.fill', color: colors.good },
+  failed: { name: 'exclamationmark.circle.fill', color: colors.danger },
+  skipped: { name: 'minus.circle.fill', color: colors.dim },
+};
+
+/** The steps of a dream: one line each, with a mark for where it stands. Nothing when
+ * there is no step to show. */
+function Steps({ steps }: { steps: DreamStep[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <View testID="steps" style={styles.steps}>
+      {steps.map((step) => (
+        <View key={step.key} accessible accessibilityLabel={`${step.label}: ${step.detail}`} style={styles.step}>
+          {step.state === 'running' ? (
+            <ActivityIndicator testID="step-running" size="small" color={colors.accent} style={styles.stepMark} />
+          ) : (
+            <View style={styles.stepMark}>
+              <Icon name={STEP_ICONS[step.state].name} size={18} color={STEP_ICONS[step.state].color} />
+            </View>
+          )}
+          <Text maxFontSizeMultiplier={2} style={[styles.stepLabel, step.state === 'waiting' && styles.stepWaiting]}>
+            {step.label}
+          </Text>
+          <Text maxFontSizeMultiplier={2} style={styles.stepDetail}>
+            {step.detail}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+// The colour of each row's tile, from the iPhone's own palette.
+const TILES = { google: '#0a84ff', bank: '#30d158', site: '#ff9f0a' };
+
 const styles = StyleSheet.create({
   // It fills the screen, so that the spinner of the first read sits in the middle of what is left.
-  content: { flexGrow: 1, padding: space.l, gap: space.m },
+  content: { flexGrow: 1, paddingHorizontal: space.l, paddingTop: space.s, gap: space.m },
   rest: { gap: space.m },
   dreaming: { flexGrow: 1, padding: space.l, justifyContent: 'center' },
   dreamingBody: { alignItems: 'center', gap: space.s },
-  dreamingTitle: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: -0.5, marginTop: space.m, textAlign: 'center' },
-  ends: { color: colors.accent, ...type.lead, fontWeight: '600', textAlign: 'center' },
+  dreamingTitle: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, textAlign: 'center' },
+  ends: { color: colors.text, ...type.lead, fontWeight: '600', textAlign: 'center' },
   centered: { textAlign: 'center' },
-  title: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: -0.5 },
-  section: { color: colors.dim, ...type.small, fontWeight: '600', letterSpacing: 0.6, textTransform: 'uppercase', marginTop: space.s },
+  skip: { marginTop: space.l },
+  // As wide as the words above it allow, and no wider than a hand's width of text.
+  steps: { alignSelf: 'stretch', maxWidth: 340, width: '100%', marginHorizontal: 'auto', marginVertical: space.s, gap: space.s },
+  step: { flexDirection: 'row', alignItems: 'center', gap: space.s },
+  stepMark: { width: 20, height: 20, alignItems: 'center', justifyContent: 'center' },
+  stepLabel: { flex: 1, color: colors.text, ...type.body },
+  stepWaiting: { color: colors.dim },
+  stepDetail: { color: colors.dim, ...type.small },
+  hero: { alignItems: 'center', marginTop: -space.xs, marginBottom: -space.s },
+  heroWords: { gap: space.xs, alignItems: 'center' },
+  heroTitle: { color: colors.text, ...type.heading, fontWeight: '700', textAlign: 'center' },
+  title: { color: colors.text, ...type.title, fontWeight: '700', letterSpacing: 0.4 },
+  // A heading in plain words, as the iPhone writes them now: no small capitals.
+  section: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, marginLeft: space.xs },
   pair: { gap: space.xs },
   cardTitle: { color: colors.text, ...type.lead, fontWeight: '600' },
   dim: { color: colors.dim, ...type.body },
-  good: { color: colors.good },
 });

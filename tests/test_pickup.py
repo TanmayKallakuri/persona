@@ -30,7 +30,9 @@ from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
     GRACE_SECONDS,
+    READS,
     STOP_SIGNALS,
+    UNWANTED,
     WELCOME_SECONDS,
     StopFailed,
     _Stop,
@@ -138,6 +140,75 @@ class ClaimTest(unittest.TestCase):
                 self.assertNotIn(TOKEN, str(caught.exception))
 
 
+class ReadMarksTest(unittest.TestCase):
+    """The three calls a pickup makes about a read that follows a dream."""
+
+    def test_each_call_names_the_dream_and_the_read_and_gives_the_answer_back(self):
+        store, sent = store_answering(
+            (200, json.dumps({"start": True})), (200, json.dumps({"start": False})),
+            (200, json.dumps({"wanted": True})), (200, json.dumps({"wanted": False})),
+            (200, json.dumps({"state": "done"})), (200, json.dumps({"state": "skipped"})),
+        )  # fmt: skip
+        self.assertIs(store.read_start(DREAM, "mail"), True)
+        self.assertIs(store.read_start(DREAM, "bank"), False)
+        self.assertIs(store.read_wanted(DREAM, "mail"), True)
+        self.assertIs(store.read_wanted(DREAM, "mail"), False)
+        self.assertEqual(store.read_end(DREAM, "mail", True), "done")
+        self.assertEqual(store.read_end(DREAM, "bank", False), "skipped")
+        self.assertEqual(
+            sent,
+            [
+                {"op": "read_start", "dream_id": DREAM, "name": "mail"},
+                {"op": "read_start", "dream_id": DREAM, "name": "bank"},
+                {"op": "read_wanted", "dream_id": DREAM, "name": "mail"},
+                {"op": "read_wanted", "dream_id": DREAM, "name": "mail"},
+                {"op": "read_end", "dream_id": DREAM, "name": "mail", "ok": True},
+                {"op": "read_end", "dream_id": DREAM, "name": "bank", "ok": False},
+            ],
+        )
+
+    def test_the_mails_read_before_are_asked_for_and_the_new_ones_marked_by_id_alone(self):
+        store, sent = store_answering(
+            (200, json.dumps({"ids": ["m1", "m2", 7, None]})), (200, json.dumps({"ids": "all"})),
+            (503, "down"), (200, json.dumps({"marked": 2})),
+        )  # fmt: skip
+        self.assertEqual(store.mail_known(USER, "a-model"), {"m1", "m2"})
+        self.assertEqual(store.mail_known(USER, "a-model"), set())
+        self.assertIsNone(store.mail_read(USER, "a-model", ["m3", "m4"]))  # asked again when the endpoint is down
+        self.assertEqual(sent[0], {"op": "mail_known", "user_id": USER, "maker": "a-model"})
+        self.assertEqual(sent[2], sent[3])
+        self.assertEqual(sent[3], {"op": "mail_read", "user_id": USER, "maker": "a-model", "ids": ["m3", "m4"]})
+        store, _ = store_answering((200, json.dumps({"other": 1})), (400, json.dumps({"error": "no such op"})))
+        with self.assertRaises(DreamStoreError):
+            store.mail_known(USER, "a-model")
+        with self.assertRaises(DreamStoreError) as caught:
+            store.mail_known(USER, "a-model")
+        self.assertEqual(caught.exception.status, 400)
+
+    def test_only_a_plain_yes_is_a_yes(self):
+        for reply in ({"start": "yes"}, {"start": 1}, {"start": None}):
+            store, _ = store_answering((200, json.dumps(reply)))
+            self.assertIs(store.read_start(DREAM, "mail"), False)
+        store, _ = store_answering((200, json.dumps({"wanted": "true"})))
+        self.assertIs(store.read_wanted(DREAM, "mail"), False)
+        for call in (lambda s: s.read_start(DREAM, "mail"), lambda s: s.read_wanted(DREAM, "mail"), lambda s: s.read_end(DREAM, "mail", True)):
+            store, _ = store_answering((200, json.dumps({"other": 1})))
+            with self.assertRaises(DreamStoreError):
+                call(store)
+
+    def test_a_start_and_an_end_are_asked_again_when_the_endpoint_is_down_and_a_question_is_not(self):
+        store, sent = store_answering((503, "down"), (200, json.dumps({"start": True})))
+        self.assertIs(store.read_start(DREAM, "mail"), True)
+        self.assertEqual(len(sent), 2)
+        store, sent = store_answering((0, "no reply"), (503, "down"), (200, json.dumps({"state": "done"})))
+        self.assertEqual(store.read_end(DREAM, "mail", True), "done")
+        self.assertEqual(len(sent), 3)
+        store, sent = store_answering((503, "down"), (200, json.dumps({"wanted": False})))
+        with self.assertRaises(DreamStoreError):
+            store.read_wanted(DREAM, "mail")
+        self.assertEqual(len(sent), 1)
+
+
 class CommandTest(unittest.TestCase):
     def test_a_welcome_runs_the_welcome_script_for_the_user_and_the_site(self):
         self.assertEqual(
@@ -242,12 +313,36 @@ class Endpoint:
         self.queue = list(queue)
         self.claims: list[list[str]] = []
         self.fail_at: int | None = None
+        # What the endpoint was asked about the reads, and what it answers.
+        self.marks: list[tuple] = []
+        self.skipped_from: str | None = None  # this read and the ones after it must not start
+        self.unwanted: set[str] = set()  # reads that are not wanted any more while they run
+        self.broken: set[str] = set()  # the calls ("start", "wanted", "end") that get no answer
 
     def claim(self, signin_sites):
         self.claims.append(signin_sites)
         if self.fail_at == len(self.claims):
             raise DreamStoreError(503, "made-up refusal")
         return self.queue.pop(0) if self.queue else None
+
+    def _asked(self, call: str, *args) -> None:
+        self.marks.append((call, *args))
+        if call in self.broken:
+            raise DreamStoreError(503, "made-up refusal")
+
+    def read_start(self, dream_id, name):
+        self._asked("start", dream_id, name)
+        if self.skipped_from == name:
+            self.skipped_from = "every"
+        return self.skipped_from != "every"
+
+    def read_wanted(self, dream_id, name):
+        self._asked("wanted", dream_id, name)
+        return name not in self.unwanted
+
+    def read_end(self, dream_id, name, ok):
+        self._asked("end", dream_id, name, ok)
+        return "done" if ok else "failed"
 
 
 class PickupTest(unittest.TestCase):
@@ -257,14 +352,18 @@ class PickupTest(unittest.TestCase):
         self.lines: list[str] = []
         self.environ = {"PATH": "/usr/bin", "HTTPS_PROXY": "http://proxy.invalid:1", **login_environment()}
 
-    def run_script(self, command, env, seconds):
-        self.runs.append({"command": command, "env": env, "seconds": seconds})
+    def run_script(self, command, env, seconds, wanted=None):
+        self.runs.append({"command": command, "env": env, "seconds": seconds, "wanted": wanted})
         result = self.codes.get(Path(command[1]).name, 0)
         if isinstance(result, BaseException):
             raise result
+        # A read asks while it runs, as the real one does. One that is not wanted is stopped.
+        if wanted is not None and not wanted():
+            return UNWANTED
         return result
 
     def pickup(self, endpoint, sites=(SITE,), **keywords) -> int:
+        keywords.setdefault("reads", ())  # the reads after a dream have their own tests below
         return run_pickup(endpoint, sites, run=self.run_script, environ=self.environ, out=self.lines.append, **keywords)
 
     def test_nothing_waits(self):
@@ -357,6 +456,128 @@ class PickupTest(unittest.TestCase):
         for secret in (USER, DREAM, CLAIM, PASSWORD, "someone@example.invalid", TOKEN):
             self.assertNotIn(secret, text)
 
+    # Step AJ: after a dream the pickup runs the reads for the dream's user.
+
+    def names(self) -> list[str]:
+        return [Path(run["command"][1]).name for run in self.runs]
+
+    def test_after_a_dream_each_read_runs_once_in_order_for_the_dreams_user(self):
+        endpoint = Endpoint(WELCOME, A_DREAM)
+        self.assertEqual(self.pickup(endpoint, reads=READS), 0)
+        self.assertEqual(
+            self.names(),
+            ["welcome.py", "dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "traits.py"],
+        )
+        reads = self.runs[2:]
+        self.assertEqual(
+            [run["command"][2:] for run in reads],
+            [["--user", USER]] * 3 + [["--user", USER, "--tz", "America/Los_Angeles"]],
+        )
+        self.assertEqual([run["seconds"] for run in reads], [5 * 60, 25 * 60, 5 * 60, 15 * 60])
+        for run in reads:  # what a dream is given: no proxy variable and no part of a login
+            self.assertNotIn("HTTPS_PROXY", run["env"])
+            self.assertNotIn(PASSWORD, run["env"].values())
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 4. Not ended well: 0.")
+        # Each read is marked before it runs and after, by its name, for the dream. The
+        # welcome and the dream itself are not reads: nothing asks about them.
+        self.assertEqual(
+            [mark for mark in endpoint.marks if mark[0] != "wanted"],
+            [step for name in ("calendar", "mail", "bank", "traits") for step in (("start", DREAM, name), ("end", DREAM, name, True))],
+        )
+        self.assertEqual([run["wanted"] is not None for run in self.runs], [False, False, True, True, True, True])
+
+    def test_a_dream_the_person_skipped_gets_none_of_its_reads(self):
+        endpoint = Endpoint(A_DREAM)
+        endpoint.skipped_from = "calendar"
+        self.assertEqual(self.pickup(endpoint, reads=READS), 0)
+        self.assertEqual(self.names(), ["dream.py"])
+        self.assertEqual([mark[0] for mark in endpoint.marks], ["start"] * 4)  # nothing ran, so nothing ended
+        for name in ("calendar read", "mail read", "bank read", "traits run"):
+            self.assertIn(f"The {name} is not run: the dream was skipped.", self.lines)
+        self.assertNotIn("Reads run after dreams", "\n".join(self.lines))
+
+    def test_a_skip_between_two_reads_stops_the_ones_that_have_not_run(self):
+        endpoint = Endpoint(A_DREAM)
+        endpoint.skipped_from = "bank"
+        self.pickup(endpoint, reads=READS)
+        self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py"])
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 2. Not ended well: 0.")
+
+    def test_a_read_that_is_skipped_while_it_runs_is_stopped_and_is_not_a_failure(self):
+        endpoint = Endpoint(A_DREAM)
+        endpoint.unwanted = {"mail"}
+        endpoint.skipped_from = "bank"
+        self.pickup(endpoint, reads=READS)
+        self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py"])
+        self.assertIn("The mail read was stopped, with everything it started: the dream was skipped.", self.lines)
+        # It is marked as not ended well, and the database keeps it as skipped.
+        self.assertIn(("end", DREAM, "mail", False), endpoint.marks)
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 2. Not ended well: 0.")
+
+    def test_a_read_whose_start_cannot_be_marked_still_runs_and_is_not_asked_about(self):
+        endpoint = Endpoint(A_DREAM)
+        endpoint.broken = {"start"}
+        self.pickup(endpoint, reads=READS)
+        self.assertEqual(len(self.runs), 5)
+        self.assertEqual([run["wanted"] for run in self.runs], [None] * 5)
+        self.assertEqual({mark[0] for mark in endpoint.marks}, {"start"})  # no end for a read that was never marked
+        self.assertIn("The mail read's start could not be marked (the dream endpoint replied 503). It runs unmarked.", self.lines)
+
+    def test_a_question_or_an_end_that_gets_no_answer_does_not_stop_a_read(self):
+        endpoint = Endpoint(A_DREAM)
+        endpoint.broken = {"wanted", "end"}
+        self.pickup(endpoint, reads=READS)
+        self.assertEqual(len(self.runs), 5)  # no answer counts as still wanted
+        self.assertIn("The bank read's end could not be marked (the dream endpoint replied 503).", self.lines)
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 4. Not ended well: 0.")
+
+    def test_the_read_scripts_exist_and_take_these_arguments(self):
+        for _, _, script, arguments, _ in READS:
+            source = (SCRIPTS / script).read_text(encoding="utf-8")
+            for flag in ("--user", *(part for part in arguments if part.startswith("--"))):
+                self.assertIn(f'"{flag}"', source)
+
+    def test_a_dream_and_its_reads_fit_in_the_four_hours_one_start_has(self):
+        scripts = [DREAM_SECONDS, *(seconds for *_, seconds in READS)]
+        self.assertLess(sum(scripts) + len(scripts) * 2 * GRACE_SECONDS, 4 * 60 * 60)
+
+    def test_a_read_that_does_not_end_well_is_not_run_again_and_the_next_still_runs(self):
+        self.codes["read_google_calendar.py"] = 1
+        self.codes["read_mail.py"] = None  # stopped at its deadline
+        self.codes["sync_plaid.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
+        self.assertEqual(self.pickup(Endpoint(A_DREAM), reads=READS), 0)  # the reads do not change the exit code
+        self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "traits.py"])
+        for line in (
+            "The calendar read ended with exit code 1.",
+            "The mail read was stopped at its deadline of 25 minutes, with everything it started. It is not run again.",
+            "The bank read could not be started (FileNotFoundError). It is not run again.",
+            "The traits run ended with exit code 0.",
+        ):
+            self.assertIn(line, self.lines)
+        self.assertEqual(
+            self.lines[-2:],
+            ["Pieces of work taken: 1. Not ended well: 0.", "Reads run after dreams: 4. Not ended well: 3."],
+        )
+
+    def test_the_reads_follow_a_dream_that_failed_and_none_follows_a_dream_that_never_started(self):
+        self.codes["dream.py"] = None
+        self.pickup(Endpoint(A_DREAM), reads=READS)
+        self.assertEqual(len(self.runs), 5)
+        self.runs.clear()
+        self.codes["dream.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
+        self.pickup(Endpoint(A_DREAM, {**A_DREAM, "user_id": "x"}, WELCOME), reads=READS)
+        self.assertEqual(self.names(), ["dream.py", "welcome.py"])
+
+    def test_no_line_about_a_read_names_the_user(self):
+        self.codes["sync_plaid.py"] = 1
+        endpoint = Endpoint(A_DREAM)
+        endpoint.unwanted = {"mail"}
+        endpoint.broken = {"end"}
+        self.pickup(endpoint, reads=READS)
+        text = "\n".join(self.lines)
+        for secret in (USER, DREAM, PASSWORD, TOKEN):
+            self.assertNotIn(secret, text)
+
     def test_the_pickup_starts_scripts_and_does_nothing_of_theirs_itself(self):
         source = (ROOT / "persona" / "pickup.py").read_text(encoding="utf-8")
         for name in ("run_welcome", "run_dream", "sign_in", "KeyringLoginStore", "EnvLoginStore", "shell=True", "connection_signin", "clear_stop"):
@@ -433,6 +654,35 @@ class RunScriptTest(unittest.TestCase):
         self.assert_all_stopped()
 
     @unittest.skipUnless(os.name == "posix", "an interrupt for a background script is POSIX only")
+    def test_a_script_that_is_not_wanted_any_more_is_stopped_with_the_helper_it_started(self):
+        asked = []
+
+        def wanted() -> bool:
+            asked.append(time.monotonic())
+            return len(asked) < 3  # yes twice, then no
+
+        started = time.monotonic()
+        code = run_script(self.command("parent"), dict(os.environ), 60, grace=5, wanted=wanted, wanted_every=0.5)
+        self.assertEqual(code, UNWANTED)
+        self.assertEqual(len(asked), 3)
+        self.assertLess(time.monotonic() - started, 30)  # long before its deadline of a minute
+        self.assertTrue(self.beats(), "the script never ran")
+        self.assert_all_stopped()
+
+    def test_a_script_that_stays_wanted_runs_to_its_end_and_one_that_ends_first_is_not_asked(self):
+        asked = []
+        code = run_script(
+            [sys.executable, "-I", "-c", "import sys, time; time.sleep(1.2); sys.exit(7)"],
+            dict(os.environ), 30, wanted=lambda: asked.append(1) or True, wanted_every=0.5,
+        )  # fmt: skip
+        self.assertEqual(code, 7)
+        self.assertGreaterEqual(len(asked), 1)
+        asked.clear()
+        run_script([sys.executable, "-I", "-c", "pass"], dict(os.environ), 30, wanted=lambda: asked.append(1) or True)
+        self.assertEqual(asked, [])  # it ended before the first question was due
+        # No exit code of a script can be taken for the stop.
+        self.assertLess(UNWANTED, -255)
+
     def test_a_script_is_asked_first_so_that_it_can_close_what_it_opened(self):
         code = run_script(self.command("tidy"), dict(os.environ), 1.5, grace=10)
         self.assertIsNone(code)

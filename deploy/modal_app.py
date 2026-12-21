@@ -14,6 +14,9 @@ What the container holds:
 - the main environment (pyproject.toml) and the worker's own environment, .venv-bu;
 - the Modal secret `persona`: the four keys and the practice store's test login. A
   person puts it there with deploy/make_modal_secret.py. This file never reads a value;
+- for the pickup only, the Modal secret `persona-logins-shops`: the usernames and the
+  passwords of real sites, put there by the person whose accounts they are, with
+  deploy/logins_from_csv.py. It has to be there before this file is deployed;
 - a Volume for the spend guard's daily total, so the cap holds from one start to the next.
 
 One more function is started by a founder by hand and has no schedule:
@@ -38,6 +41,12 @@ and publishes their traits (scripts/traits.py). It prints counts:
 
     modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles
 
+A sixth runs the model test ground (scripts/compare_models.py) where the keys are. It
+reads no user's data and stores nothing. With no argument it does the screen test on the
+practice store:
+
+    modal run deploy/modal_app.py::compare_models --jobs screen --screen-sites practicesoftwaretesting,bestbuy
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -53,7 +62,19 @@ import modal
 REPO = Path(__file__).resolve().parent.parent
 HOME = "/persona"  # the code's folder in the container
 STATE = "/state"  # where the Volume is mounted
+CHAT_IDLE_SECONDS = 300
+CHAT_SECONDS = 150
 SECRET = "persona"
+# The usernames and passwords of real sites, put by their owner into a secret of their
+# own. Only the pickup is given it, and a welcome is handed only its own site's login.
+SITE_LOGINS = "persona-logins-shops"
+# Where each real site is signed in to and where a sign-in is checked. Addresses, not
+# secrets. A check address is an account page that sends a visitor who is not signed in
+# somewhere else.
+SITE_ADDRESSES = {
+    "PERSONA_LOGIN_BESTBUY_SIGNIN_URL": "https://www.bestbuy.com/identity/global/signin",
+    "PERSONA_LOGIN_BESTBUY_CHECK_URL": "https://www.bestbuy.com/purchasehistory/purchases",
+}
 
 # Everything that goes into the image, by name. Nothing else in the folder is sent.
 FOLDERS = ("persona", "scripts", "worker")
@@ -66,6 +87,8 @@ TIMEOUT_SECONDS = 4 * 60 * 60
 READ_SECONDS = 10 * 60
 # One read of the receipts in a mailbox: a model call for each mail.
 MAIL_SECONDS = 2 * 60 * 60
+# The test ground: every candidate on every shop in both ways, a model call for each step.
+COMPARE_SECONDS = 2 * 60 * 60
 
 
 def build_image() -> modal.Image:
@@ -84,6 +107,13 @@ def build_image() -> modal.Image:
     )
 
 
+# A run started by hand (`modal run`) makes an app of its own from this file, and Modal
+# starts that app's schedule too: a second pickup, which could take a dream and would end
+# with the run (seen on 20 December 2026: its "Nothing waits." lines in a hand-started
+# run's output). So the pickup has its schedule only where this file is deployed. Inside a
+# container nothing is scheduled from here: the app already is what it was made as.
+DEPLOYING = not modal.is_local() or sys.argv[1:2] == ["deploy"]
+
 app = modal.App("persona-pickup")
 state = modal.Volume.from_name("persona-state", create_if_missing=True)
 # The files exist only where this is deployed from. Inside the container the image is
@@ -93,12 +123,13 @@ image = build_image() if modal.is_local() else modal.Image.debian_slim(python_ve
 
 @app.function(
     image=image,
-    schedule=modal.Period(minutes=EVERY_MINUTES),
-    secrets=[modal.Secret.from_name(SECRET)],
+    schedule=modal.Period(minutes=EVERY_MINUTES) if DEPLOYING else None,
+    secrets=[modal.Secret.from_name(SECRET), modal.Secret.from_name(SITE_LOGINS)],
     volumes={STATE: state},
     env={
         # The welcome reads the login from the secret: there is no credential store here.
         "PERSONA_LOGINS_FROM": "environment",
+        **SITE_ADDRESSES,
         # The container starts clean each time, so the day's spend total lives on the Volume.
         "PERSONA_SPEND_FILE": f"{STATE}/spend.json",
     },
@@ -145,7 +176,7 @@ def read_mail(user_id: str, limit: int = 150) -> None:
     # refuses a user that is not a UUID and a limit that is not a number.
     try:
         ended = subprocess.run(
-            [sys.executable, f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)], cwd=HOME
+            [sys.executable, "-u", f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)], cwd=HOME
         )
     finally:
         state.commit()  # what this read spent counts against the day's cap
@@ -188,3 +219,48 @@ def make_traits(user_id: str, tz: str = "America/Los_Angeles") -> None:
         state.commit()  # what this run spent counts against the day's cap
     if ended.returncode != 0:
         raise RuntimeError(f"The run ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    # The day's spend total lives on the Volume, as for the pickup: one cap for all.
+    env={"PERSONA_SPEND_FILE": f"{STATE}/spend.json"},
+    max_containers=1,
+    timeout=COMPARE_SECONDS,
+    retries=0,  # a run that failed is not started again by Modal
+)
+def compare_models(jobs: str = "screen", models: str = "", screen_sites: str = "", ways: str = "") -> None:
+    # Each value goes to the script as one argument of its own, never through a shell. The
+    # script refuses a job, a model, a shop or a way it does not know.
+    asked = [sys.executable, "-u", f"{HOME}/scripts/compare_models.py", "--jobs", jobs]
+    for flag, value in (("--models", models), ("--screen-sites", screen_sites), ("--ways", ways)):
+        if value:
+            asked += [flag, value]
+    try:
+        ended = subprocess.run(asked, cwd=HOME)
+    finally:
+        state.commit()  # what this run spent counts against the day's cap
+    if ended.returncode != 0:
+        raise RuntimeError(f"The run ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    volumes={STATE: state},
+    # The chat's spending has a file, and so a daily cap, of its own.
+    env={"PERSONA_CHAT_SPEND_FILE": f"{STATE}/chat-spend.json"},
+    max_containers=1,
+    scaledown_window=CHAT_IDLE_SECONDS,  # it stays up between the messages of one talk
+    timeout=CHAT_SECONDS,
+)
+@modal.asgi_app()
+def chat():
+    # The chat answers a person live, so it is a web app and not a script. Only the
+    # backend's chat function may ask: it sends the shared token. This is the one place
+    # the pipeline's code is imported here, and it runs in the container only.
+    from persona.chat import asgi_app
+
+    return asgi_app(after=state.commit)  # what a message spent counts against the day's cap

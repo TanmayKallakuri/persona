@@ -73,18 +73,38 @@ class ModalAppTest(unittest.TestCase):
             if isinstance(node, (ast.Import, ast.ImportFrom))
             for alias in node.names
         }
-        self.assertEqual(imported, {"__future__", "subprocess", "sys", "pathlib", "modal"})
+        # persona.chat is imported inside the chat function, in the container only.
+        self.assertEqual(imported, {"__future__", "subprocess", "sys", "pathlib", "modal", "persona.chat"})
+        top = {
+            (node.module if isinstance(node, ast.ImportFrom) else alias.name)
+            for node in TREE.body
+            if isinstance(node, (ast.Import, ast.ImportFrom))
+            for alias in node.names
+        }
+        self.assertEqual(top, {"__future__", "subprocess", "sys", "pathlib", "modal"})
         self.assertNotIn("os.environ", SOURCE)
         self.assertNotIn("print(", SOURCE)
         keywords = function_keywords()
-        self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET)]")
-        self.assertEqual(constant("SECRET"), "persona")
+        # The pickup alone is given the real sites' logins, in a secret of their own.
+        self.assertEqual(
+            ast.unparse(keywords["secrets"]),
+            "[modal.Secret.from_name(SECRET), modal.Secret.from_name(SITE_LOGINS)]",
+        )
+        self.assertEqual((constant("SECRET"), constant("SITE_LOGINS")), ("persona", "persona-logins-shops"))
+        self.assertEqual(SOURCE.count("from_name(SITE_LOGINS)"), 1)
 
     def test_the_function_runs_alone_on_a_schedule_and_is_never_run_twice(self):
         keywords = function_keywords()
         self.assertEqual(ast.unparse(keywords["max_containers"]), "1")
         self.assertEqual(ast.unparse(keywords["retries"]), "0")
-        self.assertEqual(ast.unparse(keywords["schedule"]), "modal.Period(minutes=EVERY_MINUTES)")
+        # On its schedule only where the file is deployed: a run started by hand makes an
+        # app of its own, and a second pickup there would take a dream and end with the run.
+        self.assertEqual(
+            ast.unparse(keywords["schedule"]), "modal.Period(minutes=EVERY_MINUTES) if DEPLOYING else None"
+        )
+        self.assertIn('DEPLOYING = not modal.is_local() or sys.argv[1:2] == ["deploy"]', SOURCE)
+        schedules = [node for node in ast.walk(TREE) if isinstance(node, ast.keyword) and node.arg == "schedule"]
+        self.assertEqual(len(schedules), 1)
         self.assertEqual(constant("EVERY_MINUTES"), 2)
         self.assertEqual(ast.unparse(keywords["timeout"]), "TIMEOUT_SECONDS")
 
@@ -99,9 +119,70 @@ class ModalAppTest(unittest.TestCase):
         self.assertIn('[sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id]', SOURCE)
         self.assertNotIn("shell=True", SOURCE)
         self.assertTrue((APP.parent.parent / "scripts" / "read_google_calendar.py").is_file())
-        # Five functions and no other: the pickup on its schedule, this one, the mail, the banks and the traits.
+        # Seven functions and no other: the pickup on its schedule, this one, the mail, the banks, the traits,
+        # the test ground and the chat.
         decorated = [node.name for node in TREE.body if isinstance(node, ast.FunctionDef) and node.decorator_list]
-        self.assertEqual(decorated, ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits"])
+        self.assertEqual(
+            decorated,
+            ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits", "compare_models", "chat"],
+        )
+
+    def test_a_real_sites_addresses_are_on_its_own_host_and_its_login_is_in_no_line(self):
+        from persona.guards import host_of
+        from persona.login_store import EnvLoginStore, login_variables
+        from persona.mapping import SITES
+
+        addresses = constant("SITE_ADDRESSES")
+        real = ("bestbuy",)
+        wanted = {login_variables(site)[field] for site in real for field in ("signin_url", "check_url")}
+        self.assertEqual(set(addresses), wanted)
+        hosts = {site: host_of(address) for site, address in SITES.items()}
+        for site in real:
+            names = login_variables(site)
+            # No username and no password is in the file: a person puts them into the secret.
+            self.assertNotIn(names["username"], SOURCE)
+            self.assertNotIn(names["password"], SOURCE)
+            # The sign-in address is on the site's own host, so the password is typed
+            # there and the check address is opened in the same browser.
+            self.assertEqual(host_of(addresses[names["signin_url"]]), hosts[site])
+            self.assertEqual(host_of(addresses[names["check_url"]]), hosts[site])
+            # With a made-up username and password the store takes the login as it stands.
+            environ = {**addresses, names["username"]: "someone@example.com", names["password"]: "made-up"}
+            login = EnvLoginStore(environ, hosts).get(site)
+            self.assertEqual(login.check_url, addresses[names["check_url"]])
+            # With neither, the addresses alone are no login.
+            with self.assertRaises(Exception):
+                EnvLoginStore(dict(addresses), hosts).get(site)
+
+    def test_the_test_ground_runs_once_under_the_days_cap_and_takes_no_user(self):
+        keywords = function_keywords("compare_models")
+        self.assertEqual(sorted(keywords), ["env", "image", "max_containers", "retries", "secrets", "timeout", "volumes"])
+        self.assertEqual(ast.unparse(keywords["retries"]), "0")
+        self.assertEqual(ast.unparse(keywords["env"]), "{'PERSONA_SPEND_FILE': f'{STATE}/spend.json'}")
+        self.assertEqual((ast.unparse(keywords["timeout"]), constant("COMPARE_SECONDS")), ("COMPARE_SECONDS", 7200))
+        function = next(node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "compare_models")
+        # No user id: it reads nobody's data. Each value is one argument of the script. No shell.
+        self.assertEqual([argument.arg for argument in function.args.args], ["jobs", "models", "screen_sites", "ways"])
+        self.assertIn('[sys.executable, "-u", f"{HOME}/scripts/compare_models.py", "--jobs", jobs]', SOURCE)
+        self.assertTrue((APP.parent.parent / "scripts" / "compare_models.py").is_file())
+
+    def test_the_chat_is_a_web_app_with_the_keys_and_a_spend_file_of_its_own(self):
+        (function,) = [node for node in TREE.body if isinstance(node, ast.FunctionDef) and node.name == "chat"]
+        placed, web = function.decorator_list
+        self.assertEqual(ast.unparse(web), "modal.asgi_app()")  # no proxy, no label, no custom domain
+        keywords = {keyword.arg: ast.unparse(keyword.value) for keyword in placed.keywords}
+        self.assertEqual(keywords, {
+            "image": "image", "secrets": "[modal.Secret.from_name(SECRET)]", "volumes": "{STATE: state}",
+            "env": "{'PERSONA_CHAT_SPEND_FILE': f'{STATE}/chat-spend.json'}",
+            "max_containers": "1", "scaledown_window": "CHAT_IDLE_SECONDS", "timeout": "CHAT_SECONDS",
+        })  # fmt: skip
+        self.assertEqual((constant("CHAT_IDLE_SECONDS"), constant("CHAT_SECONDS")), (300, 150))
+        # It has no schedule and is given no site login: it signs in nowhere.
+        self.assertNotIn("schedule", keywords)
+        from persona.chat import CHAT_SPEND_FILE
+
+        self.assertEqual(CHAT_SPEND_FILE, "PERSONA_CHAT_SPEND_FILE")
+        self.assertEqual(ast.unparse(function.body[-1]), "return asgi_app(after=state.commit)")
 
     def test_one_start_has_time_for_the_one_piece_it_takes(self):
         from persona.pickup import DREAM_SECONDS, WELCOME_SECONDS
@@ -113,8 +194,11 @@ class ModalAppTest(unittest.TestCase):
         from persona.login_store import LOGINS_FROM
         from persona.spend import SPEND_FILE
 
-        env = {ast.literal_eval(key): ast.unparse(value) for key, value in zip(function_keywords()["env"].keys, function_keywords()["env"].values)}
+        pairs = list(zip(function_keywords()["env"].keys, function_keywords()["env"].values))
+        env = {ast.literal_eval(key): ast.unparse(value) for key, value in pairs if key is not None}
         self.assertEqual(env, {LOGINS_FROM: "'environment'", SPEND_FILE: "f'{STATE}/spend.json'"})
+        # The one thing spread into it is the real sites' addresses.
+        self.assertEqual([ast.unparse(value) for key, value in pairs if key is None], ["SITE_ADDRESSES"])
         self.assertEqual(ast.unparse(function_keywords()["volumes"]), "{STATE: state}")
         # The total is kept even when the pickup fails or raises.
         body = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == "pickup").body

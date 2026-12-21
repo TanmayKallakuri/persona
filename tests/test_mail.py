@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from persona import mail
 from persona.config import Config
+from persona.dream_store import DreamStoreError
 from persona.mail import Mail, MailError, MailRun
 from persona.models import Model
 from persona.spend import SpendCapReached
@@ -133,7 +134,8 @@ class MailTextTest(unittest.TestCase):
             self.assertNotIn(hidden, text)
         self.assertIn("Hi Sam, thanks for your order! Track it", text)
         for line in ("Your password is hunter2", "PIN: 9921", "Use OTP 445566", "Tu codigo 1234", "Passwort: geheim"):
-            self.assertEqual(mail.shown(f"Order\n{line}\nThanks"), "Order\nThanks", line)
+            # The line that speaks of it goes, and the line after it: a code often stands below its label.
+            self.assertEqual(mail.shown(f"Order\n{line}\n\n482913\nThanks"), "Order\nThanks", line)
 
     def test_a_long_mail_is_cut_and_a_broken_one_has_no_text(self):
         self.assertEqual(len(mail.shown("word\n" * 100_000)), mail.extract.MAX_PAGE_CHARS)
@@ -161,15 +163,289 @@ class MailTextTest(unittest.TestCase):
         self.assertIn("Plain text of the receipt", mail.mail_from(plain).text)
 
     def test_a_mail_about_signing_in_is_never_shown(self):
-        for subject in ("Your verification code", "Reset your password", "New sign-in to your account", "Your login code: 7731", "Security alert"):
+        for subject in (
+            "Your verification code", "Reset your password", "New sign-in to your account", "Your login code: 7731",
+            "Security alert", "Your code is 482913", "Your delivery PIN", "New device signed in", "Your one-time passcode",
+        ):  # fmt: skip
             self.assertEqual(mail.mail_from(message(subject=subject)), "sign_in", subject)
-        self.assertIsInstance(mail.mail_from(message(subject="Your order is on its way")), Mail)
+        for subject in ("Your order is on its way", "Receipt for your one-time payment", "Your new device has shipped", "Confirm your order"):
+            self.assertIsInstance(mail.mail_from(message(subject=subject)), Mail, subject)
 
     def test_what_cannot_be_read_is_not_shown(self):
         empty = message(html="<html><body><script>x</script></body></html>")
         empty["payload"]["parts"] = empty["payload"]["parts"][1:]
         for odd in (None, [], {}, {"id": "m1"}, {**message(), "id": "a/b"}, {**message(), "internalDate": "soon"}, empty):
             self.assertEqual(mail.mail_from(odd), "unreadable")
+
+
+class ReviewFixesTest(unittest.TestCase):
+    """What the reviewers of 16 December found."""
+
+    def test_a_code_below_its_label_is_not_shown_however_the_mail_is_laid_out(self):
+        for html in (
+            "<p>Your verification code is</p><h1>482913</h1><p>Thanks</p>",
+            "<table><tr><td>Pickup code</td></tr><tr><td>482913</td></tr></table><p>Thanks</p>",
+            "<div>Use this PIN<br>482913</div><p>Thanks</p>",
+            f"<p>{'x' * 2000} your code is</p><p>482913</p><p>Thanks</p>",
+        ):
+            self.assertEqual(mail.shown(mail.html_text(html)), "Thanks", html[:40])
+
+    def test_a_word_that_only_holds_the_letters_is_no_secret(self):
+        text = mail.shown("Barcode scanner\t$5.00\nDecoder ring\t$3.00\nPinball machine\t$9.00")
+        self.assertEqual(text.count("\n"), 2)
+        # The price of the wide net: a line that really says code is lost, and the one after it.
+        self.assertEqual(mail.shown("Clean Code\t$35.99\nNotebook\t$4.00\nPen\t$1.00"), "Pen\t$1.00")
+
+    def test_html_that_gives_no_text_falls_back_to_the_plain_text(self):
+        broken = message(html="<html><body><img src='cid:logo'><script>track()</script></body></html>")
+        self.assertIn("Plain text of the receipt", mail.mail_from(broken).text)
+
+    def test_a_line_of_at_signs_is_cleaned_quickly(self):
+        import time
+
+        started = time.monotonic()
+        mail.shown("\n".join(["@" * 1000] * 300))
+        self.assertLess(time.monotonic() - started, 2)
+
+    def reply(self, items: list) -> str:
+        return json.dumps({"order_date": None, "items": items})
+
+    def test_a_price_is_kept_only_when_the_mail_shows_it_as_a_whole_price(self):
+        text = "Order #48213377\nDesk lamp\t$149.00\nDesk lamp\nDesk lamp\nCable\t24,99 \u20ac\nStand\tUSD 12.00\nGift\tFree"
+        kept = mail.items_shown(self.reply([
+            {"name": "Desk lamp", "quantity": 1, "price": "9.00"},
+            {"name": "Desk lamp", "quantity": 1, "price": "48213377"},
+            {"name": "Desk lamp", "quantity": 1, "price": "$149.00"},
+            {"name": "Cable", "quantity": 1, "price": "24,99 \u20ac"},
+            {"name": "Stand", "quantity": 1, "price": "USD 12.00"},
+            {"name": "Gift", "quantity": 1, "price": "Free"},
+        ]), text, "gmail/m1", TODAY)  # fmt: skip
+        self.assertEqual([event["payload"]["price"] for event in kept.events], [None, None, "$149.00", "24,99 \u20ac", "USD 12.00", None])
+
+    def test_the_key_of_an_item_is_the_mails_line_and_not_the_models_wording(self):
+        text = "Wireless Mouse - Black\t$24.99\nUSB Cable\t$3.00"
+        first = mail.items_shown(self.reply([{"name": "Wireless Mouse", "quantity": 1, "price": "$24.99"}]), text, "gmail/m1", TODAY)
+        again = mail.items_shown(self.reply([{"name": "Wireless Mouse - Black", "quantity": 1, "price": "$24.99"}]), text, "gmail/m1", TODAY)
+        other = mail.items_shown(self.reply([{"name": "USB Cable", "quantity": 1, "price": "$3.00"}]), text, "gmail/m1", TODAY)
+        self.assertEqual(first.events[0]["item_ref"], again.events[0]["item_ref"])
+        self.assertNotEqual(first.events[0]["item_ref"], other.events[0]["item_ref"])
+        # A name that no single line shows is not kept.
+        spans = mail.items_shown(self.reply([{"name": "Black USB Cable", "quantity": 1, "price": None}]), text, "gmail/m1", TODAY)
+        self.assertEqual((spans.items_kept, spans.items_dropped), (0, 1))
+
+
+class SecondRoundTest(unittest.TestCase):
+    """What the QA testers of 16 December found."""
+
+    def test_codes_and_passwords_in_other_languages_and_a_bare_code_are_not_shown(self):
+        for line in ("Contraseña: 482913", "認証コード: 482913", "Votre mot de passe est 482913", "कोड 482913", "Your PIN is 4471"):
+            self.assertEqual(mail.shown(f"Order\n{line}\nnext\nThanks"), "Order\nThanks", line)
+        self.assertEqual(mail.shown("Order\n482913\n4471\n12 34 56\nThanks"), "Order\nThanks")
+        # A price, a year in a sentence and a long order number are not bare codes.
+        self.assertEqual(mail.shown("$4471.00\nOrdered in 2026\n123456789"), "$4471.00\nOrdered in 2026\n123456789")
+        # An enamel pin is a thing one buys.
+        self.assertEqual(mail.shown("Enamel Pin\t$8.00"), "Enamel Pin\t$8.00")
+
+    def test_sign_in_subjects_in_other_languages(self):
+        for subject in (
+            "Tu código de verificación", "Restablece tu contraseña", "Ihr Bestätigungscode", "Neue Anmeldung bei Ihrem Konto",
+            "認証コードのお知らせ", "ログインの確認", "आपका ओटीपी", "Trouble signing in?", "482913 is your Instagram code", "Your PIN",
+        ):  # fmt: skip
+            self.assertTrue(mail.is_sign_in(subject), subject)
+        for subject in ("Enamel pin shipped", "Tu pedido ha sido enviado", "Ihre Bestellung", "ご注文の確認"):
+            self.assertFalse(mail.is_sign_in(subject), subject)
+
+    def test_what_a_reader_cannot_see_is_not_shown(self):
+        html = (
+            '<div style="display:none">Gold Bar $9,999.00<div>nested</div></div><span style="font-size:0">preheader</span>'
+            '<p hidden>secret</p><p style="color:red">Flat White $4.50</p><span style="visibility: hidden">x</span><p>Thanks</p>'
+        )
+        self.assertEqual(mail.shown(mail.html_text(html)), "Flat White $4.50\nThanks")
+
+    def test_a_part_is_read_in_the_letters_it_names(self):
+        latin = message()
+        part = latin["payload"]["parts"][1]
+        part["headers"] = [{"name": "Content-Type", "value": 'text/html; charset="ISO-8859-1"'}]
+        part["body"]["data"] = base64.urlsafe_b64encode("<p>Crème brûlée $7.00</p>".encode("latin-1")).decode("ascii")
+        self.assertIn("Crème brûlée $7.00", mail.mail_from(latin).text)
+        part["headers"] = [{"name": "Content-Type", "value": "text/html; charset=no-such-letters"}]
+        self.assertIsInstance(mail.mail_from(latin), Mail)
+
+    def test_odd_payloads_break_nothing(self):
+        deep: dict = {"mimeType": "multipart/mixed", "parts": []}
+        level = deep
+        for _ in range(500):
+            level["parts"] = [{"mimeType": "multipart/mixed", "parts": []}]
+            level = level["parts"][0]
+        for payload in ({"parts": "not a list"}, {"parts": 7, "headers": "x"}, {"headers": {"a": 1}}, deep):
+            odd = {**message(), "payload": payload}
+            self.assertEqual(mail.mail_from(odd), "unreadable")
+
+    def test_a_name_is_shown_only_as_whole_words_and_never_by_the_line_this_module_adds(self):
+        text = "Mail received\tDecember 1, 2026\nThanks for your order\nFlat White\t$4.50"
+        kept = mail.items_shown(json.dumps({"order_date": None, "items": [
+            {"name": "ank", "quantity": 1, "price": None}, {"name": "Mail received", "quantity": 1, "price": None},
+            {"name": "December 1, 2026", "quantity": 1, "price": None}, {"name": "Flat White", "quantity": 1, "price": "4.5"},
+        ]}), text, "gmail/m1", TODAY)  # fmt: skip
+        self.assertEqual([(event["payload"]["name"], event["payload"]["price"]) for event in kept.events], [("Flat White", None)])
+
+    def test_a_list_that_never_ends_is_left_after_fifty_pages(self):
+        asked = []
+
+        def get(access, path, params):
+            asked.append(1)
+            return 200, {"messages": [{"id": "same"}], "nextPageToken": "again"}
+
+        self.assertEqual(mail.purchase_ids(get, ACCESS, 100), ["same"])
+        self.assertEqual(len(asked), 50)
+
+
+class ThirdRoundTest(unittest.TestCase):
+    def test_html_that_is_not_well_formed_is_still_read(self):
+        self.assertEqual(mail.shown(mail.html_text("<html><head><meta charset='utf-8'><body><p>Flat White $4.50</p></body></html>")), "Flat White $4.50")
+        self.assertEqual(mail.shown(mail.html_text("<table><tr><td>Flat White<td>$4.50<tr><td>Croissant<td>$3.00</table>")), "Flat White\t$4.50\nCroissant\t$3.00")
+
+    def test_a_bare_web_address_is_taken_out(self):
+        self.assertEqual(mail.shown("Track it at shop.example/track?token=SECRET now"), "Track it at now")
+        self.assertEqual(mail.shown("Open 24/7, a.m./p.m., size 3/4"), "Open 24/7, a.m./p.m., size 3/4")
+
+    def test_more_words_for_a_code(self):
+        for line in ("Verification number: 482913", "Use 482913 to sign in", "Your one-time number is 482913", "Authentication: 482913"):
+            self.assertEqual(mail.shown(line), "", line)
+
+    def test_the_merchant_is_the_domain_of_the_address_and_not_of_a_comment(self):
+        self.assertEqual(mail.domain_of("evil@attacker.example (support@amazon.example)"), "attacker.example")
+        self.assertEqual(mail.domain_of('"support@amazon.example" <evil@attacker.example>'), "attacker.example")
+
+    def test_an_item_is_kept_no_more_often_than_the_mail_shows_it(self):
+        text = "Flat White\t$4.50\nFlat White\t$4.50\nCroissant\t$3.00"
+        reply = json.dumps({"order_date": None, "items": [{"name": "Flat White", "quantity": 1, "price": "$4.50"}] * 40 + [{"name": "Croissant", "quantity": 1, "price": "$3.00"}]})
+        kept = mail.items_shown(reply, text, "gmail/m1", TODAY)
+        self.assertEqual((kept.items_kept, kept.items_dropped), (3, 38))
+        self.assertEqual(len({event["item_ref"] for event in kept.events}), 3)
+
+    def test_a_letter_that_cannot_be_written_down_breaks_nothing(self):
+        kept = mail.items_shown(json.dumps({"order_date": None, "items": [{"name": "ab\ud800cd", "quantity": 1, "price": None}]}), "ab\ud800cd\t$1.00", "gmail/m1", TODAY)
+        self.assertEqual(kept.items_kept, 0)
+
+
+class FourthRoundTest(unittest.TestCase):
+    def test_more_words_for_a_code_and_a_word_split_by_a_letter_nobody_sees(self):
+        for line in ("Token: 482913", "Passphrase: 482913", "Il tuo codice \u00e8 482913", "Din kod \u00e4r 482913", "Your c\u200bode is 482913", "Your co\u00adde is 482913"):
+            self.assertNotIn("482913", mail.shown(f"Order\n{line}\nFlat White\t$4.50"), line)
+        # A word inside a link is no such word: the link goes, and the line after it stays.
+        self.assertEqual(mail.shown("Flat White\t$4.50\nhttps://shop.example/login?token=abc&code=482913\nAlmond Croissant\t$3.75"), "Flat White\t$4.50\nAlmond Croissant\t$3.75")
+        # A label, its link and the code below them: none of the three is shown.
+        self.assertEqual(mail.shown("Order\nVerify here:\nhttps://shop.example/v\n482913 is valid for ten minutes\nThanks"), "Order\nThanks")
+        # A name with such a letter inside it is shown without it.
+        self.assertEqual(mail.shown("Flat\u200b White\t$4.50"), "Flat White\t$4.50")
+
+
+class ReviewFixesRunTest(World):
+    def test_a_refused_first_batch_is_sent_once_more_without_the_proposal(self):
+        answers = [(400, "the site is approved"), (200, json.dumps({"received": 2, "inserted": 2, "duplicates": 0}))]
+
+        def send(url, token, body):
+            self.sent.append(dict(body))
+            return answers.pop(0)
+
+        run = mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, self.caller, today=TODAY, get=self.get, post=self.post, send=send)
+        self.assertEqual((run.events_new, run.not_stored), (2, 0))
+        self.assertEqual(["site_record" in body for body in self.sent], [True, False])
+
+    def test_a_backend_that_cannot_be_reached_is_counted_and_nothing_is_raised(self):
+        def send(url, token, body):
+            raise mail.httpx.ConnectError("down")
+
+        run = mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, self.caller, today=TODAY, get=self.get, post=self.post, send=send)
+        self.assertEqual((run.not_stored, run.events_new), (1, 0))
+
+    def test_a_token_that_ran_out_stops_the_run_and_says_so(self):
+        self.listed = ["m1", "m2", "m3"]
+        self.mails = {name: message(name) for name in self.listed}
+        calls = []
+
+        def get(access, path, params):
+            calls.append(path)
+            return (401, {"error": {"code": 401}}) if path == "/m2" else self.get(access, path, params)
+
+        run = mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, self.caller, today=TODAY, get=get, post=self.post, send=self.send)
+        self.assertEqual((run.token_ended, run.opened, run.unreadable, calls), (True, 1, 0, ["", "/m1", "/m2"]))
+
+    def test_a_mail_google_cannot_be_reached_for_is_passed_over_and_a_list_that_fails_ends_the_run(self):
+        self.listed = ["m1", "m2"]
+        self.mails["m2"] = message("m2")
+
+        def get(access, path, params):
+            if path == "/m1":
+                raise mail.httpx.ReadTimeout("slow")
+            return self.get(access, path, params)
+
+        run = mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, self.caller, today=TODAY, get=get, post=self.post, send=self.send)
+        self.assertEqual((run.unreadable, run.opened), (1, 1))
+
+        def no_list(access, path, params):
+            raise mail.httpx.ConnectError("down")
+
+        with self.assertRaises(MailError) as caught:
+            mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, self.caller, today=TODAY, get=no_list, post=self.post, send=self.send)
+        self.assertEqual(caught.exception.reason, "Google was not reached (ConnectError)")
+
+
+class ReadOnceTest(World):
+    """Step BN: a mail is shown to the extractor once."""
+
+    def setUp(self):
+        super().setUp()
+        self.listed = ["m1", "m2", "m3"]
+        self.mails = {found: message(found) for found in self.listed}
+        self.marked: list[list[str]] = []
+
+    def opened(self) -> list[str]:
+        return [path.lstrip("/") for _, path, _ in self.gets if path]
+
+    def test_a_mail_read_before_is_not_opened_and_not_shown_again(self):
+        run = self.run_read(known={"m1", "m3"}, mark=self.marked.append)
+        self.assertEqual((run.listed, run.known, run.opened), (3, 2, 1))
+        self.assertEqual(self.opened(), ["m2"])
+        self.assertEqual(len(self.shown), 1)
+        self.assertEqual(self.marked, [["m2"]])
+        # With everything read before there is no model call and nothing to mark.
+        self.gets.clear(), self.shown.clear(), self.marked.clear()
+        run = self.run_read(known={"m1", "m2", "m3"}, mark=self.marked.append)
+        self.assertEqual((run.known, run.opened, run.cost_usd, self.opened(), self.shown, self.marked), (3, 0, 0.0, [], [], []))
+
+    def test_a_mail_is_marked_only_when_it_was_dealt_with(self):
+        # m1 holds nothing bought, m2 is about signing in, m3 cannot be read.
+        self.mails["m2"] = message("m2", subject="Your verification code")
+        del self.mails["m3"]
+        self.model_reply = reply_with([])
+        run = self.run_read(mark=self.marked.append)
+        self.assertEqual((run.opened, run.sign_in, run.unreadable, run.with_items), (1, 1, 1, 0))
+        self.assertEqual(self.marked, [["m1", "m2"]])
+
+    def test_a_mail_whose_call_failed_or_whose_items_were_not_stored_is_opened_again(self):
+        self.model_reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))], usage=self.model_reply.usage)
+        run = self.run_read(mark=self.marked.append)
+        self.assertEqual((run.failed_calls, self.marked), (3, []))
+        self.model_reply = reply_with(ITEMS)
+        self.stored = (500, "no")
+        run = self.run_read(mark=self.marked.append)
+        self.assertEqual((run.not_stored, self.marked), (3, []))
+
+    def test_the_ids_are_handed_over_a_few_at_a_time_and_a_mark_that_fails_changes_nothing(self):
+        self.listed = [f"m{number}" for number in range(1, 24)]
+        self.mails = {found: message(found) for found in self.listed}
+        run = self.run_read(limit=50, mark=self.marked.append)
+        self.assertEqual([len(batch) for batch in self.marked], [mail.MARK_EVERY, mail.MARK_EVERY, 3])
+        self.assertEqual(sorted(sum(self.marked, [])), sorted(self.listed))
+
+        def broken(ids):
+            raise RuntimeError("the backend is away")
+
+        self.assertEqual(self.run_read(limit=50, mark=broken).opened, run.opened)
+        # No mark at all is the read as it was before the step.
+        self.assertEqual(self.run_read(limit=50).opened, run.opened)
 
 
 class ReadPurchasesTest(World):
@@ -224,7 +500,7 @@ class ReadPurchasesTest(World):
 
     def test_an_item_is_kept_when_the_mail_shows_its_name_anywhere(self):
         # Real mails do not put a name and its price in one table row.
-        self.mails["m1"] = message(html="<div>Wireless   Mouse</div><div>Qty 1</div><p>Paid: $24.99</p><div>USB Cable</div>")
+        self.mails["m1"] = message(html="<div>Wireless   Mouse</div><div>Qty 1</div><p>Paid: $24.99</p><div>USB Cable</div><div>USB Cable</div>")
         self.model_reply = reply_with([
             {"name": "Wireless Mouse", "quantity": 1, "price": "$24.99"},
             {"name": "USB Cable", "quantity": 900000, "price": "$3.00"},
@@ -276,7 +552,8 @@ class ReadPurchasesTest(World):
         self.listed = ["m1", "m2", "m3"]
         self.mails = {name: message(name) for name in self.listed}
         run = self.run_read(guard=Guard(cap_after=1))
-        self.assertEqual((run.cap_reached, run.opened, run.with_items, len(self.gets)), (True, 2, 1, 3))
+        # The mail the cap refused was not read.
+        self.assertEqual((run.cap_reached, run.opened, run.with_items, len(self.gets)), (True, 1, 1, 3))
 
     def test_a_model_call_that_fails_and_a_backend_that_does_not_store_are_counted(self):
         self.model_reply = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=10, completion_tokens=1), choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))])
@@ -319,31 +596,50 @@ def load_script(name: str):
 script = load_script("read_mail")
 
 
+class Store:
+    """The backend's list of the mails read before, as the script uses it."""
+
+    def __init__(self, known=("m1", "m2"), refuses: int | None = None) -> None:
+        self.known, self.refuses, self.asked, self.marked = set(known), refuses, [], []
+
+    def mail_known(self, user_id, maker):
+        self.asked.append((user_id, maker))
+        if self.refuses is not None:
+            raise DreamStoreError(self.refuses, "no such op")
+        return set(self.known)
+
+    def mail_read(self, user_id, maker, ids):
+        self.marked.append((user_id, maker, ids))
+
+
 class ScriptTest(unittest.TestCase):
-    def run_script(self, argv, result):
+    def run_script(self, argv, result, store=None):
         printed: list[str] = []
         calls: list[tuple] = []
 
-        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress):
+        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress, known, mark):
             calls.append((google_url, ingest_url, token, user_id, limit))
+            self.known = known
             if isinstance(result, Exception):
                 raise result
             for opened in (25, 26, 50):
                 progress(MailRun(opened=opened, items_kept=opened * 2))
+            mark(["m7", "m8"])
             return result
 
-        code = script.main(argv, read=read, out=printed.append, config=CONFIG, wiring=(None, MODEL, None))
+        self.store = store or Store()
+        code = script.main(argv, read=read, out=printed.append, config=CONFIG, wiring=(None, MODEL, None), store=self.store)
         return code, printed, calls
 
     def test_it_prints_counts_and_the_cost_and_nothing_of_a_mail(self):
-        run = MailRun(listed=150, opened=140, sign_in=6, unreadable=4, with_items=90, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
+        run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
         code, printed, calls = self.run_script(["--user", USER.upper()], run)
         self.assertEqual(code, 0)
         self.assertEqual(calls, [(GOOGLE, INGEST, TOKEN, USER, 150)])
         self.assertEqual(printed, [
             "... 25 mails read, 50 items so far",
             "... 50 mails read, 100 items so far",
-            "Mail read with test-model: 150 purchase mails listed, 140 read.",
+            "Mail read with test-model: 150 purchase mails listed, 4 read before and not opened, 140 read.",
             "Not shown to the model: 6 about signing in, 4 that could not be read.",
             "90 mails held something bought: 310 items kept, 45 dropped because the mail does not show them word for word.",
             "300 new events stored. Model calls that failed: 2. Mails not stored: 1.",
@@ -351,6 +647,19 @@ class ScriptTest(unittest.TestCase):
         ])  # fmt: skip
         _, printed, calls = self.run_script(["--user", USER, "--limit", "20"], MailRun(cap_reached=True))
         self.assertEqual((calls[0][4], printed[-1]), (20, "The day's spend cap was reached: the run stopped there."))
+
+    def test_the_read_is_given_the_mails_read_before_and_marks_the_new_ones_for_its_model(self):
+        self.run_script(["--user", USER], MailRun())
+        self.assertEqual(self.known, {"m1", "m2"})
+        self.assertEqual(self.store.asked, [(USER, "test-model")])
+        self.assertEqual(self.store.marked, [(USER, "test-model", ["m7", "m8"])])
+
+    def test_when_the_list_cannot_be_had_every_mail_is_opened_as_before(self):
+        code, printed, _ = self.run_script(["--user", USER], MailRun(), store=Store(refuses=400))
+        self.assertEqual((code, self.known), (0, set()))
+        self.assertEqual(
+            printed[0], "The mails read before could not be asked for (the dream endpoint replied 400): every mail is opened."
+        )
 
     def test_a_read_that_did_not_start_says_why_in_fixed_words(self):
         code, printed, _ = self.run_script(["--user", USER], MailError(409, "Google is not connected for this user"))

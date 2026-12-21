@@ -5,6 +5,16 @@ piece as taken when it hands it out and never hands it out again. For each piece
 pickup runs the script a founder would run by hand, in a process of its own:
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
 
+After a dream the pickup starts the reads for that dream's user itself (step AJ), each
+once and in this order: the calendar, the receipts in the mail, the banks, the traits.
+They are the scripts a founder started by hand before. A read that fails or is stopped at
+its deadline is not run again, and the next one still runs.
+
+Each read is marked in the database as it starts and as it ends (step BJ), so the app can
+show how far a dream is. The answer to a start says whether to run the read at all: not
+once the person skipped the dream. While a read runs the pickup asks every few seconds
+whether it is still wanted, and stops it, with everything it started, when it is not.
+
 A pickup is handed sign-ins only for the sites it names: the ones this machine holds a
 usable login for. A machine with a login missing takes nothing it cannot do.
 
@@ -40,6 +50,24 @@ SCRIPTS = REPO_ROOT / "scripts"
 WELCOME_SECONDS = 10 * 60
 # A job runs for 20 minutes at most and a dream has 50 jobs at most.
 DREAM_SECONDS = 3 * 60 * 60
+# What the pickup runs after a dream, for the dream's user, in this order: the name the
+# database knows the read by, the name the pickup's lines use, the script, the arguments
+# after --user, and the deadline in seconds. With the
+# dream and each script's stop, one start stays below the four hours the host gives it
+# (deploy/modal_app.py): 180 + 5 + 25 + 5 + 15 minutes, and at most a minute to stop each.
+TRAITS_TZ = "America/Los_Angeles"  # the zone a founder gave scripts/traits.py by hand
+READS = (
+    ("calendar", "calendar read", "read_google_calendar.py", (), 5 * 60),
+    ("mail", "mail read", "read_mail.py", (), 25 * 60),
+    ("bank", "bank read", "sync_plaid.py", (), 5 * 60),
+    ("traits", "traits run", "traits.py", ("--tz", TRAITS_TZ), 15 * 60),
+)
+# How often a running read's pickup asks whether the read is still wanted. A skip stops
+# a read within this long, and the stop itself takes GRACE_SECONDS at most.
+WANTED_SECONDS = 10
+# What run_script returns for a script it stopped because it was no longer wanted. No
+# script ends with this: an exit code is 0 to 255, or the negative number of a signal.
+UNWANTED = -4096
 # One run takes this many pieces at most, so a run always ends.
 MAX_PIECES = 50
 # How long a script that is being stopped has to close its browser before it is killed.
@@ -185,11 +213,19 @@ def _signal_tree(process: subprocess.Popen, grace: float) -> None:
         pass
 
 
-def run_script(command: list[str], env: dict[str, str], seconds: float, grace: float = GRACE_SECONDS) -> int | None:
+def run_script(
+    command: list[str],
+    env: dict[str, str],
+    seconds: float,
+    grace: float = GRACE_SECONDS,
+    wanted: Callable[[], bool] | None = None,
+    wanted_every: float = WANTED_SECONDS,
+) -> int | None:
     """Run one script to its end and return its exit code. At its deadline it is stopped
     with everything it started, and None is returned. When the pickup is told to end, the
     script is stopped the same way and the interrupt is raised: the script does not run
-    on without it."""
+    on without it. wanted is asked every wanted_every seconds while the script runs: once
+    it says no, the script is stopped the same way and UNWANTED is returned."""
     # From before the start to the end a stop signal is noted and not raised. An interrupt
     # raised between two lines here could leave a script running that nobody stops.
     _Stop.holding = True
@@ -202,11 +238,11 @@ def run_script(command: list[str], env: dict[str, str], seconds: float, grace: f
             start_new_session=os.name == "posix",  # a process group of its own, to stop as one
         )
         try:
-            code = _wait(process, seconds)
+            code = _wait(process, seconds, wanted, wanted_every)
         except BaseException:
             _stop_tree(process, grace)
             raise
-        if code is None:
+        if code is None or code == UNWANTED:
             _stop_tree(process, grace)
         return code
     finally:
@@ -214,9 +250,13 @@ def run_script(command: list[str], env: dict[str, str], seconds: float, grace: f
         _raise_noted()  # told to end meanwhile: the script is dealt with, now the pickup
 
 
-def _wait(process: subprocess.Popen, seconds: float) -> int | None:
-    """The script's exit code, or None at its deadline or once a stop signal is noted."""
+def _wait(
+    process: subprocess.Popen, seconds: float, wanted: Callable[[], bool] | None = None, wanted_every: float = WANTED_SECONDS
+) -> int | None:
+    """The script's exit code, None at its deadline or once a stop signal is noted, or
+    UNWANTED once wanted says the script is not wanted any more."""
     end = time.monotonic() + seconds
+    ask_at = time.monotonic() + wanted_every
     while not _Stop.noted:
         left = end - time.monotonic()
         if left <= 0:
@@ -225,23 +265,101 @@ def _wait(process: subprocess.Popen, seconds: float) -> int | None:
             return process.wait(timeout=min(LOOK_SECONDS, left))
         except subprocess.TimeoutExpired:
             pass
+        if wanted is not None and time.monotonic() >= ask_at:
+            if not wanted():
+                return UNWANTED
+            ask_at = time.monotonic() + wanted_every
     return None
+
+
+def _still_wanted(store: DreamStore, dream: str, key: str) -> Callable[[], bool]:
+    """What a running read's pickup asks. A question that gets no answer counts as yes:
+    a read is not stopped because the backend could not be reached for a moment."""
+
+    def wanted() -> bool:
+        try:
+            return store.read_wanted(dream, key)
+        except DreamStoreError:
+            return True
+
+    return wanted
+
+
+def run_reads(
+    work: dict,
+    store: DreamStore,
+    run: Callable[..., int | None],
+    environ: Mapping[str, str],
+    out: Callable[[str], Any],
+    reads: Sequence[tuple] = READS,
+    python: str = sys.executable,
+) -> tuple[int, int]:
+    """Run each read once for the user of a dream, in order. Returns how many were run and
+    how many of those did not end well. A read is given what a dream is given: no part of
+    any login. A read the database says not to start (the person skipped the dream) is
+    not run, and one that is skipped while it runs is stopped."""
+    user = _uuid(work["user_id"])
+    dream = _uuid(work["dream_id"])
+    ran = 0
+    not_well = 0
+    for key, name, script, arguments, seconds in reads:
+        marked = True
+        try:
+            if not store.read_start(dream, key):
+                out(f"The {name} is not run: the dream was skipped.")
+                continue
+        except DreamStoreError as error:
+            # The read matters more than its mark. It runs as it did before step BJ, and
+            # a skip cannot stop it.
+            out(f"The {name}'s start could not be marked (the dream endpoint replied {error.status}). It runs unmarked.")
+            marked = False
+        ran += 1
+        command = [python, str(SCRIPTS / script), "--user", user, *arguments]
+        env = child_environment(environ, work)
+        try:
+            code = run(command, env, seconds, wanted=_still_wanted(store, dream, key)) if marked else run(command, env, seconds)
+        except OSError as error:
+            out(f"The {name} could not be started ({type(error).__name__}). It is not run again.")
+            code = 1
+        else:
+            if code is None:
+                out(
+                    f"The {name} was stopped at its deadline of {seconds // 60} minutes,"
+                    " with everything it started. It is not run again."
+                )
+            elif code == UNWANTED:
+                out(f"The {name} was stopped, with everything it started: the dream was skipped.")
+            else:
+                out(f"The {name} ended with exit code {code}.")
+        not_well += code not in (0, UNWANTED)  # a read the person skipped did not fail
+        if marked:
+            try:
+                store.read_end(dream, key, code == 0)
+            except DreamStoreError as error:
+                out(f"The {name}'s end could not be marked (the dream endpoint replied {error.status}).")
+    return ran, not_well
 
 
 def run_pickup(
     store: DreamStore,
     signin_sites: Sequence[str],
-    run: Callable[[list[str], dict[str, str], float], int | None] = run_script,
+    run: Callable[..., int | None] = run_script,
     environ: Mapping[str, str] | None = None,
     out: Callable[[str], Any] = print,
     max_pieces: int = MAX_PIECES,
+    reads: Sequence[tuple] = READS,
 ) -> int:
     """Take and run the waiting work until none is left. signin_sites are the sites this
     machine can sign in to. Returns the exit code: 0 when every piece that was taken ran
-    and its script ended with 0."""
+    and its script ended with 0. After a dream that was started, the reads are run for its
+    user, unless the person skipped the dream. How they end is said in the lines and does
+    not change the exit code: a user who connected no bank or no mail has a read that ends
+    with 1 on every dream."""
     environ = os.environ if environ is None else environ
     taken = 0
     not_well = 0
+    reads_run = 0
+    reads_not_well = 0
     while taken < max_pieces:
         try:
             work = store.claim(list(signin_sites))
@@ -272,12 +390,18 @@ def run_pickup(
                 " with everything it started. It is not run again."
             )
             not_well += 1
-            continue
-        out(f"The {kind} ended with exit code {code}.")
-        if code != 0:
-            not_well += 1
+        else:
+            out(f"The {kind} ended with exit code {code}.")
+            if code != 0:
+                not_well += 1
+        if kind == "dream" and reads:
+            ran, failed = run_reads(work, store, run, environ, out, reads)
+            reads_run += ran
+            reads_not_well += failed
     if taken == 0:
         out("Nothing waits.")
     else:
         out(f"Pieces of work taken: {taken}. Not ended well: {not_well}.")
+    if reads_run:
+        out(f"Reads run after dreams: {reads_run}. Not ended well: {reads_not_well}.")
     return 1 if not_well else 0

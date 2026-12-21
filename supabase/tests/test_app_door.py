@@ -25,14 +25,15 @@ MIGRATIONS = HERE.parent / "migrations"
 DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
-    "account_connections", "danger_ledger", "dreams", "event_labels", "events",
+    "account_connections", "chat_notes", "danger_ledger", "dreams", "event_labels", "events",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "persona_published", "plaid_items", "plaid_links", "signin_code_tokens", "signin_codes", "site_login_owners",
-    "site_stops", "trace_steps", "traits",
+    "mail_reads", "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "signin_code_tokens",
+    "signin_codes", "site_login_owners", "site_stops", "test_users", "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
-    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin()",
+    "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin(p_return_to text)",
+    "app_skip_dream()", "app_plaid_finish(p_code text)",
 }  # fmt: skip
 
 
@@ -209,13 +210,38 @@ class Door(unittest.TestCase):
             " values (%s, %s, 'persona://google', %s, now(), repeat('0', 64), '1234567890', array['openid'], %s)",
             (user, uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
         )
-        # A bank connected through Plaid, and a Plaid page that is under way (step AE).
+        # A founder marked the account for testing (step AU).
+        db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        # A note the chat kept (step AQ).
+        db.execute(
+            "insert into public.chat_notes (user_id, text, sensitive, model) values (%s, 'The person likes tea.', true, 'made-up-model')",
+            (user,),
+        )
+        # The note as an event, with a label, as after a dream (step AV).
+        db.execute("select public.chat_notes_to_events(%s)", (user,))
+        db.execute("select public.mail_reads_add(%s, 'made-up-model', '[\"m1\", \"m2\"]'::jsonb)", (user,))
+        db.execute(
+            "insert into public.event_labels (event_id, user_id, maker, version, state)"
+            " select e.id, e.user_id, 'model:test', 1, 'sensitive' from public.events e"
+            " where e.user_id = %s and e.type = 'said'",
+            (user,),
+        )
+        # A bank connected through Plaid (step AE), and one that waits for the app (step AX).
         db.execute(
             "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)",
             (user, vault_secret()),
         )
         db.execute(
-            "insert into public.plaid_links (user_id, state) values (%s, %s)", (user, uuid.uuid4().hex + uuid.uuid4().hex)
+            "insert into public.plaid_links"
+            " (user_id, state, return_to, answered_at, link_code_hash, item_id, token_secret)"
+            " values (%s, %s, 'persona://bank', now(), repeat('0', 64), 'item-0002', %s)",
+            (user, uuid.uuid4().hex + uuid.uuid4().hex, vault_secret()),
+        )
+        # The bank's transaction that names the event (step AY).
+        db.execute(
+            "insert into public.plaid_transactions (user_id, site, transaction_id, item_id, event_id)"
+            " values (%s, 'plaid', 'transaction-0001', 'item-0001', %s)",
+            (user, event),
         )
         # A forwarding token and a sign-in code that was forwarded and not taken (step AL).
         db.execute(
@@ -243,6 +269,20 @@ class Door(unittest.TestCase):
             "select count(*) from public.kept_session_deletions where profile_name = any(%s) and done_at is null",
             (names,),
         ).fetchone()[0]
+
+    def plaid_secrets(self, user: str) -> list:
+        """The Vault ids of the tokens of a user's bank and of the bank that waits for the app."""
+        return [
+            row[0]
+            for row in self.db.execute(
+                "select token_secret from public.plaid_items where user_id = %s"
+                " union all select token_secret from public.plaid_links where user_id = %s",
+                (user, user),
+            ).fetchall()
+        ]
+
+    def plaid_queued(self, secrets: list) -> int:
+        return self.one("select count(*) from public.plaid_item_removals where token_secret = any(%s)", secrets)
 
     # -- who may do what ---------------------------------------------------------------
 
@@ -275,13 +315,14 @@ class Door(unittest.TestCase):
 
     def test_a_signed_in_user_reads_no_table(self):
         user, _ = self.full_user()
-        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions"):
+        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals"):
             self.refused(user, f"select count(*) from public.{table}", "permission denied")
 
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
         for function in (
             "app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()",
-            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin()",
+            "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin('persona://bank')",
+            "app_skip_dream()", "app_plaid_finish(repeat('0', 64))",
         ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
@@ -305,6 +346,7 @@ class Door(unittest.TestCase):
                 "name": None,
                 "google": {"status": "not_connected"},
                 "bank": {"status": "not_connected"},
+                "testing": False,
             },
         )
 
@@ -327,7 +369,11 @@ class Door(unittest.TestCase):
                 {"site": "shop-b", "status": "needs_sign_in", "paused": True},
             ],
         )
-        self.assertEqual(set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read", "items_kept"})
+        self.assertEqual(
+            set(state["dream"]), {"status", "started_at", "finished_at", "sites", "sites_read", "items_kept", "reads", "kept"}
+        )
+        # No pickup took this dream, so it has no reads.
+        self.assertEqual(state["dream"]["reads"], [])
         self.assertEqual((state["dream"]["status"], state["dream"]["sites"], state["dream"]["sites_read"]), ("finished", 1, 1))
         self.assertNotIn("persona-", json.dumps(state))
         self.assertNotIn(mine, json.dumps(state))
@@ -432,6 +478,57 @@ class Door(unittest.TestCase):
         self.assertEqual(again, first)
         self.assertEqual(self.rows_of(user)["account_connections"], 1)
 
+    def test_a_tap_on_a_site_that_was_signed_out_asks_for_one_new_sign_in(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")  # signed in, with a kept session
+        before = self.db.execute(
+            "select id::text, profile_name, signed_in_at from public.account_connections where user_id = %s", (user,)
+        ).fetchone()
+        # A tap on a site that is signed in asks for nothing.
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "signed_in"})
+        # A dream found the session signed out.
+        self.db.execute("update public.account_connections set status = 'needs_sign_in' where user_id = %s", (user,))
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "new"})
+        row = self.db.execute(
+            "select id::text, profile_name, signed_in_at, status, signin_asked_at is not null, signin_claim, signin_claimed_at,"
+            " signin_started_at, signin_outcome from public.account_connections where user_id = %s", (user,)
+        ).fetchone()
+        # The same connection and the same profile, asked for and not yet taken or started.
+        self.assertEqual(row, (*before, "new", True, None, None, None, None))
+        asked = self.one("select signin_asked_at from public.account_connections where user_id = %s", user)
+        # A second tap asks for nothing more.
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "new"})
+        self.assertEqual(self.one("select signin_asked_at from public.account_connections where user_id = %s", user), asked)
+        self.assertEqual(self.rows_of(user)["account_connections"], 1)
+        # A pickup is handed it, as it is a first sign-in.
+        self.db.execute("reset role")
+        self.db.execute("set local role service_role")
+        claimed = self.one("select public.pickup_claim(array['shop-a'])")
+        self.db.execute("reset role")
+        work = claimed["work"]
+        self.assertEqual((work["kind"], work["user_id"], work["site"]), ("welcome", user, "shop-a"))
+        # And the welcome it is handed to may start its one pass on that claim.
+        self.db.execute("set local role service_role")
+        started = self.one("select public.connection_signin_started(%s, %s)", before[0], work["claim"])
+        self.db.execute("reset role")
+        self.assertEqual((started["started"], started["claim"]), (True, work["claim"]))
+
+    def test_a_sign_in_that_failed_or_a_site_that_is_stopped_is_not_asked_for_again(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        # A sign-in that ended with no session: the app cannot ask again.
+        self.db.execute(
+            "update public.account_connections set status = 'new', signin_started_at = now(), signin_outcome = 'signin_form_unclear'"
+            " where user_id = %s", (user,)
+        )
+        self.assertEqual(self.call(user, "select public.app_connect('shop-a')"), {"site": "shop-a", "status": "signin_failed"})
+        self.assertEqual(self.one("select signin_outcome from public.account_connections where user_id = %s", user), "signin_form_unclear")
+        # A site that was signed out and is stopped is refused, and stays as it is.
+        self.db.execute("update public.account_connections set status = 'needs_sign_in' where user_id = %s", (user,))
+        self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')", (user,))
+        self.refused(user, "select public.app_connect('shop-a')", "this site is stopped")
+        self.assertEqual(self.one("select status from public.account_connections where user_id = %s", user), "needs_sign_in")
+
     def test_connect_refuses_a_site_that_is_not_approved_or_is_stopped(self):
         user, _ = self.full_user()
         self.refused(user, "select public.app_connect('shop-c')", "not approved")
@@ -443,15 +540,271 @@ class Door(unittest.TestCase):
 
     # -- app_start_dream ---------------------------------------------------------------
 
-    def test_start_needs_a_signed_in_site(self):
+    def test_start_needs_google_whatever_else_is_connected(self):
+        # A founder's word of 18 December 2026: no dream without Google.
         user = self.new_user()
-        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+        self.refused(user, "select public.app_start_dream()", "google is not connected")
         self.call(user, "select public.app_connect('shop-a')")  # connected, not signed in
-        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+        self.refused(user, "select public.app_start_dream()", "google is not connected")
+        # A site that is signed in is not enough alone.
+        self.db.execute("update public.account_connections set status = 'signed_in', signed_in_at = now() where user_id = %s", (user,))
+        self.refused(user, "select public.app_start_dream()", "google is not connected")
+        self.assertEqual(self.rows_of(user)["dreams"], 0)
+        # With Google the same call starts a dream over that site.
+        self.google(user)
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.db.execute("select sites from public.dreams where user_id = %s", (user,)).fetchall(), [(["shop-a"],)])
+
+    # -- a dream with no site (step BB) ---------------------------------------------------
+
+    def secret(self) -> str:
+        return self.one("select vault.create_secret(%s, %s, 'test')::text", uuid.uuid4().hex * 2, "test-" + uuid.uuid4().hex)
+
+    def google(self, user: str, db=None) -> None:
+        """A connected Google account: without one no dream starts (step BD)."""
+        (db or self.db).execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret)"
+            " values (%s, %s, array['openid'], vault.create_secret(%s, %s, 'test'))",
+            (user, str(uuid.uuid4().int)[:21], uuid.uuid4().hex * 2, "test-" + uuid.uuid4().hex),
+        )
+
+    def test_google_alone_starts_a_dream_with_no_site_and_a_pickup_is_handed_it(self):
+        user = self.new_user()
+        self.refused(user, "select public.app_start_dream()", "google is not connected")
+        self.google(user)
+        state = self.call(user, "select public.app_start_dream()")
+        self.assertEqual((state["dream"]["status"], state["dream"]["sites"], state["dream"]["sites_read"]), ("open", 0, 0))
+        dream = self.db.execute(
+            "select id::text, sites, max_jobs, runner_asked_at is not null from public.dreams where user_id = %s", (user,)
+        ).fetchall()
+        self.assertEqual([row[1:] for row in dream], [([], 1, True)])
+        # A second tap opens nothing more.
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.rows_of(user)["dreams"], 1)
+        # A pickup is handed the dream, as one with sites.
+        self.db.execute("set local role service_role")
+        claimed = self.one("select public.pickup_claim(array[]::text[])")
+        self.db.execute("reset role")
+        self.assertEqual(
+            (claimed["work"]["kind"], claimed["work"]["user_id"], claimed["work"]["dream_id"]), ("dream", user, dream[0][0])
+        )
+        # With no site there is no job to start, and the sites are closed as finished. To
+        # the person the dream is still open: its four reads wait.
+        self.db.execute("set local role service_role")
+        self.db.execute("select public.dream_finish(%s, 'finished')", (dream[0][0],))
+        self.db.execute("reset role")
+        self.assertEqual(self.one("select status from public.dreams where id = %s", dream[0][0]), "finished")
+        state = self.call(user, "select public.app_state()")["dream"]
+        self.assertEqual((state["status"], state["finished_at"]), ("open", None))
+        self.assertEqual(
+            state["reads"],
+            [{"name": name, "state": "waiting"} for name in ("calendar", "mail", "bank", "traits")],
+        )
+        # Each read is marked as it runs. The dream is finished when the last has ended.
+        for name, ok in (("calendar", True), ("mail", True), ("bank", False), ("traits", True)):
+            self.assertEqual(self.read("start", dream[0][0], name), {"start": True})
+            self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
+            self.read("end", dream[0][0], name, ok)
+        state = self.call(user, "select public.app_state()")["dream"]
+        self.assertEqual(state["status"], "finished")
+        self.assertIsNotNone(state["finished_at"])
+        self.assertEqual([read["state"] for read in state["reads"]], ["done", "done", "failed", "done"])
+
+    def read(self, step: str, dream: str, name: str, ok: bool | None = None) -> dict:
+        """One of the pickup's three calls about a read, as the pipeline's own role."""
+        self.db.execute("set local role service_role")
+        try:
+            if step == "end":
+                return self.one("select public.dream_read_end(%s, %s, %s)", dream, name, ok)
+            return self.one(f"select public.dream_read_{step}(%s, %s)", dream, name)
+        finally:
+            self.db.execute("reset role")
+
+    def picked_up(self, user: str) -> str:
+        """A dream of the user that a pickup was handed and whose sites are done."""
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("set local role service_role")
+        dream = self.one("select public.pickup_claim(array[]::text[])")["work"]["dream_id"]
+        self.db.execute("select public.dream_finish(%s, 'finished')", (dream,))
+        self.db.execute("reset role")
+        return dream
+
+    def test_a_skip_stops_the_reads_of_a_dream_the_pickup_already_took(self):
+        user = self.new_user()
+        self.google(user)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        dream = self.picked_up(user)
+        self.read("start", dream, "calendar")
+        self.read("end", dream, "calendar", True)
+        self.assertEqual(self.read("start", dream, "mail"), {"start": True})
+        self.assertEqual(self.read("wanted", dream, "mail"), {"wanted": True})
+        # The skip lands while the mail is being read.
+        state = self.call(user, "select public.app_skip_dream()")["dream"]
+        # Its sites were done, and still it did not finish: the person ended it.
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual(self.one("select status from public.dreams where id = %s", dream), "stopped")
+        self.assertEqual([read["state"] for read in state["reads"]], ["done", "skipped", "skipped", "skipped"])
+        self.assertTrue(self.one("select skipped_at is not null from public.dreams where id = %s", dream))
+        # The pickup is told the running read is not wanted, and the next ones do not start.
+        self.assertEqual(self.read("wanted", dream, "mail"), {"wanted": False})
+        self.assertEqual(self.read("start", dream, "bank"), {"start": False})
+        self.assertEqual(self.read("start", dream, "traits"), {"start": False})
+        # The read that was stopped stays skipped, whatever its script ended with.
+        self.assertEqual(self.read("end", dream, "mail", True), {"state": "skipped"})
+        self.assertEqual(
+            [read["state"] for read in self.call(user, "select public.app_state()")["dream"]["reads"]],
+            ["done", "skipped", "skipped", "skipped"],
+        )
+
+    def test_a_skip_before_the_reads_begin_starts_none_of_them(self):
+        user = self.new_user()
+        self.google(user)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("set local role service_role")
+        dream = self.one("select public.pickup_claim(array[]::text[])")["work"]["dream_id"]
+        self.db.execute("reset role")
+        # The pickup has the dream, and its sites are still open when the skip lands.
+        state = self.call(user, "select public.app_skip_dream()")["dream"]
+        self.assertEqual(state["status"], "stopped")
+        self.assertEqual({read["state"] for read in state["reads"]}, {"skipped"})
+        for name in ("calendar", "mail", "bank", "traits"):
+            self.assertEqual(self.read("start", dream, name), {"start": False})
+
+    def test_a_dream_that_stopped_on_its_own_still_gets_its_reads(self):
+        user = self.new_user()
+        self.google(user)
+        self.call(user, "select public.app_start_dream()")
+        self.db.execute("set local role service_role")
+        dream = self.one("select public.pickup_claim(array[]::text[])")["work"]["dream_id"]
+        self.db.execute("select public.dream_finish(%s, 'stopped')", (dream,))
+        self.db.execute("reset role")
+        # Nobody skipped it: the accounts are read, and until then it is open to the person.
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
+        for name in ("calendar", "mail", "bank", "traits"):
+            self.assertEqual(self.read("start", dream, name), {"start": True})
+            self.read("end", dream, name, True)
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "stopped")
+
+    def test_a_read_is_marked_once_and_a_lost_reply_can_be_asked_for_again(self):
+        user = self.new_user()
+        self.google(user)
+        dream = self.picked_up(user)
+        self.assertEqual(self.read("wanted", dream, "calendar"), {"wanted": False})  # not started yet
+        self.assertEqual(self.read("start", dream, "calendar"), {"start": True})
+        self.assertEqual(self.read("start", dream, "calendar"), {"start": True})  # asked again
+        self.assertEqual(self.read("end", dream, "calendar", True), {"state": "done"})
+        self.assertEqual(self.read("end", dream, "calendar", False), {"state": "done"})  # marked twice
+        self.assertEqual(self.read("start", dream, "calendar"), {"start": False})  # it ended: not run again
+        for query, args, message in (
+            ("select public.dream_read_start(%s, %s)", (dream, "photos"), "no such read"),
+            ("select public.dream_read_end(%s, %s, %s)", (dream, "photos", True), "no such read"),
+            ("select public.dream_read_end(%s, %s, %s)", (dream, "mail", None), "ok must be true or false"),
+        ):
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                self.db.execute("set local role service_role")
+                self.db.execute(query, args)
+            self.assertIn(message, str(caught.exception))
+        # Nobody but the backend reaches a read.
+        for role in ("anon", "authenticated"):
+            for query in (
+                "select count(*) from public.dream_reads",
+                f"select public.dream_read_start('{dream}', 'mail')",
+                f"select public.dream_read_wanted('{dream}', 'mail')",
+                f"select public.dream_read_end('{dream}', 'mail', true)",
+                f"select public.dream_is_working('{dream}')",
+                f"select public.dream_reads_of('{dream}')",
+                f"select public.dream_ended_at('{dream}')",
+                f"select public.dream_kept('{dream}')",
+            ):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=f"{role}: {query}"), self.db.transaction():
+                    self.db.execute(f"set local role {role}")
+                    self.db.execute(query)
+
+    def test_reads_whose_pickup_is_gone_are_closed_and_the_dream_ends(self):
+        user = self.new_user()
+        self.google(user)
+        dream = self.picked_up(user)
+        self.read("start", dream, "calendar")
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
+        # Four hours on, no start of the host can still be running it.
+        self.db.execute("update public.dreams set runner_claimed_at = now() - interval '5 hours' where id = %s", (dream,))
+        self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "finished")
+        self.db.execute("set local role service_role")
+        self.db.execute("select public.pickup_claim(array[]::text[])")
+        self.db.execute("reset role")
+        self.assertEqual(
+            self.db.execute("select distinct state from public.dream_reads where dream_id = %s", (dream,)).fetchall(),
+            [("failed",)],
+        )
+
+    def test_state_says_what_a_dream_brought_in_and_an_older_dream_keeps_its_own_numbers(self):
+        user = self.new_user()
+        self.google(user)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        self.db.execute("insert into public.site_registry (site) values ('gmail') on conflict do nothing")
+        first = self.picked_up(user)
+        self.db.execute("update public.dreams set created_at = now() - interval '2 hours' where id = %s", (first,))
+        # Before the first dream, in it, and in the second.
+        for ref, site, when in (
+            ("m0", "gmail", "3 hours"), ("m1", "gmail", "90 minutes"), ("m2", "gmail", "80 minutes"),
+            ("b1", "plaid", "70 minutes"), ("s1", "shop-a", "60 minutes"), ("m3", "gmail", "0 minutes"),
+        ):
+            self.db.execute(
+                "insert into public.events (user_id, site, collector, type, occurred_at, item_ref, captured_at)"
+                f" values (%s, %s, 'session', 'purchased', now(), %s, now() - interval '{when}')",
+                (user, site, ref),
+            )
+        kept = self.call(user, "select public.app_state()")["dream"]["kept"]
+        # One dream so far, so everything from its start on is its own. Nothing read the
+        # calendar and no trait was made: those two are null.
+        self.assertEqual(
+            kept, {"calendar_events": None, "mail_purchases": 3, "bank_purchases": 1, "site_items": 1, "traits": None}
+        )
+        for name in ("calendar", "mail", "bank", "traits"):
+            self.read("start", first, name)
+            self.read("end", first, name, True)
+        self.db.execute("update public.dreams set created_at = now() - interval '1 minute' where id = %s", (self.picked_up(user),))
+        newest = self.call(user, "select public.app_state()")["dream"]["kept"]
+        self.assertEqual((newest["mail_purchases"], newest["bank_purchases"], newest["site_items"]), (1, 0, 0))
+        self.db.execute("set local role service_role")
+        older = self.one("select public.dream_kept(%s)", first)
+        self.db.execute("reset role")
+        self.assertEqual((older["mail_purchases"], older["bank_purchases"], older["site_items"]), (2, 1, 1))
+
+    def test_a_bank_alone_starts_no_dream_and_neither_does_a_google_that_needs_a_sign_in(self):
+        user = self.new_user()
+        self.db.execute(
+            "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)", (user, self.secret())
+        )
+        self.refused(user, "select public.app_start_dream()", "google is not connected")
+        self.db.execute(
+            "insert into public.google_connections (user_id, google_sub, scopes, token_secret, status)"
+            " values (%s, '1234567890', array['openid'], %s, 'needs_sign_in')", (user, self.secret()),
+        )
+        self.refused(user, "select public.app_start_dream()", "google is not connected")
+        self.assertEqual(self.rows_of(user)["dreams"], 0)
+        # Connected again, it starts one, with no site to read.
+        self.db.execute("update public.google_connections set status = 'connected' where user_id = %s", (user,))
+        state = self.call(user, "select public.app_start_dream()")
+        self.assertEqual((state["dream"]["status"], state["dream"]["sites"]), ("open", 0))
+
+    def test_a_site_that_is_signed_in_is_still_read_when_accounts_are_connected(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.google(user)
+        self.db.execute(
+            "insert into public.plaid_items (user_id, item_id, token_secret) values (%s, 'item-0001', %s)", (user, self.secret())
+        )
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(
+            self.db.execute("select sites, max_jobs from public.dreams where user_id = %s", (user,)).fetchall(), [(["shop-a"], 2)]
+        )
 
     def test_start_opens_one_dream_over_the_signed_in_sites_that_are_not_stopped(self):
         user = self.new_user()
         self.connect_site(user, "shop-a")
+        self.google(user)
         self.connect_site(user, "shop-b")
         self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-b', 'captcha')", (user,))
         state = self.call(user, "select public.app_start_dream()")
@@ -466,8 +819,10 @@ class Door(unittest.TestCase):
     def test_start_dreams_over_the_callers_sites_only(self):
         user = self.new_user()
         self.connect_site(user, "shop-a")
+        self.google(user)
         other = self.new_user()
         self.connect_site(other, "shop-b")
+        self.google(other)
         self.call(user, "select public.app_start_dream()")
         dreams = self.db.execute("select user_id::text, sites from public.dreams where user_id in (%s, %s)", (user, other)).fetchall()
         self.assertEqual(dreams, [(user, ["shop-a"])])
@@ -475,6 +830,7 @@ class Door(unittest.TestCase):
     def test_start_is_refused_within_a_day_and_allowed_after(self):
         user = self.new_user()
         self.connect_site(user, "shop-a")
+        self.google(user)
         self.call(user, "select public.app_start_dream()")
         self.db.execute("update public.dreams set status = 'finished', finished_at = now() where user_id = %s", (user,))
         self.refused(user, "select public.app_start_dream()", "less than a day ago")
@@ -482,15 +838,88 @@ class Door(unittest.TestCase):
         self.call(user, "select public.app_start_dream()")
         self.assertEqual(self.rows_of(user)["dreams"], 2)
 
-    def test_a_stopped_site_alone_starts_nothing(self):
+    # -- test accounts (step AU) ---------------------------------------------------------
+
+    def test_a_test_account_starts_a_dream_within_a_day_and_never_two_at_once(self):
         user = self.new_user()
         self.connect_site(user, "shop-a")
+        self.google(user)
+        self.assertIs(self.call(user, "select public.app_state()")["testing"], False)
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        self.assertIs(self.call(user, "select public.app_state()")["testing"], True)
+        self.call(user, "select public.app_start_dream()")
+        # An open dream is still the answer: no second one beside it.
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.rows_of(user)["dreams"], 1)
+        # An hour ago, well inside the day. (The test is one transaction, so every now() is the same.)
+        self.db.execute(
+            "update public.dreams set status = 'finished', finished_at = now(), created_at = now() - interval '1 hour'"
+            " where user_id = %s", (user,)
+        )
+        state = self.call(user, "select public.app_start_dream()")
+        self.assertEqual(state["dream"]["status"], "open")
+        self.assertEqual(self.rows_of(user)["dreams"], 2)
+        # Somebody else's mark does nothing for this caller.
+        other = self.new_user()
+        self.connect_site(other, "shop-a")
+        self.google(other)
+        self.call(other, "select public.app_start_dream()")
+        self.db.execute("update public.dreams set status = 'finished', finished_at = now() where user_id = %s", (other,))
+        self.refused(other, "select public.app_start_dream()", "less than a day ago")
+
+    def test_skip_ends_the_callers_open_dream_and_its_running_job_for_a_test_account_only(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.google(user)
+        other = self.new_user()
+        self.connect_site(other, "shop-a")
+        self.google(other)
+        for one in (user, other):
+            self.call(one, "select public.app_start_dream()")
+        mine, theirs = (
+            self.one("select id from public.dreams where user_id = %s", one) for one in (user, other)
+        )
+        for dream in (mine, theirs):
+            self.db.execute(
+                "insert into public.jobs (dream_id, seq, role, site, attempt, chosen_by, state) values (%s, 1, 'site_mapper', 'shop-a', 1, 'test', 'running')",
+                (dream,),
+            )
+        # An account no founder marked is refused, and its dream goes on.
+        self.refused(user, "select public.app_skip_dream()", "not a test account")
+        self.assertEqual(self.one("select status from public.dreams where id = %s", mine), "open")
+        self.db.execute("insert into public.test_users (user_id) values (%s)", (user,))
+        state = self.call(user, "select public.app_skip_dream()")
+        self.assertEqual((state["dream"]["status"], state["testing"]), ("stopped", True))
+        job = self.db.execute(
+            "select state, reason_code, finished_at is not null from public.jobs where dream_id = %s", (mine,)
+        ).fetchall()
+        self.assertEqual(job, [("abandoned", "dream_skipped", True)])
+        self.assertTrue(self.one("select finished_at is not null from public.dreams where id = %s", mine))
+        # Nobody else's dream or job is touched.
+        self.assertEqual(self.one("select status from public.dreams where id = %s", theirs), "open")
+        self.assertEqual(self.one("select state from public.jobs where dream_id = %s", theirs), "running")
+        self.assertTrue(self.one("select skipped_at is not null from public.dreams where id = %s", mine))
+        self.assertIsNone(self.one("select skipped_at from public.dreams where id = %s", theirs))
+        # With nothing open a skip changes nothing, and the next dream may start at once.
+        again = self.call(user, "select public.app_skip_dream()")
+        self.assertEqual(again["dream"]["status"], "stopped")
+        self.db.execute("update public.dreams set created_at = now() - interval '1 minute' where id = %s", (mine,))
+        self.assertEqual(self.call(user, "select public.app_start_dream()")["dream"]["status"], "open")
+        self.assertEqual(self.rows_of(user)["dreams"], 2)
+
+    def test_a_stopped_site_is_left_out_of_the_dream(self):
+        user = self.new_user()
+        self.connect_site(user, "shop-a")
+        self.google(user)
         self.db.execute("insert into public.site_stops (user_id, site, reason_code) values (%s, 'shop-a', 'captcha')", (user,))
-        self.refused(user, "select public.app_start_dream()", "no site is signed in")
+        # The dream starts for the accounts. The stopped site is not in it.
+        self.call(user, "select public.app_start_dream()")
+        self.assertEqual(self.db.execute("select sites from public.dreams where user_id = %s", (user,)).fetchall(), [([],)])
 
     def test_two_taps_at_once_open_one_dream(self):
         user = self.new_user()
         self.connect_site(user, "shop-a")
+        self.google(user)
         self.db.commit()
         self.as_user(user)
         self.one("select public.app_start_dream()")  # holds the user's lock until the commit
@@ -519,8 +948,12 @@ class Door(unittest.TestCase):
         other, other_profiles = self.full_user()
         before = self.rows_of(other)
         self.assertTrue(all(count >= 1 for count in self.rows_of(mine).values()))
+        said = "select count(*) from public.events where type = 'said' and payload->>'text' = 'The person likes tea.'"
+        self.assertEqual(self.one(said), 2)  # a note of each, made an event (step AV)
+        banks = {user: self.plaid_secrets(user) for user in (mine, other)}
         self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
         self.assertEqual(set(self.rows_of(mine).values()), {0})
+        self.assertEqual(self.one(said), 1)
         self.assertEqual(self.rows_of(other), before)
         self.assertEqual(self.queued(my_profiles), 2)
         self.assertEqual(self.queued(other_profiles), 0)
@@ -529,6 +962,15 @@ class Door(unittest.TestCase):
             "select column_name from information_schema.columns where table_name = 'kept_session_deletions' order by 1"
         ).fetchall()
         self.assertEqual([c[0] for c in columns], ["done_at", "id", "profile_name", "requested_at"])
+        # The deleted account's bank, and its bank that waited for the app, are queued for
+        # Plaid (step AY). The other user's are not. The same: nothing of the user.
+        self.assertEqual((len(banks[mine]), self.plaid_queued(banks[mine]), self.plaid_queued(banks[other])), (2, 2, 0))
+        # A queued token stays in the Vault until Plaid was told. Nothing else of the account does.
+        self.assertEqual(self.one("select count(*) from vault.secrets where id = any(%s)", banks[mine]), 2)
+        columns = self.db.execute(
+            "select column_name from information_schema.columns where table_name = 'plaid_item_removals' order by 1"
+        ).fetchall()
+        self.assertEqual([c[0] for c in columns], ["id", "requested_at", "token_secret"])
         # The token outlives the account: a second call deletes nothing and fails nothing.
         self.assertEqual(self.call(mine, "select public.app_delete_everything()"), {"deleted": True})
         self.assertEqual(self.rows_of(other), before)

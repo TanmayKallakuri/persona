@@ -256,12 +256,14 @@ test('the waiting sign comes in late, so a quick start shows nothing, and stops 
   // It starts clear and in the middle of the screen. Only after 400 ms does it fade in.
   expect(box).toHaveStyle({ opacity: 0, flex: 1, alignItems: 'center', justifyContent: 'center' });
   expect(screen.getByLabelText('Opening Persona')).toHaveProp('color', colors.dim);
-  expect(timing).toHaveBeenCalledTimes(1);
-  expect(timing.mock.calls[0][1]).toEqual({ toValue: 1, duration: 200, delay: 400, useNativeDriver: true });
-  expect(stops[0]).not.toHaveBeenCalled();
+  // The lights behind the screen drift on timers of their own. The sign's is the one that waits.
+  const late = timing.mock.calls.map(([, config]) => config).filter((config) => config.delay === 400);
+  expect(late).toEqual([{ toValue: 1, duration: 200, delay: 400, useNativeDriver: true }]);
+  const signs = timing.mock.calls.findIndex(([, config]) => config.delay === 400);
+  expect(stops[signs]).not.toHaveBeenCalled();
   await act(async () => finish({ data: { session: SESSION }, error: null }));
   expect(screen.queryByLabelText('Opening Persona')).toBeNull();
-  expect(stops[0]).toHaveBeenCalledTimes(1);
+  expect(stops[signs]).toHaveBeenCalledTimes(1);
 });
 
 test('trying again keeps the sentence on the screen, with a busy button, while the phone is asked', async () => {
@@ -512,6 +514,35 @@ test('a new account started while the old sign-out is still running keeps its sc
   expect(client.auth.signInAnonymously).toHaveBeenCalledTimes(1);
 });
 
+test('the chat comes when a dream is running, stays after it ends, and goes with the account', async () => {
+  const { client, tell } = setUp();
+  const dream = (status: string) => ({
+    data: { ...STATE, dream: { status, started_at: null, finished_at: null, sites: 1, sites_read: 0, items_kept: 0 } },
+    error: null,
+  });
+  // A dream that ended before the app was opened brings no chat.
+  client.rpc.mockResolvedValueOnce(dream('finished'));
+  await render(<App />);
+  expect(screen.getAllByRole('tab').map((tab) => within(tab).getByText(/./).props.children)).toEqual(['Home', 'Account']);
+  expect(screen.queryByRole('tab', { name: 'Chat' })).toBeNull();
+  // The next look finds a dream running: the chat is there, between the two.
+  client.rpc.mockResolvedValueOnce(dream('open'));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Home' }));
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Chat' })).toBeOnTheScreen());
+  expect(screen.getAllByRole('tab')).toHaveLength(3);
+  // The dream ends. The chat stays while the app is open.
+  client.rpc.mockResolvedValueOnce(dream('finished'));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
+  await fireEvent.press(screen.getByRole('tab', { name: 'Home' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Start dreaming' })).toBeOnTheScreen());
+  expect(screen.getByRole('tab', { name: 'Chat' })).toBeOnTheScreen();
+  // The session goes: the chat goes with it, and a new session starts without one.
+  await act(async () => tell(null));
+  await act(async () => tell(SESSION));
+  expect(screen.queryByRole('tab', { name: 'Chat' })).toBeNull();
+});
+
 test('the open tab says it is selected and the other does not, before and after switching', async () => {
   setUp();
   await render(<App />);
@@ -525,21 +556,36 @@ test('the open tab says it is selected and the other does not, before and after 
   expect(screen.getByRole('tab', { name: 'Account' })).not.toBeSelected();
 });
 
-test('the open tab is marked by a line and a colour, and the other tab keeps the room for the line', async () => {
+test('the open tab is tinted, a lighter pill slides to it, and each tab is a symbol over its word', async () => {
+  const spring = jest.spyOn(Animated, 'spring');
   setUp();
   await render(<App />);
+  /** Where the pill was last sent: the number of the tab it slides to. */
+  const sentTo = () => spring.mock.calls.map(([, config]) => config.toValue).at(-1);
   const shown = (name: string, on: boolean) => {
     const tab = screen.getByRole('tab', { name });
-    expect(tab).toHaveStyle({ minHeight: CONTROL_HEIGHT, borderTopWidth: 2, borderTopColor: on ? colors.accent : 'transparent' });
+    // Every tab is as wide as the next, so the pill fits each.
+    expect(tab).toHaveStyle({ width: 92 });
     const label = within(tab).getByText(name);
-    expect(label).toHaveStyle({ ...type.body, fontWeight: '600', color: on ? colors.accent : colors.dim });
-    expect(label).toHaveProp('maxFontSizeMultiplier', 3);
+    expect(label).toHaveStyle({ ...type.tiny, fontWeight: '600', color: on ? colors.accent : colors.text });
+    // The bar is a fixed height: its words grow a little and no further.
+    expect(label).toHaveProp('maxFontSizeMultiplier', 1.5);
+    // The symbol comes first and takes the colour of the word.
+    const [symbol] = tab.children;
+    expect(typeof symbol === 'string' ? {} : symbol.props).toMatchObject({ tintColor: on ? colors.accent : colors.text });
   };
+  const pill = screen.getByTestId('tab-pill', { includeHiddenElements: true });
+  expect(pill).toHaveStyle({ position: 'absolute', width: 92, backgroundColor: 'rgba(255, 255, 255, 0.14)' });
+  // It is not in the finger's way.
+  expect(pill).toHaveProp('pointerEvents', 'none');
+  expect(sentTo()).toBe(0);
   shown('Home', true);
   shown('Account', false);
   await fireEvent.press(screen.getByRole('tab', { name: 'Account' }));
   shown('Home', false);
   shown('Account', true);
+  expect(sentTo()).toBe(1);
+  expect(spring.mock.calls.at(-1)?.[1]).toMatchObject({ useNativeDriver: true });
   // The two tabs are said to be one set of tabs.
   expect(screen.getByRole('tab', { name: 'Home' }).parent).toHaveProp('accessibilityRole', 'tabbar');
   expect(screen.getByRole('tab', { name: 'Account' }).parent).toBe(screen.getByRole('tab', { name: 'Home' }).parent);
