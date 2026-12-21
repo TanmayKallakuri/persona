@@ -58,6 +58,29 @@ _TYPE_JS = """(field, [value, host, port]) => {
   return 'typed';
 }"""
 
+# After the username some sites ask how to sign in before they show a password field: a
+# list of ways (a texted code, a mailed link, the password), one of them to be picked.
+# This picks the password, and only when the page leaves no doubt: exactly one choice whose
+# words name the password and nothing else that a click would start (a code, a link, a
+# reset). It ticks that one choice. It presses no button and sends nothing: with another
+# way still ticked, a button there would send a code to the person's phone.
+_CHOOSE_PASSWORD_JS = r"""([host, port]) => {
+  const here = document.location;
+  if (here.protocol !== 'https:' || here.hostname !== host || here.port !== port) return 'wrong_host';
+  const words = (radio) => {
+    const label = (radio.labels && radio.labels[0]) || radio.closest('label');
+    return ((label && label.innerText) || radio.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+  };
+  const fits = [...document.querySelectorAll('input[type="radio"]')].filter((radio) => {
+    const said = words(radio);
+    return !radio.disabled && /\bpassword\b/i.test(said)
+      && !/forgot|reset|create|change|new|code|link|text|email|sms/i.test(said);
+  });
+  if (fits.length !== 1) return 'none';
+  if (!fits[0].checked) fits[0].click();
+  return fits[0].checked ? 'chosen' : 'none';
+}"""
+
 # The type of each matched field, in the order the fields stand on the page.
 _FIELD_TYPES_JS = "fields => fields.map((field) => field.type)"
 # Is any of the visible fields a field for a one-time code.
@@ -375,6 +398,13 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace) -> str:
         if _captcha_visible(page):
             raise _Stop("captcha")
         _wait_for(page, PASSWORD_FIELD)
+        if page.locator(PASSWORD_FIELD).count() == 0:
+            # No password field: the site may be asking how to sign in first.
+            answer = page.evaluate(_CHOOSE_PASSWORD_JS, [signin_host, signin_port])
+            if answer == "wrong_host":
+                raise _Stop("signin_wrong_host")
+            if answer == "chosen":
+                _wait_for(page, PASSWORD_FIELD)
         if page.locator(PASSWORD_FIELD).count() != 1:
             raise _Stop("signin_form_unclear")
     _require_host(page, signin_host, signin_port)
