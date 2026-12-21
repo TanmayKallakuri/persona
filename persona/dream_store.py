@@ -210,12 +210,25 @@ class DreamStore:
         if reply["stored"] is not True:
             raise DreamStoreError(200, "the reply does not say the name was stored")
 
-    def signin_code_take(self, user_id: str) -> str | None:
-        """The sign-in code the user's phone forwarded, or None when none waits. The
-        backend hands a code out once. The code is never printed and is in no error: an
-        error holds the endpoint's own words."""
-        code = self._object({"op": "signin_code_take", "user_id": user_id}, "code")["code"]
+    def signin_code_want(self, connection_id: str) -> None:
+        """Tell the backend that the site asked for a code in the sign-in that is running
+        for this connection. The app then asks the user for it. Once a sign-in: the
+        backend refuses a second ask."""
+        reply = self._object({"op": "signin_code_want", "connection_id": connection_id}, "wanted")
+        if reply["wanted"] is not True:
+            raise DreamStoreError(200, "the reply does not say the code was asked for")
+
+    def signin_code_take(self, connection_id: str) -> str | None:
+        """The code the user typed into the app for this sign-in, or None while none has
+        come. The backend hands a code out once and keeps nothing of it. The code is never
+        printed and is in no error: an error holds the endpoint's own words."""
+        code = self._object({"op": "signin_code_take", "connection_id": connection_id}, "code")["code"]
         return code if isinstance(code, str) else None
+
+    def signin_code_close(self, connection_id: str) -> None:
+        """The code step of this connection's sign-in is over: the backend wipes whatever
+        is left of a code."""
+        self._object({"op": "signin_code_close", "connection_id": connection_id}, "closed")
 
     def connection_signin(
         self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None

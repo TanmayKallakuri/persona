@@ -4,14 +4,14 @@ a kept session is still signed in.
 Signing in runs in the main process with no gateway and no worker started, so no model
 call can happen while a password is typed. It types only on the host of the sign-in
 address a person saved with the login. One pass: no retry, nothing solved, and no second
-form but the one code field of step AL below.
+form but the one code field of step BR below.
 It is the welcome's step. A dream never signs in: it calls check_session, which opens one
 approved address and types nothing.
 
-Step AL: when the site answers the password with one field for a one-time code, and the
-welcome was given a way to ask for the code the user's phone forwarded (take_code), the
-code is waited for and typed once, in the same pass and on the same host. Without
-take_code, or with any other code form, the pass ends `unexpected_mfa` as before.
+Step BR: when the site answers the password with one field for a one-time code, and the
+welcome was given a code door, the backend is told, the app asks the user for the code
+they were sent, and that code is typed once, in the same pass and on the same host.
+Without a code door, or with any other code form, the pass ends `unexpected_mfa` as before.
 
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, NamedTuple
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
@@ -42,9 +42,10 @@ SETTLE_WAIT_MS = 15_000
 ANSWER_WAIT_MS = 15_000  # how long the site has to answer the password
 ANSWER_LOOK_MS = 250
 ADDRESS_CHARS = 300
-# A forwarded code is asked for every five seconds until two minutes have passed by the
-# clock. An ask that hangs uses up the time too, so the wait cannot outlast the welcome.
-CODE_WAIT_SECONDS = 120
+# The code the user types into the app is asked for every five seconds until three minutes
+# have passed by the clock: the backend takes a code for that long after the ask. An ask
+# that hangs uses up the time too, so the wait cannot outlast the welcome.
+CODE_WAIT_SECONDS = 180
 CODE_ASK_MS = 5_000
 _CODE = re.compile(r"[0-9]{4,8}")
 
@@ -97,16 +98,21 @@ _CHOOSE_PASSWORD_JS = r"""([host, port]) => {
 # The type of each matched field, in the order the fields stand on the page.
 _FIELD_TYPES_JS = "fields => fields.map((field) => field.type)"
 # For each visible field, in page order: 0 when it is no field for a one-time code, 2 when
-# it plainly is one (the browser's own autocomplete name, or a name or id that is nothing
-# but a code's name), 1 when its name or id only holds such a word (promoCode, postcode).
+# it plainly is one (a field for text with the browser's own autocomplete name, or with a
+# name or id that is nothing but a sign-in code's name), 1 when its name or id only holds
+# such a word (promoCode, postcode) or it is no field for text (a choice between ways).
 # Any field above 0 ends a pass that cannot type a code. A code is typed only into a 2.
+# A card's security code is no sign-in code: it is a 1.
 _CODE_FIELDS_JS = r"""fields => fields.map((field) => {
   const autocomplete = (field.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/);
-  const exact = /^(otp|totp|code|one[-_]?time[-_]?code|(verification|security|sms|mfa)[-_]?code)$/i;
+  const kinds = '(otp|verification|verify|sms|mfa|email|auth|two[-_]?factor|2fa|tfa)';
+  const exact = new RegExp(`^(otp|totp|code|passcode|one[-_]?time[-_]?(pass)?code|${kinds}[-_]?(pass)?code)$`, 'i');
   const loose = /otp|code|verification/i;
   const names = [field.name || '', field.id || ''];
-  if (autocomplete.includes('one-time-code') || names.some((name) => exact.test(name))) return 2;
-  return names.some((name) => loose.test(name)) ? 1 : 0;
+  const takesText = ['text', 'tel', 'number', ''].includes((field.getAttribute('type') || '').toLowerCase());
+  const named = autocomplete.includes('one-time-code') || names.some((name) => exact.test(name));
+  if (named && takesText) return 2;
+  return named || names.some((name) => loose.test(name)) ? 1 : 0;
 })"""
 CODE_FIELD = 2
 
@@ -140,6 +146,11 @@ class _Trace:
         self._tool = tool
         self._args = {} if address is None else {"url": _without_query(address)}
         self._started = time.monotonic()
+
+    def note(self, key: str, value: str) -> None:
+        """Add a few words to the open step. Never anything a page showed or a person typed."""
+        if self._tool:
+            self._args[key] = value
 
     def end(self, reason_code: str | None = None) -> None:
         """Close the open step: allowed, or stopped with a reason code."""
@@ -213,8 +224,10 @@ def _now_ms() -> float:
     return time.monotonic() * 1000
 
 
-def _wait_for_answer(page, pressed_at: str) -> bool:
+def _wait_for_answer(page, pressed_at: str, code_sent: bool = False) -> bool:
     """After Enter in the password field: look at the page until the site has answered.
+    With code_sent, after Enter in the code field: the answer is there once the code field
+    is gone, the page has left `pressed_at` or a CAPTCHA shows.
     The last look starts ANSWER_WAIT_MS after the first at the latest, however long a look
     takes. Returns whether the answer came after the first look.
 
@@ -227,12 +240,19 @@ def _wait_for_answer(page, pressed_at: str) -> bool:
     first = True
     while True:
         try:
-            answered = bool(
-                page.locator(PASSWORD_FIELD).count() == 0
-                or _address_for_trace(page) != pressed_at
-                or any(_code_fields(page))
-                or _captcha_visible(page)
-            )
+            if code_sent:
+                answered = bool(
+                    CODE_FIELD not in _code_fields(page)
+                    or _address_for_trace(page) != pressed_at
+                    or _captcha_visible(page)
+                )
+            else:
+                answered = bool(
+                    page.locator(PASSWORD_FIELD).count() == 0
+                    or _address_for_trace(page) != pressed_at
+                    or any(_code_fields(page))
+                    or _captcha_visible(page)
+                )
         except PlaywrightError:
             answered = False  # a page on its way to another cannot be looked at yet
         if answered:
@@ -286,23 +306,51 @@ def _code_fields(page) -> list[int]:
     return [int(flag) for flag in page.locator(VISIBLE_INPUTS).evaluate_all(_CODE_FIELDS_JS)]
 
 
-def _forwarded_code(page, take_code: Callable[[], str | None]) -> str | None:
-    """Ask for the code the user's phone forwarded until one comes or the time is up. An
-    ask that fails counts as no code yet, and its error is dropped: nothing of it is kept.
-    The time is up after two minutes of waits, or two minutes by the clock when the asks
-    themselves were slow, whichever comes first."""
-    ends = time.monotonic() + CODE_WAIT_SECONDS
-    waited_ms = 0
-    while waited_ms < CODE_WAIT_SECONDS * 1000 and time.monotonic() < ends:
+class CodeDoor(NamedTuple):
+    """How the welcome gets the code a site sent the user (step BR). `want` tells the
+    backend that the site asked, so the app shows its box. `take` gives the code the user
+    typed there, or None while none has come. `close` says the code step is over."""
+
+    want: Callable[[], object]
+    take: Callable[[], str | None]
+    close: Callable[[], object]
+
+
+def _kinds(code_fields: list[int]) -> str:
+    """What _code_fields found, for the trace: a digit for each of the first forty visible
+    fields. Nothing a page showed and nothing a person typed."""
+    return "".join(str(flag) for flag in code_fields[:40])
+
+
+def _given_code(page, door: CodeDoor) -> str | None:
+    """Tell the backend that the site asked for a code, then ask for the one the user
+    types into the app until it comes or the time is up. A backend that cannot be told
+    means no code can come. An ask that fails counts as no code yet, and its error is
+    dropped: nothing of it is kept. The time is up after three minutes of waits, or three
+    minutes by the clock when the asks themselves were slow, whichever comes first. The
+    code step is closed at the backend however this ends."""
+    try:
+        door.want()
+    except Exception:
+        return None
+    try:
+        ends = time.monotonic() + CODE_WAIT_SECONDS
+        waited_ms = 0
+        while waited_ms < CODE_WAIT_SECONDS * 1000 and time.monotonic() < ends:
+            try:
+                code = door.take()
+            except Exception:
+                code = None
+            if isinstance(code, str) and _CODE.fullmatch(code):
+                return code
+            page.wait_for_timeout(CODE_ASK_MS)
+            waited_ms += CODE_ASK_MS
+        return None
+    finally:
         try:
-            code = take_code()
+            door.close()
         except Exception:
-            code = None
-        if isinstance(code, str) and _CODE.fullmatch(code):
-            return code
-        page.wait_for_timeout(CODE_ASK_MS)
-        waited_ms += CODE_ASK_MS
-    return None
+            pass
 
 
 def _stayed_open(page, address: str, site_host: str) -> bool:
@@ -383,16 +431,14 @@ def check_session(page, address: str, site_host: str) -> SignInResult:
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 
 
-def sign_in(
-    page, login: Login, site_host: str, take_code: Callable[[], str | None] | None = None
-) -> SignInResult:
+def sign_in(page, login: Login, site_host: str, code_door: CodeDoor | None = None) -> SignInResult:
     """Sign the page's browser in with the login. Returns the outcome and the trace rows.
-    take_code, when given, returns the sign-in code the user's phone forwarded, or None
-    while none has come. It is asked only when the site shows one field for a code."""
+    code_door, when given, is how the code the user types into the app is asked for. It is
+    used only when the site shows one field for a code."""
     trace = _Trace(page)
     error_class = ""
     try:
-        outcome = _one_pass(page, login, site_host, trace, take_code)
+        outcome = _one_pass(page, login, site_host, trace, code_door)
     except _Stop as stop:
         outcome = str(stop)
     except Exception as error:
@@ -402,7 +448,7 @@ def sign_in(
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 
 
-def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None) -> str:
+def _one_pass(page, login: Login, site_host: str, trace: _Trace, code_door: CodeDoor | None = None) -> str:
     # 1 to 3: open the sign-in address. Nothing is typed on another host or on a block.
     trace.begin("signin_open", login.signin_url)
     signin_host = host_of(login.signin_url)
@@ -459,13 +505,6 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None)
     trace.end()
 
     trace.begin("signin_submit")
-    if take_code is not None:
-        # A code that was forwarded before this sign-in is not this sign-in's code: it is
-        # taken and dropped. A backend that cannot be asked means no code can come.
-        try:
-            take_code()
-        except Exception:
-            take_code = None
     pressed_at = _address_for_trace(page)
     password_field.press("Enter")
     _settle(page)
@@ -473,23 +512,38 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, take_code=None)
         _settle(page)  # the answer came late: its page is read once it is quiet, as above
     trace.end()
 
-    # 6: read the outcome. A site that asks for a code gets the forwarded one, once.
+    # 6: read the outcome. A site that asks for a code gets the one the user gives, once.
     trace.begin("signin_check", login.check_url)
     code_fields = _code_fields(page)
     if any(code_fields):
+        # Which kinds of field the page showed, so a code form that was not taken can be
+        # understood afterwards.
+        trace.note("fields", _kinds(code_fields))
+        # A code is typed only when the page leaves no doubt: one plain code field, no
+        # password field beside it, on the sign-in host.
         if (
-            take_code is None
+            code_door is None
             or [flag for flag in code_fields if flag] != [CODE_FIELD]
+            or page.locator(PASSWORD_FIELD).count() > 0
             or not _on_host(page.url, signin_host, signin_port)
         ):
             raise _Stop("unexpected_mfa")
         trace.begin("signin_fill_code")  # the open step is this one now
-        code = _forwarded_code(page, take_code)
+        trace.note("fields", _kinds(code_fields))
+        code = _given_code(page, code_door)
         if code is None:
             raise _Stop("signin_code_not_received")
+        # The page stood alone for up to three minutes. It is looked at again, and the
+        # code is typed only if it is the page that was there when the code was asked for.
+        _require_host(page, signin_host, signin_port)
+        if _code_fields(page) != code_fields or page.locator(PASSWORD_FIELD).count() > 0:
+            raise _Stop("signin_form_unclear")
         code_field = page.locator(VISIBLE_INPUTS).nth(code_fields.index(CODE_FIELD))
+        sent_at = _address_for_trace(page)
         _type(code_field, code, signin_host, signin_port).press("Enter")
         _settle(page)
+        if _wait_for_answer(page, sent_at, code_sent=True):
+            _settle(page)  # the answer came late: its page is read once it is quiet
         trace.end()
         trace.begin("signin_check", login.check_url)
         if CODE_FIELD in _code_fields(page):

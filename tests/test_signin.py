@@ -65,20 +65,22 @@ def screen(url, *fields, status=200, captcha=False, document=None, moving=False,
     )  # fmt: skip
 
 
+_CODE_KINDS = r"(otp|verification|verify|sms|mfa|email|auth|two[-_]?factor|2fa|tfa)"
 _EXACT_CODE_NAME = re.compile(
-    r"^(otp|totp|code|one[-_]?time[-_]?code|(verification|security|sms|mfa)[-_]?code)$", re.I
+    rf"^(otp|totp|code|passcode|one[-_]?time[-_]?(pass)?code|{_CODE_KINDS}[-_]?(pass)?code)$", re.I
 )
 
 
 def code_field_kind(item: dict) -> int:
     """What signin._CODE_FIELDS_JS answers for a field: 2, 1 or 0."""
     names = [item.get("name") or "", item.get("id") or ""]
-    if "one-time-code" in item.get("autocomplete", "").lower().split() or any(
+    named = "one-time-code" in item.get("autocomplete", "").lower().split() or any(
         _EXACT_CODE_NAME.match(name) for name in names
-    ):
+    )
+    if named and item["type"] in ("text", "tel", "number", ""):
         return 2
-    return 1 if any(word in name.lower() for name in names for word in ("otp", "code", "verification")) else 0
-
+    loose = any(word in name.lower() for name in names for word in ("otp", "code", "verification"))
+    return 1 if named or loose else 0
 
 
 class FakeHandle:
@@ -582,7 +584,11 @@ class FillerCase(unittest.TestCase):
             self.assertNotIn("model", row)
             self.assertEqual((row["tokens_in"], row["tokens_out"]), (0, 0))
             wanted = {"signin_open": SIGNIN_URL, "signin_check": CHECK_URL}.get(row["tool"])
-            self.assertEqual(row["args_redacted"], {"url": wanted} if wanted else {})
+            said = dict(row["args_redacted"])
+            if row["reason_code"] == "unexpected_mfa":
+                # A code form that was not taken: the row says which kinds of field stood there.
+                self.assertRegex(said.pop("fields"), r"^[012]+$", name)
+            self.assertEqual(said, {"url": wanted} if wanted else {})
         self.assertNotIn(MARKER, repr(result))
         self.assertNotIn(MARKER, json.dumps(result.steps))
         return page, result
@@ -868,112 +874,189 @@ def asked_for_a_code(*after_the_code, code_screen=None, **changes):
     return one_step(after_enter=[code_screen or screen(CODE_URL, CODE), *after_the_code], **changes)
 
 
-class Forwarded:
-    """take_code as the welcome gives it: each ask hands out the next answer, then None.
-    An answer that is an exception is raised."""
+class Door:
+    """The code door as the welcome gives it. Each take hands out the next answer, then
+    None. An answer that is an exception is raised. `cannot_ask`: what want raises."""
 
-    def __init__(self, *answers):
-        self.answers, self.asks = list(answers), 0
+    def __init__(self, *answers, cannot_ask=None):
+        self.answers, self.cannot_ask = list(answers), cannot_ask
+        self.wants = self.takes = self.closes = 0
 
-    def __call__(self):
-        self.asks += 1
+    def want(self):
+        self.wants += 1
+        if self.cannot_ask is not None:
+            raise self.cannot_ask
+
+    def take(self):
+        self.takes += 1
         answer = self.answers.pop(0) if self.answers else None
         if isinstance(answer, Exception):
             raise answer
         return answer
 
+    def close(self):
+        self.closes += 1
 
-class ForwardedCodeTest(unittest.TestCase):
-    """Step AL: the site asks for a code, and the one the user's phone forwarded is typed."""
+    @property
+    def door(self):
+        return signin.CodeDoor(want=self.want, take=self.take, close=self.close)
+
+    @property
+    def calls(self):
+        return (self.wants, self.takes, self.closes)
+
+
+class GivenCodeTest(unittest.TestCase):
+    """Step BR: the site asks for a code, and the one the user types into the app is typed."""
 
     def assert_no_code_in(self, result):
         self.assertNotIn(CODE_MARKER, repr(result))
         self.assertNotIn(CODE_MARKER, json.dumps(result.steps))
 
-    def test_the_forwarded_code_is_typed_once_and_the_sign_in_is_confirmed(self):
+    def test_the_code_the_user_gave_is_typed_once_and_the_sign_in_is_confirmed(self):
         page = asked_for_a_code(account())
-        # The first ask is made before Enter: a code from before this sign-in is dropped.
-        take = Forwarded("111111", None, CODE_MARKER)
-        result = sign_in(page, LOGIN, HOST, take_code=take)
+        door = Door(None, CODE_MARKER, "222222")
+        result = sign_in(page, LOGIN, HOST, code_door=door.door)
         self.assertEqual(result.outcome, SIGNED_IN)
-        self.assertEqual(take.asks, 3)
+        # Asked for once, taken when it came, closed once: before anything was typed.
+        self.assertEqual(door.calls, (1, 2, 1))
         self.assertEqual(page.typed[-1], (HOST, "text", CODE_MARKER))
-        self.assertNotIn("111111", [entry[2] for entry in page.typed])
         self.assertEqual([row["tool"] for row in result.steps], CODE_TOOLS)
         self.assertEqual([row["allowed"] for row in result.steps], [True] * 6)
-        self.assertEqual(result.steps[4]["args_redacted"], {})
+        # The trace says which kinds of field stood there, and nothing else.
+        self.assertEqual(result.steps[4]["args_redacted"], {"fields": "2"})
         self.assert_no_code_in(result)
 
-    def test_no_code_in_two_minutes_ends_the_pass_with_nothing_typed_in_the_field(self):
+    def test_no_code_in_three_minutes_ends_the_pass_with_nothing_typed_in_the_field(self):
         page = asked_for_a_code()
-        take = Forwarded()
-        result = sign_in(page, LOGIN, HOST, take_code=take)
+        door = Door()
+        result = sign_in(page, LOGIN, HOST, code_door=door.door)
         self.assertEqual(result.outcome, "signin_code_not_received")
         self.assertIn(result.outcome, REASON_CODES)
         self.assertEqual(result.danger_kind, "")
-        self.assertEqual(take.asks, 1 + 24)
-        self.assertEqual(page.waits.count(signin.CODE_ASK_MS) * signin.CODE_ASK_MS, 120_000)
+        self.assertEqual(door.calls, (1, 36, 1))
+        self.assertEqual(page.waits.count(signin.CODE_ASK_MS) * signin.CODE_ASK_MS, 180_000)
         self.assertEqual(len(page.typed), 2)  # the username and the password
         self.assertEqual(result.steps[-1]["tool"], "signin_fill_code")
         self.assertEqual(result.steps[-1]["reason_code"], "signin_code_not_received")
 
     def test_a_code_the_site_does_not_take_is_not_followed_by_a_second(self):
         page = asked_for_a_code(screen(CODE_URL, CODE))
-        take = Forwarded(None, CODE_MARKER, "222222")
-        result = sign_in(page, LOGIN, HOST, take_code=take)
+        door = Door(CODE_MARKER, "222222")
+        result = sign_in(page, LOGIN, HOST, code_door=door.door)
         self.assertEqual(result.outcome, "signin_rejected")
-        self.assertEqual(take.asks, 2)
+        self.assertEqual(door.calls, (1, 1, 1))
         self.assertEqual([entry[2] for entry in page.typed].count(CODE_MARKER), 1)
         self.assertNotIn(CHECK_URL, page.opened)
         self.assert_no_code_in(result)
 
-    def test_any_other_code_form_ends_unexpected_mfa_as_before(self):
+    def test_a_code_field_that_goes_away_late_is_not_a_rejection(self):
+        # The site takes four seconds to answer the code. The form that is still shown
+        # meanwhile is not read as a code the site refused, which would stop the site.
+        page = asked_for_a_code(screen(CODE_URL, CODE), late=[(4_000, account())])
+        door = Door(CODE_MARKER)
+        result = sign_in(page, LOGIN, HOST, code_door=door.door)
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual([entry[2] for entry in page.typed].count(CODE_MARKER), 1)
+        self.assertEqual(page.pressed[-1], (0, "Enter"))
+
+    def test_any_other_code_form_ends_unexpected_mfa_and_nobody_is_asked(self):
+        beside_a_password = screen(CODE_URL, CODE, PASSWORD)
         cases = {
-            "no way to ask": (asked_for_a_code(), None),
-            "two code fields": (asked_for_a_code(code_screen=screen(CODE_URL, CODE, CODE)), Forwarded()),
+            "no door": (asked_for_a_code(), None),
+            "two code fields": (asked_for_a_code(code_screen=screen(CODE_URL, CODE, CODE)), Door()),
             "a code form on another host": (
-                asked_for_a_code(code_screen=screen(f"{OTHER}/totp", CODE)), Forwarded()
+                asked_for_a_code(code_screen=screen(f"{OTHER}/totp", CODE)), Door()
             ),
-            "a backend that cannot be asked": (asked_for_a_code(), Forwarded(RuntimeError(CODE_MARKER))),
+            "a code field beside a password field": (asked_for_a_code(code_screen=beside_a_password), Door()),
         }  # fmt: skip
-        for name, (page, take) in cases.items():
-            result = sign_in(page, LOGIN, HOST, take_code=take)
+        for name, (page, door) in cases.items():
+            result = sign_in(page, LOGIN, HOST, code_door=None if door is None else door.door)
             self.assertEqual(result.outcome, "unexpected_mfa", name)
             self.assertEqual(len(page.typed), 2, name)
             self.assertEqual(page.waits.count(signin.CODE_ASK_MS), 0, name)
-            if take is not None:
-                self.assertEqual(take.asks, 1, name)  # only the ask before Enter
+            if door is not None:
+                self.assertEqual(door.calls, (0, 0, 0), name)  # the app never showed a box
+            # The row says which kinds of field stood there.
+            self.assertEqual(result.steps[-1]["tool"], "signin_check", name)
+            self.assertRegex(result.steps[-1]["args_redacted"]["fields"], r"^[012]+$", name)
             self.assert_no_code_in(result)
 
-    def test_a_field_whose_name_only_holds_the_word_gets_no_code(self):
-        # promoCode and postcode are no code fields: the pass ends as it did before step AL.
-        for name in ("promoCode", "postcode", "couponcode"):
-            page = asked_for_a_code(code_screen=screen(CODE_URL, {"type": "text", "name": name}))
-            take = Forwarded(None, CODE_MARKER)
-            result = sign_in(page, LOGIN, HOST, take_code=take)
-            self.assertEqual(result.outcome, "unexpected_mfa", name)
-            self.assertEqual((len(page.typed), take.asks), (2, 1), name)
+    def test_a_field_that_is_no_plain_sign_in_code_field_gets_no_code(self):
+        # promoCode and postcode only hold the word. A card's security code is no sign-in
+        # code. A choice between ways is no field for text.
+        fields = [{"type": "text", "name": name} for name in ("promoCode", "postcode", "couponcode", "securityCode", "security_code")]
+        fields.append({"type": "radio", "name": "code"})
+        for field in fields:
+            page = asked_for_a_code(code_screen=screen(CODE_URL, field))
+            door = Door(CODE_MARKER)
+            result = sign_in(page, LOGIN, HOST, code_door=door.door)
+            self.assertEqual(result.outcome, "unexpected_mfa", field)
+            self.assertEqual((len(page.typed), door.calls), (2, (0, 0, 0)), field)
+            self.assertEqual(result.steps[-1]["args_redacted"]["fields"], "1", field)
+
+    def test_the_names_real_code_fields_carry_are_taken(self):
+        for name in ("otp", "code", "verificationCode", "verification_code", "smsCode", "mfa-code", "otpCode", "passcode", "oneTimePasscode", "twoFactorCode", "emailCode"):
+            page = asked_for_a_code(account(), code_screen=screen(CODE_URL, {"type": "tel", "name": name}))
+            door = Door(CODE_MARKER)
+            result = sign_in(page, LOGIN, HOST, code_door=door.door)
+            self.assertEqual(result.outcome, SIGNED_IN, name)
+            self.assertEqual(page.typed[-1], (HOST, "tel", CODE_MARKER), name)
+
+    def test_a_backend_that_cannot_be_told_means_no_code_and_no_stop(self):
+        page = asked_for_a_code()
+        door = Door(CODE_MARKER, cannot_ask=RuntimeError(CODE_MARKER))
+        result = sign_in(page, LOGIN, HOST, code_door=door.door)
+        self.assertEqual((result.outcome, result.danger_kind), ("signin_code_not_received", ""))
+        self.assertEqual(door.calls, (1, 0, 0))
+        self.assertEqual(len(page.typed), 2)
+        self.assertEqual(page.waits.count(signin.CODE_ASK_MS), 0)
+        self.assert_no_code_in(result)
+
+    def test_a_page_that_changed_while_the_code_was_waited_for_gets_no_code(self):
+        # Twelve seconds into the wait the page shows something else in the code field's
+        # place. The code comes after that, and is not typed.
+        changes = {
+            "another field in its place": screen(CODE_URL, {"type": "text", "name": "search"}),
+            "a second field beside it": screen(CODE_URL, {"type": "text", "name": "search"}, CODE),
+            "a password field beside it": screen(CODE_URL, CODE, PASSWORD),
+        }
+        for name, changed in changes.items():
+            page = asked_for_a_code(late=[(12_000, changed)])
+            door = Door(None, None, None, None, CODE_MARKER)
+            result = sign_in(page, LOGIN, HOST, code_door=door.door)
+            self.assertEqual(result.outcome, "signin_form_unclear", name)
+            self.assertEqual(len(page.typed), 2, name)
+            self.assertEqual(door.calls, (1, 5, 1), name)
+            self.assert_no_code_in(result)
 
     def test_slow_asks_end_the_wait_by_the_clock(self):
-        # Each ask takes 50 seconds of the made-up clock: the wait ends after three, not 24.
+        # Each ask takes 50 seconds of the made-up clock: the wait ends after a few, not 36.
         page = asked_for_a_code()
-        take = Forwarded()
+        door = Door()
         ticks = iter(range(0, 10_000, 25))
         with mock.patch.object(signin.time, "monotonic", lambda: next(ticks)):
-            result = sign_in(page, LOGIN, HOST, take_code=take)
+            result = sign_in(page, LOGIN, HOST, code_door=door.door)
         self.assertEqual(result.outcome, "signin_code_not_received")
-        self.assertLess(take.asks, 1 + 24)
+        self.assertLess(door.takes, 36)
+        self.assertEqual(door.closes, 1)
 
     def test_an_ask_that_fails_and_a_value_that_is_no_code_count_as_no_code_yet(self):
         page = asked_for_a_code(account())
-        take = Forwarded(None, RuntimeError("made-up"), "12", "abc123", CODE_MARKER)
-        result = sign_in(page, LOGIN, HOST, take_code=take)
+        door = Door(RuntimeError("made-up"), "12", "abc123", CODE_MARKER)
+        result = sign_in(page, LOGIN, HOST, code_door=door.door)
         self.assertEqual(result.outcome, SIGNED_IN)
         self.assertEqual([entry[2] for entry in page.typed][2:], [CODE_MARKER])
 
+    def test_a_close_that_fails_changes_nothing(self):
+        page = asked_for_a_code(account())
+        door = Door(CODE_MARKER)
+        failing = signin.CodeDoor(want=door.want, take=door.take, close=mock.Mock(side_effect=RuntimeError("made-up")))
+        self.assertEqual(sign_in(page, LOGIN, HOST, code_door=failing).outcome, SIGNED_IN)
+
     def test_an_error_while_the_code_is_typed_keeps_only_its_class_name(self):
         page = asked_for_a_code(raise_on_type="text")  # the browser's error quotes the code
-        result = sign_in(page, LOGIN, HOST, take_code=Forwarded(None, CODE_MARKER))
+        result = sign_in(page, LOGIN, HOST, code_door=Door(CODE_MARKER).door)
         self.assertEqual((result.outcome, result.error_class), ("signin_error", "RuntimeError"))
         self.assert_no_code_in(result)
 

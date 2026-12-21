@@ -1,4 +1,4 @@
-/** The app's door: the nine backend functions a signed-in user may call, and the chat.
+/** The app's door: the ten backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -12,7 +12,9 @@ export type SiteStatus =
   | 'signed_in'
   | 'needs_sign_in'
   | 'unknown';
-export type Site = { site: string; status: SiteStatus; paused: boolean };
+/** `codeWanted`: the site asked for a code in the sign-in that is running, and the user
+ * has not given one yet. */
+export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
 export type ReadName = 'calendar' | 'mail' | 'bank' | 'traits';
@@ -65,6 +67,7 @@ export type DoorCode =
   | 'no_dream_yet'
   | 'chat_cap_reached'
   | 'chat_failed'
+  | 'code_not_taken'
   | 'offline'
   | 'unknown';
 
@@ -75,7 +78,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_skip_dream';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_skip_dream' | 'app_signin_code';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -106,6 +109,15 @@ export const RETURN_TO = /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost):
 /** Where Plaid's page comes back to: the app's own address, never a web page. */
 export const BANK_RETURN_TO = /^(persona:\/\/bank|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/bank)$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+/** A sign-in code as a site sends it: four to eight digits. */
+const SIGNIN_CODE = /^[0-9]{4,8}$/;
+
+/** What the user typed, as the digits of a code: a text shows "123 456" or "123-456". Null:
+ * it is no code. */
+export function signinCodeOf(typed: string): string | null {
+  const digits = typed.replace(/[\s-]/g, '');
+  return SIGNIN_CODE.test(digits) ? digits : null;
+}
 
 // The backend answers 401 to a call that came with no usable sign-in: no token, or one
 // that is expired or not valid. These are its codes for a token it did not take. A
@@ -227,12 +239,13 @@ export function parseState(value: unknown): State {
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
-    const { site, status, paused } = entry as Record<string, unknown>;
+    const { site, status, paused, code_wanted } = entry as Record<string, unknown>;
     if (typeof site !== 'string' || !SITE_KEY.test(site)) continue;
     sites.push({
       site,
       status: typeof status === 'string' && SITE_STATUSES.includes(status) ? (status as SiteStatus) : 'unknown',
       paused: paused === true,
+      ...(code_wanted === true ? { codeWanted: true } : {}),
     });
   }
   let dream: Dream | null = null;
@@ -255,6 +268,9 @@ export function parseState(value: unknown): State {
 export type Door = {
   state(): Promise<State>;
   connect(site: string): Promise<void>;
+  /** Give the code a site sent the user, for the sign-in that is waiting for it. True: it
+   * was taken. One code a sign-in: what is no code is never sent. */
+  signinCode(site: string, typed: string): Promise<boolean>;
   startDream(): Promise<State>;
   /** End the dream that is running. For a test account only: the backend refuses any other. */
   skipDream(): Promise<State>;
@@ -295,6 +311,12 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     async connect(site) {
       if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
       await call('app_connect', { p_site: site });
+    },
+    async signinCode(site, typed) {
+      const code = signinCodeOf(typed);
+      if (!SITE_KEY.test(site) || code === null) return false;
+      const reply = await call('app_signin_code', { p_site: site, p_code: code });
+      return typeof reply === 'object' && reply !== null && (reply as { taken?: unknown }).taken === true;
     },
     async startDream() {
       return parseState(await call('app_start_dream'));

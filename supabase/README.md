@@ -588,6 +588,8 @@ After the migration was applied: the six function bodies in the database match t
 - The functions are deployed from the repo's files with the Supabase CLI, not pasted: `supabase functions deploy <name> --project-ref <ref> --no-verify-jwt --use-api`.
 - One exception: versions 6 and 7 of `dream` (15 December 2026: the ops `claim` and `connection_signin_started`, then `connection_account_name`) were deployed through the Supabase connector from the text of `supabase/functions/dream/index.ts`, because no machine with the CLI was at hand. JWT checking is off as before. The first deploy from the CLI replaces it with the file itself.
 
+A sign-in code the user types into the app (step BR, `PENDING_step_br_signin_code.sql`, NOT applied): the table `signin_codes` (one row for a connection: when the welcome asked, the code until it is taken, when it was given and taken), `signin_code_want`, `signin_code_take` and `signin_code_close` for the pipeline (ops of the same names in the `dream` function, by connection id), and `app_signin_code(p_site, p_code)`, the tenth `app_` function. `app_state` is replaced with one more key for a site, `code_wanted`. Order to go live: apply the migration, deploy `dream`, deploy Modal, ship the app. Until `dream` is redeployed the welcome's ask fails and a code step ends `signin_code_not_received`. An app from before this step ignores `code_wanted`.
+
 ## Deployment notes
 
 - All three functions are deployed with platform JWT checking off, because each checks `x-ingest-token` itself.

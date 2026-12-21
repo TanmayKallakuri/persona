@@ -1,8 +1,9 @@
 # Persona: rules for coding agents
 1. Never commit, print or log API keys, passwords, cookies or verification codes. `.env` and
-   `*.csv` stay git-ignored. One code is stored: a sign-in code a user's phone forwards is
-   kept in `signin_codes`, the code alone and never its message, until the welcome takes
-   it. It is never handed out more than five minutes after it came.
+   `*.csv` stay git-ignored. One code is stored: the sign-in code a user types into the app
+   for a site that asked for one is kept in `signin_codes`, the code alone, until the
+   welcome takes it. It is wiped as it is handed out, and is never handed out more than
+   five minutes after the site asked.
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
    run stops.
@@ -24,9 +25,11 @@
     `scripts/set_login.py` or `deploy/logins_from_csv.py`, never pipe input into them, never
     open a file of saved passwords, and never read a password from the login store.
     When the site answers the password with one field for a one-time code, the welcome
-    types the code the user's phone forwarded, once, by code, on that same host. A code
-    is never printed, logged, put in an error or passed to a model. Any other code form
-    ends the sign-in.
+    tells the backend, the app asks the user for the code they were sent, and the welcome
+    types that code, once, by code, on that same host. The user gives it by their own
+    hand, for that one sign-in: nothing is forwarded from a phone, and no message or mail
+    is read for a code. A code is never printed, logged, put in an error or passed to a
+    model. Any other code form ends the sign-in.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
@@ -59,16 +62,19 @@
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code. The code step of rule 10 is part of that one pass: a code the site
-    does not take is not followed by a second. The user asks for a new sign-in from the app, with a tap on that
-    site: that is one new pass, by the welcome, into the same profile.
-16. The phone app reaches the backend only as the signed-in user, through the nine `app_`
-    functions and the `chat` function. It never holds the ingest token, and neither an
+    does not take is not followed by a second. The user asks for a new sign-in from the
+    app, with a tap on that site: that is one new pass, by the welcome, into the same
+    profile.
+16. The phone app reaches the backend only as the signed-in user, through the ten `app_`
+    functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
+    sent the user, for a sign-in of their own that is waiting for it, and tells the app
+    only whether it was taken. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
     given no direct read of any table. A test account is one a founder named in
     `test_users`: only it starts a dream more than once a day, and only it may end its
     own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    nine `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    ten `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. New libraries have to be ones Expo Go includes. The two backend addresses
