@@ -399,6 +399,52 @@ describe('a sign-in code', () => {
   });
 });
 
+describe('a sign-in the user does themselves', () => {
+  const PAGE = 'https://kernel.invalid/live/view?token=made-up';
+
+  test('the state says which site\u2019s page waits, and says nothing where none does', () => {
+    const state = parseState({
+      sites: [
+        { site: 'bestbuy', status: 'new', paused: false, view_wanted: true },
+        { site: 'ebay', status: 'new', paused: false, view_wanted: false },
+        { site: 'target', status: 'new', paused: false, view_wanted: 1 },
+      ],
+      dream: null,
+    });
+    expect(state.sites.map((site) => site.viewWanted)).toEqual([true, undefined, undefined]);
+  });
+
+  test('the address is asked for by site and given only when it is an https address on one line', async () => {
+    const rpc = jest.fn(async () => ({ data: { url: PAGE }, error: null }));
+    await expect(makeDoor(rpc).signinView('bestbuy')).resolves.toBe(PAGE);
+    expect(rpc).toHaveBeenCalledWith('app_signin_view', { p_site: 'bestbuy' });
+    for (const url of [null, '', 'http://kernel.invalid/live', 'javascript:alert(1)', `${PAGE}\nhttps://other.invalid/`, 5, `https://${'a'.repeat(2000)}`]) {
+      const other = jest.fn(async () => ({ data: { url }, error: null }));
+      await expect(makeDoor(other).signinView('bestbuy')).resolves.toBeNull();
+    }
+    for (const data of [null, {}, 'https://kernel.invalid/live']) {
+      const other = jest.fn(async () => ({ data, error: null }));
+      await expect(makeDoor(other).signinView('bestbuy')).resolves.toBeNull();
+    }
+  });
+
+  test('being back is said by site, and what is no site is sent nowhere', async () => {
+    const rpc = jest.fn(async () => ({ data: { done: true }, error: null }));
+    await makeDoor(rpc).signinDone('bestbuy');
+    expect(rpc).toHaveBeenCalledWith('app_signin_done', { p_site: 'bestbuy' });
+    const none = jest.fn(async () => ({ data: null, error: null }));
+    await makeDoor(none).signinDone('Best Buy');
+    await expect(makeDoor(none).signinView('Best Buy')).resolves.toBeNull();
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  test('a refusal of the backend keeps its own code', async () => {
+    const rpc = jest.fn(async () => ({ data: null, error: { message: 'sign in first' }, status: 400 }));
+    await expect(makeDoor(rpc).signinView('bestbuy')).rejects.toMatchObject({ code: 'sign_in_first' });
+    await expect(makeDoor(rpc).signinDone('bestbuy')).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+});
+
 describe('a bank', () => {
   const STATE = 'c'.repeat(64);
   const BACK = 'exp://127.0.0.1:8081/--/bank';

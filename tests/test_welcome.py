@@ -37,6 +37,10 @@ CONNECTION = "77777777-2222-4333-8444-555555555555"
 PROFILE = "persona-" + "6a7b" * 8
 RUN = "99999999-2222-4333-8444-555555555555"
 GIVEN = "482913"  # a sign-in code the user typed into the app
+# For a site the person signs in to themselves: the address Kernel gives for the browser,
+# and the site's two addresses.
+VIEW_URL = "https://made-up.invalid/live/view?token=FAKE-VIEW-TOKEN"
+PERSON_PAGES = ("https://practicesoftwaretesting.com/auth/login", "https://practicesoftwaretesting.com/account")
 LOGIN = Login(
     username=USERNAME,
     password=MARKER,
@@ -181,6 +185,15 @@ class WelcomeCase(unittest.TestCase):
             if self.echo and reply.get("started") is True:
                 reply["claim"] = self.echo(body.get("claim"))  # the backend gives back the claim it checked
             return self.start_reply[0], json.dumps(reply)
+        if body["op"] in ("signin_view_put", "signin_view_done", "signin_view_close"):
+            # Asked by the person's sign-in, for the welcome's own connection. The address
+            # goes with the put and with nothing else.
+            wanted = {"op": body["op"], "connection_id": CONNECTION}
+            if body["op"] == "signin_view_put":
+                wanted["url"] = VIEW_URL
+            self.assertEqual(body, wanted)
+            replies = {"signin_view_put": {"put": True}, "signin_view_done": {"done": True}, "signin_view_close": {"closed": True}}
+            return 200, json.dumps(replies[body["op"]])
         if body["op"] in ("signin_code_want", "signin_code_take", "signin_code_close"):
             # Asked by the sign-in, for the welcome's own connection and nobody else's.
             self.assertEqual(body, {"op": body["op"], "connection_id": CONNECTION})
@@ -209,8 +222,9 @@ class WelcomeCase(unittest.TestCase):
         return 200, json.dumps(reply)
 
     @contextlib.contextmanager
-    def browser(self, *arguments):
+    def browser(self, *arguments, **keywords):
         self.browser_calls.append(arguments)
+        self.browser_asked = keywords  # how the newest browser was asked for
         if not self.restricted:
             raise BrowserNotRestricted(what=self.not_confirmed)
         self.events.append("browser started")
@@ -218,6 +232,10 @@ class WelcomeCase(unittest.TestCase):
 
         class Restricted:
             cdp_url = CDP_URL
+
+            def show(self, seconds):
+                case.events.append(f"browser shown for {seconds} seconds")
+                return VIEW_URL
 
             def keep(self, profile_name):
                 # The save restarts the browser: Playwright has to be gone by now. The
@@ -286,11 +304,22 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
+    def person_signin(self, page, signin_url, check_url, site_host, view):
+        """The made-up sign-in by the person: it uses the door the way the real one does."""
+        self.assertIs(page, self.tab)
+        self.assertEqual((signin_url, check_url, site_host), (*PERSON_PAGES, SITE_HOST))
+        self.events.append("person's sign-in")
+        view.open()
+        self.person_done = view.done()
+        view.close()
+        return self.signed
+
     def welcome(self, logins=None) -> int:
         return run_welcome(
             CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
             out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
+            person_signin=self.person_signin,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -825,6 +854,60 @@ class WelcomeTest(WelcomeCase):
     def test_a_sign_in_that_meets_no_code_step_asks_the_backend_for_nothing(self):
         self.assertEqual(self.welcome(), 0)
         self.assertEqual([body for body in self.calls if body["op"].startswith("signin_code_")], [])
+        # A site whose login is typed gets a browser with no screen, and nobody is let in.
+        self.assertEqual(self.browser_asked, {})
+        self.assertNotIn("person's sign-in", self.events)
+        self.assertEqual([body for body in self.calls if body["op"].startswith("signin_view_")], [])
+
+    def test_on_a_site_the_person_signs_in_to_nothing_is_typed_and_no_login_is_read(self):
+        """Step BS. The browser has a screen, its address goes from Kernel to the backend
+        for that one connection, and the session is kept as after any sign-in."""
+
+        class NoLogins:
+            def get(self, site):
+                raise AssertionError("a login was read for a site the person signs in to")
+
+        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
+            self.assertEqual(self.welcome(NoLogins()), 0)
+        self.assertEqual(self.browser_asked, {"shown": True})
+        self.assertNotIn("sign-in", self.events)  # the sign-in that types was not run
+        self.assertIn("person's sign-in", self.events)
+        self.assertLess(self.events.index("start marked"), self.events.index("person's sign-in"))
+        self.assertIn("browser shown for 480 seconds", self.events)
+        self.assertIs(self.person_done, True)
+        self.assertEqual(
+            [body["op"] for body in self.calls if body["op"].startswith("signin_view_")],
+            ["signin_view_put", "signin_view_done", "signin_view_close"],
+        )
+        # Kept and recorded like any sign-in the site confirmed.
+        self.assertEqual(self.kept, [PROFILE])
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["signed_in"])
+        # The address is in nothing the welcome prints, and in nothing it sends but the put.
+        self.assertNotIn("FAKE-VIEW-TOKEN", "\n".join(self.printed))
+        others = [body for body in self.calls if body["op"] != "signin_view_put"]
+        self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
+
+    def test_a_persons_sign_in_that_did_not_end_signed_in_keeps_nothing_and_is_recorded(self):
+        for outcome in ("user_signin_not_finished", "user_signin_not_confirmed", "signin_view_failed", "user_signin_error"):
+            self.setUp()
+            self.signed = SimpleNamespace(outcome=outcome, steps=[])
+            with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
+                self.assertEqual(self.welcome(), 1, outcome)
+            self.assertEqual(self.kept, [], outcome)
+            self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
+
+    def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
+        def dropping(page, signin_url, check_url, site_host, view):
+            raise BrowserConnectError("Could not connect to the Kernel browser.")
+
+        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
+            code = run_welcome(
+                CONFIG, self.store, self.logins, USER, SITE, browser=self.browser, page=self.page,
+                signin=self.signin, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
+                person_signin=dropping,
+            )  # fmt: skip
+        self.assertEqual(code, 1)
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["user_signin_error"])
 
     def test_a_result_the_backend_refuses_is_said_plainly(self):
         self.signin_status = 400
@@ -874,6 +957,24 @@ class ConnectionOpsTest(unittest.TestCase):
             with self.assertRaises(DreamStoreError) as raised:
                 self.store(status, reply)[0].signin_code_take(CONNECTION)
             self.assertNotIn(GIVEN, str(raised.exception))
+
+    def test_the_address_of_a_shown_browser_is_put_asked_about_and_closed_for_one_connection(self):
+        store, calls = self.store(200, {"put": True})
+        store.signin_view_put(CONNECTION, VIEW_URL)
+        self.assertEqual(calls, [{"op": "signin_view_put", "connection_id": CONNECTION, "url": VIEW_URL}])
+        # A reply that does not say the address was taken is no put, and no error holds the address.
+        for status, reply in ((200, {"put": False}), (200, {}), (400, {"error": "this sign-in has shown its page already"})):
+            with self.assertRaises(DreamStoreError) as raised:
+                self.store(status, reply)[0].signin_view_put(CONNECTION, VIEW_URL)
+            self.assertNotIn("FAKE-VIEW-TOKEN", str(raised.exception))
+        store, calls = self.store(200, {"done": True})
+        self.assertIs(store.signin_view_done(CONNECTION), True)
+        self.assertEqual(calls, [{"op": "signin_view_done", "connection_id": CONNECTION}])
+        for reply in ({"done": False}, {"done": "yes"}, {"done": 1}):
+            self.assertIs(self.store(200, reply)[0].signin_view_done(CONNECTION), False)
+        store, calls = self.store(200, {"closed": True})
+        store.signin_view_close(CONNECTION)
+        self.assertEqual(calls, [{"op": "signin_view_close", "connection_id": CONNECTION}])
 
     def test_the_code_step_is_asked_for_and_closed_for_one_connection(self):
         store, calls = self.store(200, {"wanted": True})

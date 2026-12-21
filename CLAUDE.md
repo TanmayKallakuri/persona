@@ -30,6 +30,15 @@
     hand, for that one sign-in: nothing is forwarded from a phone, and no message or mail
     is read for a code. A code is never printed, logged, put in an error or passed to a
     model. Any other code form ends the sign-in.
+    On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`:
+    a real site belongs there) the welcome types nothing, and no login is saved or read
+    for the site. It opens the site's own sign-in page in its browser, Kernel gives an
+    address at which that browser can be used for a few minutes, and the app opens that
+    address for the signed-in user whose connection it is. The person signs in there by
+    their own hand, and what the site asks of them is theirs to answer. The welcome waits,
+    looks at no field meanwhile, and then opens the check address. The address is a key
+    to that browser while it lasts: it is never printed, logged or put in an error, it
+    goes to that one user, and the backend wipes it when the wait ends.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
@@ -41,7 +50,8 @@
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
-    Rule 3 stands.
+    Rule 3 stands. A browser a person is let into (rule 10) is as restricted and is
+    confirmed the same way. It has a screen, because Kernel shows no other.
 12. While a signed-in page is read, the page block is on: a second connection from the main
     process fails every request that is not GET, HEAD or OPTIONS. In a reading job it is
     set before any page is opened. If it cannot be set, or is not in place when the read
@@ -64,23 +74,28 @@
     repeated by code. The code step of rule 10 is part of that one pass: a code the site
     does not take is not followed by a second. The user asks for a new sign-in from the
     app, with a tap on that site: that is one new pass, by the welcome, into the same
-    profile.
-16. The phone app reaches the backend only as the signed-in user, through the ten `app_`
+    profile. A sign-in the person was to do themselves and that did not end signed in may
+    be asked for again by that person from the app: Persona typed nothing in it.
+16. The phone app reaches the backend only as the signed-in user, through the twelve `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app
-    only whether it was taken. It never holds the ingest token, and neither an
+    only whether it was taken. The eleventh, `app_signin_view`, hands the user the
+    address of a site's sign-in page that waits for them, and the twelfth,
+    `app_signin_done`, takes their word that they are back from it. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
     given no direct read of any table. A test account is one a founder named in
     `test_users`: only it starts a dream more than once a day, and only it may end its
     own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    ten `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    twelve `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. New libraries have to be ones Expo Go includes. The two backend addresses
     the app opens outside the door are the start of Google sign-in (`src/google.ts`) and
     the start of a bank connection (`src/bank.ts`), in the system browser and never in a
-    view of its own.
+    view of its own. The one other address it opens is a site's own sign-in page that the
+    backend's browser shows (`src/site.ts`): handed out by `app_signin_view`, opened in
+    the system browser, and never kept or written into the app.
 18. Google is connected only on Google's own sign-in page. Persona never sees or types a
     Google password, and no browser of the pipeline signs in to Google. The code is
     traded for tokens in the `google` function. The refresh token is kept only in the

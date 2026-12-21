@@ -42,6 +42,7 @@ from typing import Any, Callable, Mapping, Sequence
 from persona.config import REPO_ROOT
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.login_store import LOGIN_PREFIX, login_variables
+from persona.mapping import SIGNIN_PAGES
 
 SCRIPTS = REPO_ROOT / "scripts"
 
@@ -114,8 +115,10 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
 def child_environment(environ: Mapping[str, str], work: dict) -> dict[str, str]:
     """What a script's process starts with: this process's variables without the proxy and
     certificate variables of rule 9 and without any part of a login. A welcome is given
-    the login of its own site, and nothing else is given one."""
-    own = set(login_variables(work["site"]).values()) if work["kind"] == "welcome" else set()
+    the login of its own site, and nothing else is given one. A welcome for a site the
+    person signs in to themselves is given none, whatever this machine holds for it."""
+    typed = work["kind"] == "welcome" and work["site"] not in SIGNIN_PAGES
+    own = set(login_variables(work["site"]).values()) if typed else set()
     kept = {}
     for name, value in environ.items():
         upper = name.upper()

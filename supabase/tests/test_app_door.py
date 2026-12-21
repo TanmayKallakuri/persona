@@ -34,6 +34,7 @@ APP_FUNCTIONS = {
     "app_connect(text)", "app_delete_everything()", "app_start_dream()", "app_state()",
     "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin(p_return_to text)",
     "app_skip_dream()", "app_plaid_finish(p_code text)", "app_signin_code(text, p_code text)",
+    "app_signin_view(text)", "app_signin_done(text)",
 }  # fmt: skip
 
 
@@ -247,6 +248,10 @@ class Door(unittest.TestCase):
         db.execute(
             "insert into public.signin_codes (connection_id, code, given_at) values (%s, '482913', now())", (connection,)
         )
+        # The address of a browser that was shown for a sign-in by the person (step BS).
+        db.execute(
+            "insert into public.signin_views (connection_id, url) values (%s, 'https://kernel.invalid/live/1')", (connection,)
+        )
         return user, [first, second]
 
     def rows_of(self, user: str, db=None) -> dict[str, int]:
@@ -257,6 +262,11 @@ class Door(unittest.TestCase):
         }
         counts["jobs"] = db.execute(
             "select count(*) from public.jobs j join public.dreams d on d.id = j.dream_id where d.user_id = %s",
+            (user,),
+        ).fetchone()[0]
+        counts["signin_views"] = db.execute(
+            "select count(*) from public.signin_views w join public.account_connections c on c.id = w.connection_id"
+            " where c.user_id = %s",
             (user,),
         ).fetchone()[0]
         counts["signin_codes"] = db.execute(
@@ -318,7 +328,7 @@ class Door(unittest.TestCase):
 
     def test_a_signed_in_user_reads_no_table(self):
         user, _ = self.full_user()
-        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals", "signin_codes"):
+        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals", "signin_codes", "signin_views"):
             self.refused(user, f"select count(*) from public.{table}", "permission denied")
 
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
@@ -326,6 +336,7 @@ class Door(unittest.TestCase):
             "app_state()", "app_connect('shop-a')", "app_start_dream()", "app_delete_everything()",
             "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin('persona://bank')",
             "app_skip_dream()", "app_plaid_finish(repeat('0', 64))", "app_signin_code('shop-a', '482913')",
+            "app_signin_view('shop-a')", "app_signin_done('shop-a')",
         ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
@@ -342,8 +353,8 @@ class Door(unittest.TestCase):
             state,
             {
                 "sites": [
-                    {"site": "shop-a", "status": "not_connected", "paused": False, "code_wanted": False},
-                    {"site": "shop-b", "status": "not_connected", "paused": False, "code_wanted": False},
+                    {"site": "shop-a", "status": "not_connected", "paused": False, "code_wanted": False, "view_wanted": False},
+                    {"site": "shop-b", "status": "not_connected", "paused": False, "code_wanted": False, "view_wanted": False},
                 ],
                 "dream": None,
                 "name": None,
@@ -368,8 +379,8 @@ class Door(unittest.TestCase):
         self.assertEqual(
             state["sites"],
             [
-                {"site": "shop-a", "status": "signed_in", "paused": False, "code_wanted": False},
-                {"site": "shop-b", "status": "needs_sign_in", "paused": True, "code_wanted": False},
+                {"site": "shop-a", "status": "signed_in", "paused": False, "code_wanted": False, "view_wanted": False},
+                {"site": "shop-b", "status": "needs_sign_in", "paused": True, "code_wanted": False, "view_wanted": False},
             ],
         )
         self.assertEqual(

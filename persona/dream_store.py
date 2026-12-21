@@ -230,6 +230,23 @@ class DreamStore:
         is left of a code."""
         self._object({"op": "signin_code_close", "connection_id": connection_id}, "closed")
 
+    def signin_view_put(self, connection_id: str, url: str) -> None:
+        """Hand the backend the address at which the welcome's browser can be used, for a
+        site the person signs in to themselves. The app gives it to that person only.
+        Once a sign-in. The address is never printed and is in no error: an error holds
+        the endpoint's own words."""
+        reply = self._object({"op": "signin_view_put", "connection_id": connection_id, "url": url}, "put")
+        if reply["put"] is not True:
+            raise DreamStoreError(200, "the reply does not say the address was taken")
+
+    def signin_view_done(self, connection_id: str) -> bool:
+        """Whether the person said they were done on the site's page."""
+        return self._object({"op": "signin_view_done", "connection_id": connection_id}, "done")["done"] is True
+
+    def signin_view_close(self, connection_id: str) -> None:
+        """The wait for the person is over: the backend wipes the address."""
+        self._object({"op": "signin_view_close", "connection_id": connection_id}, "closed")
+
     def connection_signin(
         self, connection_id: str, run_id: str, outcome: str, trace_steps: list | None = None
     ) -> dict:

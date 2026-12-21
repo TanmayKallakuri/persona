@@ -58,6 +58,10 @@ REASON_CODES = (
     "signin_not_confirmed",  # sign-in: the check address did not stay open
     "signin_error",  # sign-in: the page raised an error
     "signin_code_not_received",  # sign-in: the site asked for a code and the user gave none in time
+    "signin_view_failed",  # sign-in by the person: the site's page could not be shown to them
+    "user_signin_not_finished",  # sign-in by the person: they did not come back from the page in time
+    "user_signin_not_confirmed",  # sign-in by the person: the site did not show them signed in
+    "user_signin_error",  # sign-in by the person: the page raised an error
     "no_login_stored",  # no login is saved for the site
     "address_not_approved",  # signed in: the address is not on the approved list
     "no_page_opened",  # the reader finished without opening an approved page

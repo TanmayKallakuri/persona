@@ -43,8 +43,8 @@ from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
-from persona.mapping import SITES
-from persona.signin import SIGNED_IN, CodeDoor, sign_in, web_page_open
+from persona.mapping import SIGNIN_PAGES, SITES
+from persona.signin import SIGNED_IN, CodeDoor, ViewDoor, sign_in, user_sign_in, web_page_open
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 
@@ -55,6 +55,9 @@ SETTLE_SECONDS = 6.0
 # them once, and then this many more times, this far apart.
 RESTORE_LOOKS = 5
 RESTORE_LOOK_SECONDS = 1.0
+# For a site the person signs in to themselves: how long the address of the browser works.
+# A minute more than the welcome waits for them, and Kernel ends it then by itself.
+SHOWN_SECONDS = 480
 
 
 def _code(value: object) -> str:
@@ -128,6 +131,7 @@ def run_welcome(
     wait: Callable[[float], Any] = time.sleep,
     claim: str | None = None,
     read_name: Callable = read_account_name,
+    person_signin: Callable = user_sign_in,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -154,13 +158,17 @@ def run_welcome(
         out("The reply to connection_open cannot be used. Stopped. Nothing was opened.")
         return 1
 
-    try:
-        login = logins.get(site)
-    except LoginStoreError:
-        login = None  # a saved login that cannot be read is no login
-    if login is None:
-        out(f"No login is saved for {site}. A founder saves one with scripts/set_login.py.")
-        return 1
+    # A site the person signs in to themselves has no login to read, and none is read.
+    by_person = SIGNIN_PAGES.get(site)
+    login = None
+    if by_person is None:
+        try:
+            login = logins.get(site)
+        except LoginStoreError:
+            login = None  # a saved login that cannot be read is no login
+        if login is None:
+            out(f"No login is saved for {site}. A founder saves one with scripts/set_login.py.")
+            return 1
 
     # Once the sign-in has ended, what it ended with is recorded whatever happens next:
     # a result that is lost loses its stop, and the login would be typed again.
@@ -172,7 +180,9 @@ def run_welcome(
     refused: DreamStoreError | None = None  # the backend did not take the start mark
     stopped: BaseException | None = None  # the welcome is being stopped from outside
     try:
-        with browser(config.kernel_api_key, hosts) as restricted:
+        # A browser the person is let into has a screen. Any other has none.
+        made = browser(config.kernel_api_key, hosts, shown=True) if by_person else browser(config.kernel_api_key, hosts)
+        with made as restricted:
             left = False
             try:
                 with page(restricted.cdp_url) as signin_page:
@@ -184,16 +194,29 @@ def run_welcome(
                     except DreamStoreError as error:
                         refused = error
                     if started:
-                        signed = signin(
-                            signin_page, login, host_of(SITES[site]),
-                            # When the site asks for a code: the app asks the user,
-                            # and this is how the code they type there comes back.
-                            code_door=CodeDoor(
-                                want=lambda: store.signin_code_want(connection_id),
-                                take=lambda: store.signin_code_take(connection_id),
-                                close=lambda: store.signin_code_close(connection_id),
-                            ),
-                        )  # fmt: skip
+                        if by_person:
+                            # The person signs in on the site's own page. The address of
+                            # the browser goes from Kernel to the backend, and is held
+                            # here no longer than that call.
+                            signed = person_signin(
+                                signin_page, by_person[0], by_person[1], host_of(SITES[site]),
+                                ViewDoor(
+                                    open=lambda: store.signin_view_put(connection_id, restricted.show(SHOWN_SECONDS)),
+                                    done=lambda: store.signin_view_done(connection_id),
+                                    close=lambda: store.signin_view_close(connection_id),
+                                ),
+                            )  # fmt: skip
+                        else:
+                            signed = signin(
+                                signin_page, login, host_of(SITES[site]),
+                                # When the site asks for a code: the app asks the user,
+                                # and this is how the code they type there comes back.
+                                code_door=CodeDoor(
+                                    want=lambda: store.signin_code_want(connection_id),
+                                    take=lambda: store.signin_code_take(connection_id),
+                                    close=lambda: store.signin_code_close(connection_id),
+                                ),
+                            )  # fmt: skip
                         outcome, steps = signed.outcome, signed.steps
                         if outcome == SIGNED_IN:
                             # While the page is still the site's. A name that cannot be
@@ -204,7 +227,7 @@ def run_welcome(
                                 name = None
                             # A site that shows the username where a name is expected:
                             # a value of the login is never kept as a name.
-                            if isinstance(name, str) and name.casefold() in (
+                            if login is not None and isinstance(name, str) and name.casefold() in (
                                 login.username.casefold(), login.password.casefold()
                             ):  # fmt: skip
                                 name = None
@@ -212,7 +235,7 @@ def run_welcome(
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.
                 if started and outcome is None:
-                    outcome = "signin_error"
+                    outcome = "user_signin_error" if by_person else "signin_error"
                 left = False
             # Playwright has disconnected: the save restarts the browser.
             if outcome == SIGNED_IN:

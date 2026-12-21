@@ -73,6 +73,8 @@ function setUp(first: State | DoorError = RESTING) {
     }),
     connect: jest.fn(async (_site: string) => undefined),
     signinCode: jest.fn(async (_site: string, _typed: string) => true),
+    signinView: jest.fn(async (_site: string) => 'https://kernel.invalid/live/1'),
+    signinDone: jest.fn(async (_site: string) => undefined),
     startDream: jest.fn(async () => DREAMING),
     skipDream: jest.fn(async () => SETTLED),
     deleteEverything: jest.fn(async () => undefined),
@@ -597,6 +599,56 @@ test('a code the backend did not take is said in one line, and the box is emptie
   expect(screen.getByRole('alert')).toHaveTextContent('That code was not taken. The sign-in may have run out of time.');
   expect(screen.getByLabelText('Code from eBay').props.value).toBe('');
   expect(door.signinCode).toHaveBeenCalledTimes(1);
+});
+
+const PAGE_WAITS: State = {
+  ...SETTLED,
+  sites: SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const, viewWanted: true } : site)),
+};
+
+test('a site whose own sign-in page waits gets a button, and the tap runs one sign-in by the user', async () => {
+  const { door, ended } = setUp(PAGE_WAITS);
+  const signIn = jest.fn(async (_site: string): Promise<State> => ({
+    ...PAGE_WAITS,
+    sites: PAGE_WAITS.sites.map((site) => ({ ...site, viewWanted: false })),
+  }));
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
+  expect(screen.getByText('Sign in to eBay')).toBeOnTheScreen();
+  expect(screen.getByText('Waiting for you to sign in to eBay. Use the button above.')).toBeOnTheScreen();
+  expect(screen.getByText(/Persona types nothing there and keeps no password\./)).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('button', { name: 'Open eBay' }));
+  expect(signIn).toHaveBeenCalledTimes(1);
+  expect(signIn).toHaveBeenCalledWith('ebay');
+  // Back from the page: the card is gone and the site is being checked.
+  expect(screen.queryByText('Sign in to eBay')).toBeNull();
+  expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('a page that no longer waits is said in one line', async () => {
+  const { door, ended } = setUp(PAGE_WAITS);
+  const signIn = jest.fn(async (_site: string): Promise<State> => {
+    throw new DoorError('signin_page_gone');
+  });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Open eBay' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('That sign-in page is no longer open. Ask for the sign-in again.');
+});
+
+test('no page is offered for a paused site, one whose sign-in is not running, or with nothing to open it', async () => {
+  const sites = [
+    { site: 'ebay', status: 'signed_in' as const, paused: false, viewWanted: true },
+    { site: 'walmart', status: 'new' as const, paused: true, viewWanted: true },
+    { site: 'target', status: 'new' as const, paused: false },
+  ];
+  const signIn = jest.fn(async (_site: string): Promise<State> => SETTLED);
+  const first = setUp({ ...SETTLED, sites });
+  const shown = await render(<Home door={first.door} onSessionEnded={first.ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
+  expect(screen.queryByText(/^Sign in to /)).toBeNull();
+  await shown.unmount();
+  const second = setUp(PAGE_WAITS);
+  await render(<Home door={second.door} onSessionEnded={second.ended} connectGoogle={google} connectBank={bank} />);
+  expect(screen.queryByRole('button', { name: 'Open eBay' })).toBeNull();
 });
 
 test('no box for a site that is paused or whose sign-in is not running', async () => {
