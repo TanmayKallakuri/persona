@@ -167,6 +167,24 @@ class ReadMarksTest(unittest.TestCase):
             ],
         )
 
+    def test_the_mails_read_before_are_asked_for_and_the_new_ones_marked_by_id_alone(self):
+        store, sent = store_answering(
+            (200, json.dumps({"ids": ["m1", "m2", 7, None]})), (200, json.dumps({"ids": "all"})),
+            (503, "down"), (200, json.dumps({"marked": 2})),
+        )  # fmt: skip
+        self.assertEqual(store.mail_known(USER, "a-model"), {"m1", "m2"})
+        self.assertEqual(store.mail_known(USER, "a-model"), set())
+        self.assertIsNone(store.mail_read(USER, "a-model", ["m3", "m4"]))  # asked again when the endpoint is down
+        self.assertEqual(sent[0], {"op": "mail_known", "user_id": USER, "maker": "a-model"})
+        self.assertEqual(sent[2], sent[3])
+        self.assertEqual(sent[3], {"op": "mail_read", "user_id": USER, "maker": "a-model", "ids": ["m3", "m4"]})
+        store, _ = store_answering((200, json.dumps({"other": 1})), (400, json.dumps({"error": "no such op"})))
+        with self.assertRaises(DreamStoreError):
+            store.mail_known(USER, "a-model")
+        with self.assertRaises(DreamStoreError) as caught:
+            store.mail_known(USER, "a-model")
+        self.assertEqual(caught.exception.status, 400)
+
     def test_only_a_plain_yes_is_a_yes(self):
         for reply in ({"start": "yes"}, {"start": 1}, {"start": None}):
             store, _ = store_answering((200, json.dumps(reply)))

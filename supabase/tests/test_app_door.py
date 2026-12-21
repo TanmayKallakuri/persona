@@ -27,7 +27,7 @@ DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "chat_notes", "danger_ledger", "dreams", "event_labels", "events",
     "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "site_login_owners", "site_stops", "test_users",
+    "mail_reads", "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "site_login_owners", "site_stops", "test_users",
     "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
@@ -219,6 +219,7 @@ class Door(unittest.TestCase):
         )
         # The note as an event, with a label, as after a dream (step AV).
         db.execute("select public.chat_notes_to_events(%s)", (user,))
+        db.execute("select public.mail_reads_add(%s, 'made-up-model', '[\"m1\", \"m2\"]'::jsonb)", (user,))
         db.execute(
             "insert into public.event_labels (event_id, user_id, maker, version, state)"
             " select e.id, e.user_id, 'model:test', 1, 'sensitive' from public.events e"
