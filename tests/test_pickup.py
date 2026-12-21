@@ -26,6 +26,7 @@ from persona.login_store import (
     login_variables,
 )
 from persona.logins import machine_logins, ready_sites
+from persona.mapping import SIGNIN_PAGES
 from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
@@ -1265,7 +1266,8 @@ class PickupScriptTest(unittest.TestCase):
         lines: list[str] = []
         environ = {LOGINS_FROM: "environment", **login_environment(), **login_environment("automationexercise", password=None)}
         with mock.patch.dict(self.script.os.environ, environ):
-            self.assertEqual(self.script.sites_to_sign_in(out=lines.append), [SITE])
+            # With them, always, the sites a person signs in to themselves: no login is needed.
+            self.assertEqual(self.script.sites_to_sign_in(out=lines.append), sorted([SITE, *SIGNIN_PAGES]))
             self.assertEqual(self.script.os.environ[login_variables(SITE)["password"]], PASSWORD)  # left for the welcome
         self.assertEqual(len(lines), 1)
         self.assertIn("automationexercise", lines[0])
@@ -1273,8 +1275,33 @@ class PickupScriptTest(unittest.TestCase):
 
     def test_a_machine_with_no_login_says_so_and_names_no_site(self):
         lines: list[str] = []
-        self.assertEqual(self.script.sites_to_sign_in(MemoryLoginStore(), out=lines.append), [])
-        self.assertEqual(lines, ["This machine holds no usable login: sign-ins are left waiting."])
+        self.assertEqual(self.script.sites_to_sign_in(MemoryLoginStore(), out=lines.append), sorted(SIGNIN_PAGES))
+        self.assertEqual(lines, ["This machine holds no usable login: sign-ins by a saved login are left waiting."])
+
+    def test_a_login_saved_for_a_site_the_person_signs_in_to_is_never_looked_at(self):
+        """Step BS. Such a site is taken with no login, and a login this machine still holds
+        for it is not read: not even to say that it is broken."""
+        person_site = sorted(SIGNIN_PAGES)[0]
+        looked: list[str] = []
+
+        class Logins:
+            def get(self, site):
+                looked.append(site)
+                return None
+
+        lines: list[str] = []
+        self.assertIn(person_site, self.script.sites_to_sign_in(Logins(), out=lines.append))
+        self.assertNotIn(person_site, looked)
+        self.assertTrue(looked)  # the other sites are looked up as before
+
+    def test_a_welcome_for_such_a_site_is_given_no_login_of_this_machine(self):
+        person_site = sorted(SIGNIN_PAGES)[0]
+        environ = {**login_environment(person_site), **login_environment(), "PATH": "/usr/bin"}
+        given = child_environment(environ, {"kind": "welcome", "site": person_site})
+        self.assertEqual(given, {"PATH": "/usr/bin"})
+        # A welcome that types a saved login is still given its own, and only its own.
+        given = child_environment(environ, {"kind": "welcome", "site": SITE})
+        self.assertEqual(set(given) - {"PATH"}, set(login_variables(SITE).values()))
 
 
 if __name__ == "__main__":

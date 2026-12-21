@@ -449,6 +449,52 @@ class CodeStepTest(BrowserCase):
         self.assertEqual(signin._code_fields(page), [kind for _, kind in fields])
 
 
+class PersonSignInBrowserTest(BrowserCase):
+    """Step BS in a real Chrome: the person signs in themselves, and the check address says
+    whether they did. The made-up person is the test: it moves the page while it is asked."""
+
+    def person(self, pages, moves=None):
+        page = self.open(pages)
+        asks: list[str] = []
+
+        def done():
+            asks.append("done")
+            if moves is not None and len(asks) == 2:
+                page.goto(moves)  # the person went somewhere on the site
+            return len(asks) >= 3
+
+        door = signin.ViewDoor(open=lambda: asks.append("open"), done=done, close=lambda: asks.append("close"))
+        with mock.patch.object(signin, "VIEW_ASK_MS", 200):
+            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door)
+        self.assertEqual((asks[0], asks[-1]), ("open", "close"))
+        # Nothing was sent by the welcome: every request is a page it opened.
+        self.assertEqual([text for _, _, text in self.requests if text], [])
+        self.assertNotIn(MARKER, self.everything_sent())
+        return result
+
+    def test_bs_a_person_who_signed_in_is_signed_in(self):
+        result = self.person({SIGNIN_URL: ONE_STEP}, moves=f"https://{HOST}/done")
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual([row["tool"] for row in result.steps], ["signin_open", "signin_by_person", "signin_check"])
+
+    def test_bs_a_check_address_that_shows_the_sign_in_form_is_not_signed_in(self):
+        result = self.person({SIGNIN_URL: ONE_STEP, CHECK_URL: ONE_STEP})
+        self.assertEqual(result.outcome, "user_signin_not_confirmed")
+
+    def test_bs_a_check_address_that_moves_back_to_the_sign_in_page_is_not_signed_in(self):
+        moves_back = "<h1>Account</h1><script>setTimeout(() => { location.href = '/login'; }, 300);</script>"
+        result = self.person({SIGNIN_URL: ONE_STEP, CHECK_URL: moves_back})
+        self.assertEqual(result.outcome, "user_signin_not_confirmed")
+
+    def test_bs_a_blocked_sign_in_page_is_never_shown_to_anyone(self):
+        self.statuses = {SIGNIN_URL: 403}
+        page = self.open({SIGNIN_URL: ONE_STEP})
+        asks: list[str] = []
+        door = signin.ViewDoor(open=lambda: asks.append("open"), done=lambda: True, close=lambda: asks.append("close"))
+        result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door)
+        self.assertEqual((result.outcome, asks), ("http_403", []))
+
+
 class TypingCallTest(BrowserCase):
     """The typing call on its own: signin._TYPE_JS on a field's handle."""
 

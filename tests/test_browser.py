@@ -14,6 +14,7 @@ from persona.browser import (
     PROFILE_NAME,
     BrowserNotRestricted,
     NoKeptSession,
+    NotShown,
     SessionNotKept,
     kernel_browser,
     signin_browser,
@@ -110,9 +111,11 @@ class FakeKernel:
         self.save_answer: object = None  # the reply to a save, or the error it raises
         self.restart_answer: object = None  # what Kernel says of the browser after a save
         self.asked_about: list[str] = []  # each browser Kernel was asked about
+        self.view_answer: object = None  # the reply when a browser is to be shown, or the error
+        self.views: list[tuple] = []  # (browser id, keywords) of each ask to show a browser
         self.browsers = SimpleNamespace(
             create=self.create, delete_by_id=self.delete, save_profile=self.save_profile,
-            retrieve=self.browser_state,
+            retrieve=self.browser_state, live_view=SimpleNamespace(create=self.live_view),
         )  # fmt: skip
         self.profiles = SimpleNamespace(retrieve=self.retrieve)
 
@@ -144,6 +147,13 @@ class FakeKernel:
         if isinstance(self.save_answer, BaseException):
             raise self.save_answer
         return self.save_answer
+
+    def live_view(self, session_id, **keywords):
+        self.calls.append("live_view")
+        self.views.append((session_id, keywords))
+        if isinstance(self.view_answer, BaseException):
+            raise self.view_answer
+        return self.view_answer
 
     def create(self, *arguments, **keywords):
         assert not arguments
@@ -606,6 +616,59 @@ class SigninBrowserTest(KernelBrowserTest):
             ],
         )
         self.assertEqual((fake.saved, fake.deleted), ([], ["made-up-session"]))
+
+    def test_a_browser_a_person_is_let_into_has_a_screen_and_is_as_restricted(self):
+        """Step BS. Kernel shows no headless browser. Everything else that is asked for and
+        checked is what a welcome's browser always gets."""
+        fake = self.use(reply())
+        with signin_browser(KEY, list(HOSTS), shown=True) as browser:
+            self.assertEqual(browser.cdp_url, CDP_URL)
+        self.assertEqual(
+            fake.created,
+            [
+                {
+                    "headless": False,
+                    "kiosk_mode": True,
+                    "viewport": {"width": 390, "height": 844},
+                    "captcha_solver": {"enabled": False},
+                    "network": {"allowed_hosts": HOSTS, "private_hosts": []},
+                }
+            ],
+        )
+        self.assertEqual(fake.calls, ["create", "delete"])  # not shown until show() is called
+        # A reply that does not confirm the restriction yields no browser, shown or not.
+        fake = self.use(reply(stealth=True))
+        with self.assertRaises(BrowserNotRestricted):
+            with signin_browser(KEY, list(HOSTS), shown=True):
+                self.fail("a browser was yielded")
+        self.assertEqual(fake.views, [])
+
+    def test_show_asks_for_an_address_to_use_the_browser_for_a_while_and_returns_it(self):
+        address = "https://made-up.invalid/live/view?token=FAKE-VIEW-TOKEN"
+        fake = self.use(reply())
+        fake.view_answer = SimpleNamespace(url=address, scope="control", expires_at=None)
+        with signin_browser(KEY, list(HOSTS), shown=True) as browser:
+            self.assertEqual(browser.show(480), address)
+            self.assertNotIn("FAKE-VIEW-TOKEN", repr(browser))
+        self.assertEqual(fake.views, [("made-up-session", {"scope": "control", "ttl_seconds": 480})])
+        self.assertEqual(fake.calls, ["create", "live_view", "delete"])
+
+    def test_show_gives_nothing_that_is_no_https_address_and_no_error_holds_kernels_words(self):
+        for name, answer in (
+            ("no address", SimpleNamespace(url=None)),
+            ("not https", SimpleNamespace(url="http://made-up.invalid/live")),
+            ("two lines", SimpleNamespace(url="https://made-up.invalid/live\nhttps://other.invalid/")),
+            ("not a word", SimpleNamespace(url=5)),
+            ("an error", kernel_error(409)),
+        ):
+            fake = self.use(reply())
+            fake.view_answer = answer
+            with signin_browser(KEY, list(HOSTS), shown=True) as browser:
+                with self.assertRaises(NotShown) as raised:
+                    browser.show(480)
+            self.assertNotIn("made-up", str(raised.exception), name)
+            self.assertEqual(fake.deleted, ["made-up-session"], name)
+        self.assertIn("409", str(raised.exception))
 
     def test_keep_saves_the_session_to_the_profile_by_name(self):
         fake = self.use(reply())

@@ -13,6 +13,12 @@ welcome was given a code door, the backend is told, the app asks the user for th
 they were sent, and that code is typed once, in the same pass and on the same host.
 Without a code door, or with any other code form, the pass ends `unexpected_mfa` as before.
 
+Step BS: user_sign_in is for a site the person signs in to themselves. The site's own
+sign-in page is opened, the browser is shown to the person for a few minutes, and when
+they come back the check address says whether they are signed in. Nothing is typed, no
+field is looked for and no login is held: what a site asks after a password is different
+on every site, and only the person can answer it.
+
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
 because a browser error can quote what was being typed.
@@ -48,6 +54,10 @@ ADDRESS_CHARS = 300
 CODE_WAIT_SECONDS = 180
 CODE_ASK_MS = 5_000
 _CODE = re.compile(r"[0-9]{4,8}")
+# The person has seven minutes on the site's own page. The backend is asked every three
+# seconds whether they came back, and an ask that hangs uses up the time too.
+VIEW_WAIT_SECONDS = 420
+VIEW_ASK_MS = 3_000
 
 PASSWORD_FIELD = 'input[type="password"]:visible'
 TEXT_FIELD = 'input[type="text"]:visible, input[type="email"]:visible, input:not([type]):visible'
@@ -427,6 +437,93 @@ def check_session(page, address: str, site_host: str) -> SignInResult:
     except Exception as error:
         # Only the class name is kept, as in sign_in.
         outcome, error_class = "session_error", type(error).__name__
+    trace.end(None if outcome == SIGNED_IN else outcome)
+    return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
+
+
+class ViewDoor(NamedTuple):
+    """How the welcome lets the person sign in themselves (step BS). `open` has the browser
+    shown and hands its address to the backend, so the app can open it for that person.
+    `done` says whether they came back from it. `close` says the wait is over."""
+
+    open: Callable[[], object]
+    done: Callable[[], bool]
+    close: Callable[[], object]
+
+
+def _person_done(page, view: ViewDoor) -> bool:
+    """Wait until the person says they are done on the site's page, or the time is up. An
+    ask that fails counts as not yet. The page is not looked at meanwhile: it is theirs."""
+    ends = time.monotonic() + VIEW_WAIT_SECONDS
+    waited_ms = 0
+    while waited_ms < VIEW_WAIT_SECONDS * 1000 and time.monotonic() < ends:
+        try:
+            if view.done() is True:
+                return True
+        except Exception:
+            pass
+        page.wait_for_timeout(VIEW_ASK_MS)
+        waited_ms += VIEW_ASK_MS
+    return False
+
+
+def _person_pass(page, signin_url: str, check_url: str, site_host: str, trace: _Trace, view: ViewDoor) -> str:
+    # Open the site's own sign-in page. A block ends the pass as it does for a typed login.
+    trace.begin("signin_open", signin_url)
+    signin_host = host_of(signin_url)
+    signin_port = _port_of(signin_url)
+    response = page.goto(signin_url)
+    _require_host(page, signin_host, signin_port)
+    status = response.status if response is not None else 0
+    if status in (403, 429):
+        raise _Stop(f"http_{status}")
+    if _captcha_visible(page):
+        raise _Stop("captcha")
+    trace.end()
+
+    # The person signs in. Nothing is typed, pressed or read here.
+    trace.begin("signin_by_person")
+    try:
+        view.open()
+    except Exception:
+        raise _Stop("signin_view_failed") from None
+    try:
+        done = _person_done(page, view)
+    finally:
+        try:
+            view.close()
+        except Exception:
+            pass
+    if not done:
+        raise _Stop("user_signin_not_finished")
+    trace.end()
+
+    # The site says whether they are signed in: the check address stays open or it does not.
+    trace.begin("signin_check", check_url)
+    if not _on_host(check_url, site_host):
+        raise _Stop("user_signin_not_confirmed")  # the check address is not on the site: not opened
+    response = page.goto(check_url)
+    status = response.status if response is not None else 0
+    if status in (403, 429):
+        raise _Stop(f"http_{status}")
+    _settle(page)
+    if not _stayed_open(page, check_url, site_host):
+        raise _Stop("user_signin_not_confirmed")
+    return SIGNED_IN
+
+
+def user_sign_in(page, signin_url: str, check_url: str, site_host: str, view: ViewDoor) -> SignInResult:
+    """Let the person sign the page's browser in themselves, on the site's own sign-in
+    page. Returns the outcome and the trace rows. Nothing is typed by this function."""
+    trace = _Trace(page)
+    error_class = ""
+    try:
+        outcome = _person_pass(page, signin_url, check_url, site_host, trace, view)
+    except _Stop as stop:
+        outcome = str(stop)
+    except Exception as error:
+        # Only the class name is kept, as for a typed login.
+        outcome, error_class = "user_signin_error", type(error).__name__
     trace.end(None if outcome == SIGNED_IN else outcome)
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 

@@ -1,4 +1,4 @@
-/** The app's door: the ten backend functions a signed-in user may call, and the chat.
+/** The app's door: the twelve backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -13,8 +13,9 @@ export type SiteStatus =
   | 'needs_sign_in'
   | 'unknown';
 /** `codeWanted`: the site asked for a code in the sign-in that is running, and the user
- * has not given one yet. */
-export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean };
+ * has not given one yet. `viewWanted`: the site's own sign-in page is open and waits for
+ * the user to sign in there themselves. */
+export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
 export type ReadName = 'calendar' | 'mail' | 'bank' | 'traits';
@@ -68,6 +69,7 @@ export type DoorCode =
   | 'chat_cap_reached'
   | 'chat_failed'
   | 'code_not_taken'
+  | 'signin_page_gone'
   | 'offline'
   | 'unknown';
 
@@ -78,7 +80,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_skip_dream' | 'app_signin_code';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -109,6 +111,8 @@ export const RETURN_TO = /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost):
 /** Where Plaid's page comes back to: the app's own address, never a web page. */
 export const BANK_RETURN_TO = /^(persona:\/\/bank|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/bank)$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+/** The address of a site's sign-in page as the backend hands it out: https, one line. */
+const PAGE_ADDRESS = /^https:\/\/[^\s]{1,1990}$/;
 /** A sign-in code as a site sends it: four to eight digits. */
 const SIGNIN_CODE = /^[0-9]{4,8}$/;
 
@@ -239,13 +243,14 @@ export function parseState(value: unknown): State {
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
-    const { site, status, paused, code_wanted } = entry as Record<string, unknown>;
+    const { site, status, paused, code_wanted, view_wanted } = entry as Record<string, unknown>;
     if (typeof site !== 'string' || !SITE_KEY.test(site)) continue;
     sites.push({
       site,
       status: typeof status === 'string' && SITE_STATUSES.includes(status) ? (status as SiteStatus) : 'unknown',
       paused: paused === true,
       ...(code_wanted === true ? { codeWanted: true } : {}),
+      ...(view_wanted === true ? { viewWanted: true } : {}),
     });
   }
   let dream: Dream | null = null;
@@ -271,6 +276,12 @@ export type Door = {
   /** Give the code a site sent the user, for the sign-in that is waiting for it. True: it
    * was taken. One code a sign-in: what is no code is never sent. */
   signinCode(site: string, typed: string): Promise<boolean>;
+  /** The address of the site's own sign-in page, open and waiting for the user. Null: none
+   * waits. It lets its holder use that page for a few minutes: it is opened and never kept. */
+  signinView(site: string): Promise<string | null>;
+  /** The user is back from that page. The backend then looks whether the site shows them
+   * signed in. */
+  signinDone(site: string): Promise<void>;
   startDream(): Promise<State>;
   /** End the dream that is running. For a test account only: the backend refuses any other. */
   skipDream(): Promise<State>;
@@ -317,6 +328,16 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (!SITE_KEY.test(site) || code === null) return false;
       const reply = await call('app_signin_code', { p_site: site, p_code: code });
       return typeof reply === 'object' && reply !== null && (reply as { taken?: unknown }).taken === true;
+    },
+    async signinView(site) {
+      if (!SITE_KEY.test(site)) return null;
+      const reply = await call('app_signin_view', { p_site: site });
+      const url = typeof reply === 'object' && reply !== null ? (reply as { url?: unknown }).url : null;
+      return typeof url === 'string' && PAGE_ADDRESS.test(url) ? url : null;
+    },
+    async signinDone(site) {
+      if (!SITE_KEY.test(site)) return;
+      await call('app_signin_done', { p_site: site });
     },
     async startDream() {
       return parseState(await call('app_start_dream'));

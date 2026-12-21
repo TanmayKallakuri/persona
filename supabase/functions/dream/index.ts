@@ -9,6 +9,7 @@
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
 // connection_account_name, signin_code_want, signin_code_take, signin_code_close,
+// signin_view_put, signin_view_done, signin_view_close,
 // pickup_claim, dream_read_start,
 // dream_read_wanted, dream_read_end, mail_reads_known, mail_reads_add). This file only
 // checks the token and passes the call on.
@@ -166,6 +167,23 @@ Deno.serve(async (req: Request) => {
       fn = 'signin_code_close'
       args = { p_connection_id: value('connection_id') }
       break
+    case 'signin_view_put':
+      // Sent by the welcome only, for a site the person signs in to themselves: the address
+      // at which its browser can be used for a few minutes. The app hands it to that
+      // person only. It is in no log.
+      fn = 'signin_view_put'
+      args = { p_connection_id: value('connection_id'), p_url: value('url') }
+      break
+    case 'signin_view_done':
+      // Sent by the welcome only, while it waits: whether the person said they were done.
+      fn = 'signin_view_done'
+      args = { p_connection_id: value('connection_id') }
+      break
+    case 'signin_view_close':
+      // Sent by the welcome only, when its wait has ended: the address is wiped.
+      fn = 'signin_view_close'
+      args = { p_connection_id: value('connection_id') }
+      break
     case 'kept_sessions_pending':
       // Sent by the runner: the Kernel profiles to delete for users who deleted everything.
       fn = 'kept_sessions_pending'
@@ -212,6 +230,7 @@ Deno.serve(async (req: Request) => {
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
           'connection_open, connection_signin_started, connection_signin, ' +
           'connection_account_name, signin_code_want, signin_code_take, signin_code_close, ' +
+          'signin_view_put, signin_view_done, signin_view_close, ' +
           'kept_sessions_pending, ' +
           'kept_session_done, claim, read_start, read_wanted, read_end, mail_known, mail_read',
       })

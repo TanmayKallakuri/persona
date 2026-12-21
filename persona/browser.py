@@ -23,6 +23,8 @@ from persona.guards import allowed_hosts_ok
 # The name of a connection's Kernel profile: fixed by the database when the connection is made.
 PROFILE_NAME = re.compile(r"persona-[0-9a-f]{32}")
 
+# An address at which a browser can be used: https, and nothing that ends a line.
+SHOWN_ADDRESS = re.compile(r"https://[^\s]{1,1990}")
 # The page a tab is moved to before a session is kept. Kernel restores the tabs a profile
 # was saved with, so a kept session is saved with its tab here and not on the site.
 BLANK_PAGE = "about:blank"
@@ -45,6 +47,17 @@ class SessionNotKept(RuntimeError):
 
     def __init__(self, status: int | None = None) -> None:
         text = "Kernel did not keep the session."
+        if status is not None:
+            text += f" HTTP {status}."
+        super().__init__(text)
+
+
+class NotShown(RuntimeError):
+    """Kernel gave no address at which the welcome's browser can be used by the person.
+    The text is fixed apart from the HTTP status code: nothing else from Kernel's reply."""
+
+    def __init__(self, status: int | None = None) -> None:
+        text = "Kernel did not show the browser."
         if status is not None:
             text += f" HTTP {status}."
         super().__init__(text)
@@ -191,13 +204,25 @@ def _delete(kernel, session_id: str) -> None:
         pass
 
 
-def _create_restricted(kernel, allowed_hosts: list[str], profile_name: str | None = None):
-    """Ask Kernel for a restricted browser and return its reply, unchecked."""
+# The window of a browser a person signs in with: the size of a phone's screen, one of the
+# sizes Kernel names as known to work, so the site's page fits the phone it is shown on.
+SHOWN_WINDOW = {"width": 390, "height": 844}
+
+
+def _create_restricted(
+    kernel, allowed_hosts: list[str], profile_name: str | None = None, shown: bool = False
+):
+    """Ask Kernel for a restricted browser and return its reply, unchecked. shown: one with
+    a screen, which a person can be let into (Kernel shows no headless browser), with no
+    address bar and no tabs."""
     asked: dict = {
-        "headless": True,
+        "headless": not shown,
         "captcha_solver": {"enabled": False},
         "network": {"allowed_hosts": list(allowed_hosts), "private_hosts": []},
     }
+    if shown:
+        asked["kiosk_mode"] = True
+        asked["viewport"] = dict(SHOWN_WINDOW)
     if profile_name is not None:
         # Loaded, and not written back when the browser ends.
         asked["profile"] = {"name": profile_name, "save_changes": False}
@@ -275,6 +300,20 @@ class SigninBrowser:
         self._session_id = session_id
         self.cdp_url = cdp_url
 
+    def show(self, seconds: int) -> str:
+        """Ask Kernel for an address at which this browser can be seen and used for so many
+        seconds, and return it. Whoever holds the address can use the browser until then:
+        never print or log it. Kernel cannot take it back before, so it is asked for only
+        when the person is about to use it. Raises NotShown when Kernel gives none."""
+        try:
+            view = self._kernel.browsers.live_view.create(self._session_id, scope="control", ttl_seconds=seconds)
+        except APIError as error:
+            raise NotShown(_status_of(error)) from None
+        url = _field(view, "url")
+        if not isinstance(url, str) or not SHOWN_ADDRESS.fullmatch(url):
+            raise NotShown()
+        return url
+
     def keep(self, profile_name: str) -> None:
         """Save the browser's session to the connection's profile, replacing what it held.
         Call it after Playwright has disconnected: the save restarts the browser, with the
@@ -300,14 +339,15 @@ class SigninBrowser:
 
 
 @contextmanager
-def signin_browser(api_key: str, allowed_hosts: list[str]) -> Iterator[SigninBrowser]:
+def signin_browser(api_key: str, allowed_hosts: list[str], shown: bool = False) -> Iterator[SigninBrowser]:
     """Yield a restricted browser with no profile loaded, for the welcome sign-in. It is
     yielded only when Kernel's reply confirms the restriction, and it is always deleted.
-    Its session is kept only when keep() is called."""
+    Its session is kept only when keep() is called. shown: a browser with a screen, for a
+    site the person signs in to themselves (show())."""
     if not allowed_hosts_ok(allowed_hosts):
         raise BrowserNotRestricted()
     kernel = Kernel(api_key=api_key)
-    browser = _create_restricted(kernel, allowed_hosts)
+    browser = _create_restricted(kernel, allowed_hosts, shown=shown)
     try:
         what = _not_confirmed(browser, allowed_hosts)
         if what is not None:

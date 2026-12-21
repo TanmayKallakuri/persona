@@ -22,6 +22,7 @@ export function statusLine(site: Site): string {
     case 'signed_in':
       return 'Signed in';
     case 'new':
+      if (site.viewWanted) return `Waiting for you to sign in to ${siteName(site.site)}. Use the button above.`;
       if (site.codeWanted) return `${siteName(site.site)} sent you a code. Enter it above.`;
       return 'Signing you in. This can take a few minutes.';
     case 'signin_retry':
@@ -62,6 +63,8 @@ export function errorLine(code: DoorCode): string {
       return 'Persona could not answer just now. Try again.';
     case 'code_not_taken':
       return 'That code was not taken. The sign-in may have run out of time.';
+    case 'signin_page_gone':
+      return 'That sign-in page is no longer open. Ask for the sign-in again.';
     case 'offline':
       return 'No connection. Check the internet and try again.';
     default:
@@ -249,6 +252,22 @@ export function connectLabel(site: Site): string | null {
   // Persona was signed out: only the user asking starts a new sign-in.
   if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
   return null;
+}
+
+/** The sites whose own sign-in page is open and waits for the user, in the order the
+ * backend gives them. */
+export function pagesWaiting(sites: Site[]): Site[] {
+  return sites.filter((site) => site.viewWanted && site.status === 'new' && !site.paused);
+}
+
+/** What the card for such a site says: what to do, and what Persona does not do. */
+export function pageLines(site: Site): { title: string; detail: string; button: string } {
+  const name = siteName(site.site);
+  return {
+    title: `Sign in to ${name}`,
+    detail: `${name}'s own sign-in page is open for you for seven minutes. Sign in there the way you always do, then close the page. Persona types nothing there and keeps no password.`,
+    button: `Open ${name}`,
+  };
 }
 
 /** The sites that wait for a code the user was sent, in the order the backend gives them. */

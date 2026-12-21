@@ -7,7 +7,7 @@ import { Orb } from '../Orb';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import {
-  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
@@ -17,7 +17,7 @@ const WATCH_MS = 30_000; // how often the state is read again while a dream runs
 // and the user has three minutes to give it.
 const SIGNIN_WATCH_MS = 5_000;
 
-export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank }: {
+export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, signInOnSite }: {
   door: Door;
   onSessionEnded: () => void;
   /** Told each time a dream is seen running. The chat comes with it. */
@@ -27,6 +27,9 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   /** One try at connecting a bank on Plaid's page, from the tap to the closed browser.
    * Gives the state the backend tells then. */
   connectBank: () => Promise<State>;
+  /** One sign-in by the user on a site's own page, from the tap to the closed page. Gives
+   * the state the backend tells then. Without it no such page is offered. */
+  signInOnSite?: (site: string) => Promise<State>;
 }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -131,6 +134,11 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       if (!taken) throw new DoorError('code_not_taken');
       return door.state();
     });
+  // The user signs in on the site's own page and comes back. What they did there is the
+  // site's to say: the backend looks, and the state is read again.
+  const openPage = (site: Site) => {
+    if (signInOnSite) void run(`page:${site.site}`, () => signInOnSite(site.site));
+  };
   // A start or a skip can go through and its answer still be lost on the way back. So
   // when one fails for a reason the backend did not give, the state is looked at once: if
   // it shows what was asked for, that is the answer and nothing is said.
@@ -214,6 +222,28 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
+
+        {/* A site's own sign-in page is open and waits for the user. First on the screen:
+            the page waits seven minutes. */}
+        {signInOnSite
+          ? pagesWaiting(state.sites).map((site) => {
+              const lines = pageLines(site);
+              return (
+                <Card key={site.site}>
+                  <View accessible style={styles.pair}>
+                    <Text style={styles.cardTitle}>{lines.title}</Text>
+                    <Text style={styles.dim}>{lines.detail}</Text>
+                  </View>
+                  <Button
+                    label={lines.button}
+                    onPress={() => openPage(site)}
+                    busy={busy === `page:${site.site}`}
+                    disabled={busy !== null}
+                  />
+                </Card>
+              );
+            })
+          : null}
 
         {/* A site answered the sign-in with a code it sent the user. First on the screen:
             the user has three minutes. */}

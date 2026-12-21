@@ -26,6 +26,16 @@ SITES = {
     "bestbuy": "https://www.bestbuy.com/",
 }
 
+# The sites a person signs in to themselves (step BS). The welcome opens the site's own
+# sign-in page in its browser and the person uses that browser for a few minutes. Persona
+# types nothing there and holds no password for the site. For each site: its sign-in
+# address, and an address that stays open only for someone who is signed in. Both are on
+# hosts a founder approved for the site. A real site belongs here: what it asks after a
+# password is different on every site, and only the person can answer it.
+SIGNIN_PAGES = {
+    "bestbuy": ("https://www.bestbuy.com/identity/global/signin", "https://www.bestbuy.com/purchasehistory/purchases"),
+}
+
 ROLE = "site_mapper"
 
 TRACE_FIELDS = (

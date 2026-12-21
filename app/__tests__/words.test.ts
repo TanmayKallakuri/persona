@@ -1,6 +1,6 @@
 import type { Dream, Site } from '../src/door';
 import {
-  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -86,7 +86,7 @@ test('a sign-in is on its way while a site is new and not paused', () => {
 });
 
 test('every refusal has its own sentence and none is a backend message', () => {
-  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'dream_needs_google', 'code_not_taken', 'offline', 'unknown'] as const;
+  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'dream_needs_google', 'code_not_taken', 'signin_page_gone', 'offline', 'unknown'] as const;
   const lines = codes.map(errorLine);
   expect(new Set(lines).size).toBe(codes.length);
   for (const line of lines) {
@@ -109,6 +109,20 @@ test('a site that waits for a code says so, and only while its sign-in runs', ()
   expect(codesWanted(sites)).toEqual([waiting]);
   expect(statusLine(sites[1])).toMatch(/^Paused\./);
   expect(statusLine(sites[2])).toBe('Signed in');
+});
+
+test('a site whose own sign-in page waits says so, and says what Persona does not do', () => {
+  const waiting: Site = { site: 'bestbuy', status: 'new', paused: false, viewWanted: true };
+  expect(statusLine(waiting)).toBe('Waiting for you to sign in to Best Buy. Use the button above.');
+  expect(pageLines(waiting)).toEqual({
+    title: 'Sign in to Best Buy',
+    detail: "Best Buy's own sign-in page is open for you for seven minutes. Sign in there the way you always do, then close the page. Persona types nothing there and keeps no password.",
+    button: 'Open Best Buy',
+  });
+  const sites: Site[] = [waiting, { ...waiting, site: 'ebay', paused: true }, { ...waiting, site: 'target', status: 'signed_in' }, site('new')];
+  expect(pagesWaiting(sites)).toEqual([waiting]);
+  // A sign-in that did not finish is the user's to ask again.
+  expect(connectLabel({ site: 'bestbuy', status: 'signin_retry', paused: false })).toBe('Try Best Buy again');
 });
 
 test('the two refusals about dreaming say what is so', () => {
