@@ -264,6 +264,16 @@ class DreamStore:
         )
         return str(reply["state"])
 
+    def mail_known(self, user_id: str, maker: str) -> set[str]:
+        """The ids of the user's mails this model has already dealt with."""
+        ids = self._object({"op": "mail_known", "user_id": user_id, "maker": maker}, "ids")["ids"]
+        return {found for found in ids if isinstance(found, str)} if isinstance(ids, list) else set()
+
+    def mail_read(self, user_id: str, maker: str, ids: list[str]) -> None:
+        """Mark mails as dealt with: ids and nothing else of a mail. Tried again like
+        finish_job: marking twice changes nothing."""
+        self._object({"op": "mail_read", "user_id": user_id, "maker": maker, "ids": list(ids)}, "marked", tries=FINISH_JOB_TRIES)
+
     def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
         is a welcome (user_id, site, and the claim that names this handing-out) or a dream

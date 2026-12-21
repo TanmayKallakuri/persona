@@ -9,7 +9,8 @@
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
 // connection_account_name, pickup_claim, dream_read_start, dream_read_wanted,
-// dream_read_end). This file only checks the token and passes the call on.
+// dream_read_end, mail_reads_known, mail_reads_add). This file only checks the token and
+// passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -177,13 +178,23 @@ Deno.serve(async (req: Request) => {
       fn = 'dream_read_end'
       args = { p_dream_id: value('dream_id'), p_name: value('name'), p_ok: value('ok') }
       break
+    case 'mail_known':
+      // Sent by the mail read before it opens a mail: the ids it has already dealt with.
+      fn = 'mail_reads_known'
+      args = { p_user_id: value('user_id'), p_maker: value('maker') }
+      break
+    case 'mail_read':
+      // Sent by the mail read for the mails it has now dealt with: ids and nothing else.
+      fn = 'mail_reads_add'
+      args = { p_user_id: value('user_id'), p_maker: value('maker'), p_ids: value('ids') }
+      break
     default:
       return reply(400, {
         error:
           'op must be one of open, start_job, finish_job, finish, state, clear_stop, ' +
           'connection_open, connection_signin_started, connection_signin, ' +
           'connection_account_name, kept_sessions_pending, kept_session_done, claim, ' +
-          'read_start, read_wanted, read_end',
+          'read_start, read_wanted, read_end, mail_known, mail_read',
       })
   }
 

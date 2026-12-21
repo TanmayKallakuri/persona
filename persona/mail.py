@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from html.parser import HTMLParser
+from collections.abc import Collection
 from typing import Any, Callable
 
 import httpx
@@ -42,6 +43,9 @@ LIST_PAGE = 500
 OPEN_FIELDS = "id,internalDate,payload"
 REQUEST_SECONDS = 30
 DEFAULT_LIMIT = 150
+# How many mails are dealt with before their ids are handed over. A run that is stopped
+# (the person skipped the dream) loses at most this many, and opens them again next time.
+MARK_EVERY = 10
 LINE_LONGEST = 1000
 
 _ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
@@ -115,6 +119,7 @@ class Mail:
 @dataclass
 class MailRun:
     listed: int = 0  # mails Gmail marks as a purchase, up to the limit
+    known: int = 0  # of those, mails dealt with before and not opened again
     opened: int = 0  # mails shown to the model
     sign_in: int = 0  # mails about signing in, never shown
     unreadable: int = 0  # mails Google did not give, or with no text in them
@@ -450,9 +455,17 @@ def read_purchases(
     post=None,
     send=ingest.send,
     progress: Callable[[MailRun], None] | None = None,
+    known: Collection[str] = (),
+    mark: Callable[[list[str]], Any] | None = None,
 ) -> MailRun:
     """Open the mails Gmail marks as purchases, newest first, let the extractor read each
-    one, and store what was bought. Gives back counts and nothing of a mail."""
+    one, and store what was bought. Gives back counts and nothing of a mail.
+
+    A mail whose id is in `known` was dealt with before and is not opened. `mark` is
+    handed the ids of the mails this run has dealt with, a few at a time: a mail about
+    signing in, and a mail whose model call answered and whose items, if any, were stored.
+    A mail whose call failed or whose items were not stored is not handed over, so the
+    next run opens it again. A mark that fails changes nothing of this run."""
     from persona.dream_store import http_post
 
     today = today or datetime.now(timezone.utc).date()
@@ -461,7 +474,20 @@ def read_purchases(
     ids = purchase_ids(get, access, limit)
     run.listed = len(ids)
     first = True
+    dealt: list[str] = []
+
+    def hand_over(least: int) -> None:
+        if mark is not None and len(dealt) >= least:
+            try:
+                mark(list(dealt))
+            except Exception:  # the mails stay unmarked and are opened again next time
+                pass
+            dealt.clear()
+
     for found in ids:
+        if found in known:
+            run.known += 1
+            continue
         try:
             status, reply = get(access, f"/{found}", [("format", "full"), ("fields", OPEN_FIELDS)])
         except httpx.HTTPError:
@@ -474,6 +500,8 @@ def read_purchases(
         if isinstance(mail, str):
             run.sign_in += mail == "sign_in"
             run.unreadable += mail == "unreadable"
+            if mail == "sign_in":
+                dealt.append(found)  # never shown, today or later
             continue
         call = extract.extract_page(guard, model, caller, f"gmail/{mail.id}", mail.text, today, MAIL_SYSTEM_MESSAGE, items_shown)
         run.cost_usd += call.cost_usd
@@ -484,6 +512,7 @@ def read_purchases(
         if call.code is not None or call.extraction is None:
             run.failed_calls += 1
         else:
+            kept = True
             run.items_kept += call.extraction.items_kept
             run.items_dropped += call.extraction.items_dropped
             events = events_of(mail, call.extraction)
@@ -503,6 +532,11 @@ def read_purchases(
                     first = False
                 else:
                     run.not_stored += 1
+                    kept = False
+            if kept:
+                dealt.append(found)
+        hand_over(MARK_EVERY)
         if progress:
             progress(run)
+    hand_over(1)
     return run

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from persona import mail
 from persona.config import Config
+from persona.dream_store import DreamStoreError
 from persona.mail import Mail, MailError, MailRun
 from persona.models import Model
 from persona.spend import SpendCapReached
@@ -391,6 +392,62 @@ class ReviewFixesRunTest(World):
         self.assertEqual(caught.exception.reason, "Google was not reached (ConnectError)")
 
 
+class ReadOnceTest(World):
+    """Step BN: a mail is shown to the extractor once."""
+
+    def setUp(self):
+        super().setUp()
+        self.listed = ["m1", "m2", "m3"]
+        self.mails = {found: message(found) for found in self.listed}
+        self.marked: list[list[str]] = []
+
+    def opened(self) -> list[str]:
+        return [path.lstrip("/") for _, path, _ in self.gets if path]
+
+    def test_a_mail_read_before_is_not_opened_and_not_shown_again(self):
+        run = self.run_read(known={"m1", "m3"}, mark=self.marked.append)
+        self.assertEqual((run.listed, run.known, run.opened), (3, 2, 1))
+        self.assertEqual(self.opened(), ["m2"])
+        self.assertEqual(len(self.shown), 1)
+        self.assertEqual(self.marked, [["m2"]])
+        # With everything read before there is no model call and nothing to mark.
+        self.gets.clear(), self.shown.clear(), self.marked.clear()
+        run = self.run_read(known={"m1", "m2", "m3"}, mark=self.marked.append)
+        self.assertEqual((run.known, run.opened, run.cost_usd, self.opened(), self.shown, self.marked), (3, 0, 0.0, [], [], []))
+
+    def test_a_mail_is_marked_only_when_it_was_dealt_with(self):
+        # m1 holds nothing bought, m2 is about signing in, m3 cannot be read.
+        self.mails["m2"] = message("m2", subject="Your verification code")
+        del self.mails["m3"]
+        self.model_reply = reply_with([])
+        run = self.run_read(mark=self.marked.append)
+        self.assertEqual((run.opened, run.sign_in, run.unreadable, run.with_items), (1, 1, 1, 0))
+        self.assertEqual(self.marked, [["m1", "m2"]])
+
+    def test_a_mail_whose_call_failed_or_whose_items_were_not_stored_is_opened_again(self):
+        self.model_reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))], usage=self.model_reply.usage)
+        run = self.run_read(mark=self.marked.append)
+        self.assertEqual((run.failed_calls, self.marked), (3, []))
+        self.model_reply = reply_with(ITEMS)
+        self.stored = (500, "no")
+        run = self.run_read(mark=self.marked.append)
+        self.assertEqual((run.not_stored, self.marked), (3, []))
+
+    def test_the_ids_are_handed_over_a_few_at_a_time_and_a_mark_that_fails_changes_nothing(self):
+        self.listed = [f"m{number}" for number in range(1, 24)]
+        self.mails = {found: message(found) for found in self.listed}
+        run = self.run_read(limit=50, mark=self.marked.append)
+        self.assertEqual([len(batch) for batch in self.marked], [mail.MARK_EVERY, mail.MARK_EVERY, 3])
+        self.assertEqual(sorted(sum(self.marked, [])), sorted(self.listed))
+
+        def broken(ids):
+            raise RuntimeError("the backend is away")
+
+        self.assertEqual(self.run_read(limit=50, mark=broken).opened, run.opened)
+        # No mark at all is the read as it was before the step.
+        self.assertEqual(self.run_read(limit=50).opened, run.opened)
+
+
 class ReadPurchasesTest(World):
     def test_a_receipt_becomes_events_from_the_mails_own_lines(self):
         run = self.run_read()
@@ -539,31 +596,50 @@ def load_script(name: str):
 script = load_script("read_mail")
 
 
+class Store:
+    """The backend's list of the mails read before, as the script uses it."""
+
+    def __init__(self, known=("m1", "m2"), refuses: int | None = None) -> None:
+        self.known, self.refuses, self.asked, self.marked = set(known), refuses, [], []
+
+    def mail_known(self, user_id, maker):
+        self.asked.append((user_id, maker))
+        if self.refuses is not None:
+            raise DreamStoreError(self.refuses, "no such op")
+        return set(self.known)
+
+    def mail_read(self, user_id, maker, ids):
+        self.marked.append((user_id, maker, ids))
+
+
 class ScriptTest(unittest.TestCase):
-    def run_script(self, argv, result):
+    def run_script(self, argv, result, store=None):
         printed: list[str] = []
         calls: list[tuple] = []
 
-        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress):
+        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress, known, mark):
             calls.append((google_url, ingest_url, token, user_id, limit))
+            self.known = known
             if isinstance(result, Exception):
                 raise result
             for opened in (25, 26, 50):
                 progress(MailRun(opened=opened, items_kept=opened * 2))
+            mark(["m7", "m8"])
             return result
 
-        code = script.main(argv, read=read, out=printed.append, config=CONFIG, wiring=(None, MODEL, None))
+        self.store = store or Store()
+        code = script.main(argv, read=read, out=printed.append, config=CONFIG, wiring=(None, MODEL, None), store=self.store)
         return code, printed, calls
 
     def test_it_prints_counts_and_the_cost_and_nothing_of_a_mail(self):
-        run = MailRun(listed=150, opened=140, sign_in=6, unreadable=4, with_items=90, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
+        run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
         code, printed, calls = self.run_script(["--user", USER.upper()], run)
         self.assertEqual(code, 0)
         self.assertEqual(calls, [(GOOGLE, INGEST, TOKEN, USER, 150)])
         self.assertEqual(printed, [
             "... 25 mails read, 50 items so far",
             "... 50 mails read, 100 items so far",
-            "Mail read with test-model: 150 purchase mails listed, 140 read.",
+            "Mail read with test-model: 150 purchase mails listed, 4 read before and not opened, 140 read.",
             "Not shown to the model: 6 about signing in, 4 that could not be read.",
             "90 mails held something bought: 310 items kept, 45 dropped because the mail does not show them word for word.",
             "300 new events stored. Model calls that failed: 2. Mails not stored: 1.",
@@ -571,6 +647,19 @@ class ScriptTest(unittest.TestCase):
         ])  # fmt: skip
         _, printed, calls = self.run_script(["--user", USER, "--limit", "20"], MailRun(cap_reached=True))
         self.assertEqual((calls[0][4], printed[-1]), (20, "The day's spend cap was reached: the run stopped there."))
+
+    def test_the_read_is_given_the_mails_read_before_and_marks_the_new_ones_for_its_model(self):
+        self.run_script(["--user", USER], MailRun())
+        self.assertEqual(self.known, {"m1", "m2"})
+        self.assertEqual(self.store.asked, [(USER, "test-model")])
+        self.assertEqual(self.store.marked, [(USER, "test-model", ["m7", "m8"])])
+
+    def test_when_the_list_cannot_be_had_every_mail_is_opened_as_before(self):
+        code, printed, _ = self.run_script(["--user", USER], MailRun(), store=Store(refuses=400))
+        self.assertEqual((code, self.known), (0, set()))
+        self.assertEqual(
+            printed[0], "The mails read before could not be asked for (the dream endpoint replied 400): every mail is opened."
+        )
 
     def test_a_read_that_did_not_start_says_why_in_fixed_words(self):
         code, printed, _ = self.run_script(["--user", USER], MailError(409, "Google is not connected for this user"))

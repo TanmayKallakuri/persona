@@ -86,6 +86,8 @@
     short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
     a purchase, and never a mail about signing in. The text goes to the extractor on the
     private provider and nowhere else, and nothing of a mail is printed or logged.
+    A mail is shown to the extractor once: the ids of the mails it has dealt with are
+    kept (`mail_reads`), an id and nothing else of a mail.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
     a bank password. A connection is begun only by the app, signed in as the user
     (`app_plaid_begin`), and a bank is attached only when the app, signed in as the user
