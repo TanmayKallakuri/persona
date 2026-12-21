@@ -7,13 +7,20 @@ extractor (the private model set in models.toml) and stores what was bought as e
 It prints counts and what the run cost. It never prints a mail, a token or a key.
 
 A mail is shown to the extractor once (step BN). The backend keeps the ids of the mails
-this model has dealt with, and a run opens only the others. When that list cannot be
-had, every mail is opened, as before the step.
+this model and this reader have dealt with, and a run opens only the others. When that
+list cannot be had, every mail is opened, as before the step.
+
+    python scripts/read_mail.py --user <uuid> --dry-run
+
+reads every listed mail and stores nothing: no event, and no mail marked as read. It
+prints the same counts, so a change to the reader can be looked at on real mail first.
+The model calls are made and cost what they cost.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import uuid
 
@@ -21,7 +28,7 @@ from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.gateway import caller_for
 from persona.google_read import google_url
-from persona.mail import DEFAULT_LIMIT, MailError, MailRun, read_purchases
+from persona.mail import DEFAULT_LIMIT, READER, MailError, MailRun, mail_maker, read_purchases
 from persona.models import ModelsError, load_models
 from persona.spend import SpendGuard
 
@@ -46,6 +53,14 @@ def limit_number(value: str) -> int:
     return number
 
 
+def nothing_stored(url: str, token: str, body: dict) -> tuple[int, str]:
+    """A dry run's stand-in for the backend: nothing is sent, and the answer is the one
+    the backend gives when it had every event already."""
+    events = body.get("events")
+    count = len(events) if isinstance(events, list) else 0
+    return 200, json.dumps({"received": count, "inserted": 0, "duplicates": count})
+
+
 def main(argv: list[str] | None = None, read=read_purchases, out=print, config=None, wiring=None, store=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -53,6 +68,7 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--user", required=True, type=uuid_text, help="the user whose mail is read")
     parser.add_argument("--limit", type=limit_number, default=DEFAULT_LIMIT, help="the most mails to open")
+    parser.add_argument("--dry-run", action="store_true", help="read every listed mail and store nothing")
     args = parser.parse_args(argv)
     try:
         config = config or load_config()
@@ -72,26 +88,36 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         if run.opened and run.opened % EVERY == 0:
             out(f"... {run.opened} mails read, {run.items_kept} items so far")
 
-    store = store or DreamStore(dream_url(config.ingest_url), config.ingest_token)
-    try:
-        known = store.mail_known(args.user, model.id)
-    except DreamStoreError as error:
-        out(f"The mails read before could not be asked for (the dream endpoint replied {error.status}): every mail is opened.")
-        known = set()
+    maker = mail_maker(model.id)
+    known: set[str] = set()
+    more: dict = {}
+    if args.dry_run:
+        # Every listed mail is opened, none is marked, and nothing goes to the backend.
+        more = {"mark": None, "send": nothing_stored}
+    else:
+        store = store or DreamStore(dream_url(config.ingest_url), config.ingest_token)
+        try:
+            known = store.mail_known(args.user, maker)
+        except DreamStoreError as error:
+            out(f"The mails read before could not be asked for (the dream endpoint replied {error.status}): every mail is opened.")
+        more = {"mark": lambda ids: store.mail_read(args.user, maker, ids)}
 
     try:
         run = read(
             google_url(config.ingest_url), config.ingest_url, config.ingest_token, args.user,
-            guard, model, caller, limit=args.limit, progress=progress,
-            known=known, mark=lambda ids: store.mail_read(args.user, model.id, ids),
+            guard, model, caller, limit=args.limit, progress=progress, known=known, **more,
         )  # fmt: skip
     except MailError as error:
         out(f"The mail was not read: {error.reason} ({error.status}).")
         return 1
-    out(f"Mail read with {model.id}: {run.listed} purchase mails listed, {run.known} read before and not opened, {run.opened} read.")
+    out(f"Mail read with {model.id}, reader {READER}: {run.listed} purchase mails listed, {run.known} read before and not opened, {run.opened} read.")
     out(f"Not shown to the model: {run.sign_in} about signing in, {run.unreadable} that could not be read.")
-    out(f"{run.with_items} mails held something bought: {run.items_kept} items kept, {run.items_dropped} dropped because the mail does not show them word for word.")
-    out(f"{run.events_new} new events stored. Model calls that failed: {run.failed_calls}. Mails not stored: {run.not_stored}.")
+    out(f"{run.with_items} mails name something bought or given back: {run.items_kept} items kept, {run.items_dropped} dropped because the mail does not show them word for word.")
+    out(f"Of the mails kept, {run.totals} show the amount paid, {run.numbered} an order number, {run.refunds} are refunds, returns or cancellations, and {run.order_only} show an amount and name no thing.")
+    if args.dry_run:
+        out(f"A dry run: nothing was stored and no mail was marked as read. Model calls that failed: {run.failed_calls}.")
+    else:
+        out(f"{run.events_new} new events stored. Model calls that failed: {run.failed_calls}. Mails not stored: {run.not_stored}.")
     out(f"Cost of this run: ${run.cost_usd:.2f}.")
     if run.cap_reached:
         out("The day's spend cap was reached: the run stopped there.")

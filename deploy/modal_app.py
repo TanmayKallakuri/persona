@@ -31,6 +31,8 @@ prints counts:
 
     modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150
 
+With `--dry-run` it reads every listed mail, stores nothing and prints the same counts.
+
 A fourth asks the backend to read what that user bought with the banks they connected
 through Plaid (step AE) and prints counts. The Plaid token never comes here:
 
@@ -171,13 +173,15 @@ def read_google_calendar(user_id: str) -> None:
     timeout=MAIL_SECONDS,
     retries=0,  # a read that failed is not started again by Modal
 )
-def read_mail(user_id: str, limit: int = 150) -> None:
-    # Both go to the script as arguments of their own, never through a shell. The script
-    # refuses a user that is not a UUID and a limit that is not a number.
+def read_mail(user_id: str, limit: int = 150, dry_run: bool = False) -> None:
+    # Each goes to the script as an argument of its own, never through a shell. The script
+    # refuses a user that is not a UUID and a limit that is not a number. A dry run reads
+    # every listed mail and stores nothing.
+    asked = [sys.executable, "-u", f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)]
+    if dry_run:
+        asked.append("--dry-run")
     try:
-        ended = subprocess.run(
-            [sys.executable, "-u", f"{HOME}/scripts/read_mail.py", "--user", user_id, "--limit", str(limit)], cwd=HOME
-        )
+        ended = subprocess.run(asked, cwd=HOME)
     finally:
         state.commit()  # what this read spent counts against the day's cap
     if ended.returncode != 0:
