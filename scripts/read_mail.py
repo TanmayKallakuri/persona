@@ -113,7 +113,7 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
     out(f"Mail read with {model.id}, reader {READER}: {run.listed} purchase mails listed, {run.known} read before and not opened, {run.opened} read.")
     out(f"Not shown to the model: {run.sign_in} about signing in, {run.unreadable} that could not be read.")
     out(f"{run.with_items} mails name something bought or given back: {run.items_kept} items kept, {run.items_dropped} dropped because the mail does not show them word for word.")
-    out(f"Of the mails kept, {run.totals} show the amount paid, {run.numbered} an order number, {run.refunds} are refunds, returns or cancellations, and {run.order_only} show an amount and name no thing.")
+    out(f"Of the mails kept, {run.totals} show the amount paid, {run.numbered} an order number, {run.updates} say an order was sent or delivered, {run.refunds} are refunds, returns or cancellations, and {run.order_only} show an amount and name no thing.")
     if args.dry_run:
         out(f"A dry run: nothing was stored and no mail was marked as read. Model calls that failed: {run.failed_calls}.")
     else:

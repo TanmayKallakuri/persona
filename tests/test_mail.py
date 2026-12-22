@@ -640,7 +640,7 @@ class ReaderTwoTest(World):
         self.run_read()
         ((name, schema),) = self.schemas
         self.assertEqual(name, "mail_receipt")
-        self.assertEqual(schema["properties"]["kind"]["enum"], ["order", "refund", "other"])
+        self.assertEqual(schema["properties"]["kind"]["enum"], ["order", "update", "refund", "other"])
         self.assertEqual(schema["required"], ["kind", "order_date", "order_number", "total", "items"])
         self.assertFalse(schema["additionalProperties"])
         for word in ("order_number", "total", '"refund"', "Not a tracking number, not a phone number, not a card number"):
@@ -751,6 +751,21 @@ class ReaderTwoTest(World):
         (event,) = self.read_with(RIDE_MAIL, [{"name": "Airport ride", "quantity": 1, "price": None}], kind="order", total="$23.10")
         self.assertEqual((event["item_ref"], self.run.items_dropped), ("m1:order", 1))
 
+    def test_a_mail_that_says_an_order_was_sent_is_kept_as_a_purchase_and_marked(self):
+        sent = "<html><body><p>Your order BBY01-806754321 has shipped.</p><p>Sony WH-1000XM6 Headphones</p><p>Arriving Thursday</p></body></html>"
+        (event,) = self.read_with(sent, HEADPHONES, kind="update", order_number="BBY01-806754321", total=None)
+        self.assertEqual(event["type"], "purchased")
+        # The mail shows no price, so none is kept, whatever the model gives.
+        self.assertEqual(event["payload"], {"name": "Sony WH-1000XM6 Headphones", "quantity": 1, "price": None, "order": "BBY01-806754321", "mail": "update"})
+        self.assertEqual((self.run.updates, self.run.with_items, self.run.refunds, self.run.items_kept), (1, 1, 0, 1))
+        (event,) = self.read_with(sent.replace("Headphones</p>", "Headphones $299.99</p>"), HEADPHONES, kind="update")
+        self.assertEqual((event["payload"]["price"], event["payload"]["mail"]), ("$299.99", "update"))
+        # It has the key the receipt of the same mail would have: one mail is one kind.
+        (receipt,) = self.read_with(sent, HEADPHONES, kind="order")
+        self.assertEqual((receipt["item_ref"], "mail" in receipt["payload"]), (event["item_ref"], False))
+        # One that names no thing and shows no amount says nothing that is kept.
+        self.assertEqual(self.read_with(sent, [], kind="update", order_number="BBY01-806754321", total=None), [])
+
     def test_a_mail_of_another_kind_stores_nothing_whatever_the_model_lists(self):
         for kind in ("other", "shipping", "", None, 7):
             with self.subTest(kind=kind):
@@ -807,7 +822,7 @@ class ScriptTest(unittest.TestCase):
         return code, printed, calls
 
     def test_it_prints_counts_and_the_cost_and_nothing_of_a_mail(self):
-        run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, refunds=7, totals=80, numbered=60, order_only=5, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
+        run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, refunds=7, updates=11, totals=80, numbered=60, order_only=5, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
         code, printed, calls = self.run_script(["--user", USER.upper()], run)
         self.assertEqual(code, 0)
         self.assertEqual(calls, [(GOOGLE, INGEST, TOKEN, USER, 150)])
@@ -817,7 +832,7 @@ class ScriptTest(unittest.TestCase):
             "Mail read with test-model, reader 2: 150 purchase mails listed, 4 read before and not opened, 140 read.",
             "Not shown to the model: 6 about signing in, 4 that could not be read.",
             "90 mails name something bought or given back: 310 items kept, 45 dropped because the mail does not show them word for word.",
-            "Of the mails kept, 80 show the amount paid, 60 an order number, 7 are refunds, returns or cancellations, and 5 show an amount and name no thing.",
+            "Of the mails kept, 80 show the amount paid, 60 an order number, 11 say an order was sent or delivered, 7 are refunds, returns or cancellations, and 5 show an amount and name no thing.",
             "300 new events stored. Model calls that failed: 2. Mails not stored: 1.",
             "Cost of this run: $0.43.",
         ])  # fmt: skip
