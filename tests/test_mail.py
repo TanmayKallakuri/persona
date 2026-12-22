@@ -758,8 +758,8 @@ class ReaderTwoTest(World):
         # The mail shows no price, so none is kept, whatever the model gives.
         self.assertEqual(event["payload"], {"name": "Sony WH-1000XM6 Headphones", "quantity": 1, "price": None, "order": "BBY01-806754321", "mail": "update"})
         self.assertEqual((self.run.updates, self.run.with_items, self.run.refunds, self.run.items_kept), (1, 1, 0, 1))
-        (event,) = self.read_with(sent.replace("Headphones</p>", "Headphones $299.99</p>"), HEADPHONES, kind="update")
-        self.assertEqual((event["payload"]["price"], event["payload"]["mail"]), ("$299.99", "update"))
+        (priced,) = self.read_with(sent.replace("Headphones</p>", "Headphones $299.99</p>"), HEADPHONES, kind="update")
+        self.assertEqual((priced["payload"]["price"], priced["payload"]["mail"]), ("$299.99", "update"))
         # It has the key the receipt of the same mail would have: one mail is one kind.
         (receipt,) = self.read_with(sent, HEADPHONES, kind="order")
         self.assertEqual((receipt["item_ref"], "mail" in receipt["payload"]), (event["item_ref"], False))
