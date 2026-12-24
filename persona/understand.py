@@ -30,8 +30,8 @@ from persona.extract import MAX_NAME_CHARS, MAX_QUANTITY, Extraction, PageCall, 
 from persona.gateway import ModelCaller
 from persona.guards import approved_address
 from persona.history import MAX_LISTED_ITEMS, ListedItem, ListedOrder, Listing, _order_key, _placed, purchases_from_reply
-from persona.models import Model
-from persona.observe import AMOUNT, DATE, WORDS, Page, personal, view
+from persona.models import PROVIDERS, Model
+from persona.observe import AMOUNT, DATE, WORDS, Page, names_may_be_shown, personal, view
 from persona.spend import SpendGuard
 
 SYSTEM_MESSAGE = """You are shown one page of a person's own account on a website, as an outline. Say what the page is and which of its parts are things the person did.
@@ -323,10 +323,13 @@ def _is_empty(page: Page, said: object) -> bool:
 
 def understand(
     guard: SpendGuard, model: Model, caller: ModelCaller, address: str, page: Page | None, today: date,
-    names: bool = False, known: tuple[str, ...] = (), read_addresses: Iterable[str] = (),
+    names: bool = False, known: tuple[str, ...] = (), read_addresses: Iterable[str] = (), made_up: bool = False,
 ) -> Reading:  # fmt: skip
-    """Read one observed page with one model call, through the spend guard. names is whether the
-    model's provider may be shown the names on the page (names_may_be_shown). It never raises."""
+    """Read one observed page with one model call, through the spend guard. names asks for the
+    names on the page to be shown. A provider that is not private is never shown them, unless
+    the page is made_up and holds nobody's. It never raises."""
+    provider = PROVIDERS.get(model.provider)
+    names = names and (made_up or (provider is not None and names_may_be_shown(provider)))
     if page is None:
         return Reading(UNSUPPORTED)
     if page.sign_in:

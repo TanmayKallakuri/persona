@@ -268,6 +268,17 @@ class UnderstandTest(unittest.TestCase):
         sent = [json.dumps(asked[1]) for asked in self.asked]
         self.assertEqual(["Zorblat" in text for text in sent], [False, True])
 
+    def test_a_provider_that_is_not_private_is_never_shown_names(self):
+        for provider in ("anthropic", "one nobody listed"):
+            self.asked.clear()
+            model = Model("any-model", provider, 1.0, 2.0)
+            unmarked = page((1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "link", "Zorblat Lamp", {"href": "/x/7"}), (2, "text", "$20.00"))
+            reading = self.read(unmarked, reply(claim("e3", "e4", "e2")), model=model, names=True)
+            self.assertNotIn("Zorblat", json.dumps(self.asked[0][1]))
+            self.assertEqual(dict(reading.refused), {"name_was_hidden": 1})  # and the checks know it was not shown
+            self.read(unmarked, reply(), model=model, names=True, made_up=True)
+            self.assertIn("Zorblat", json.dumps(self.asked[1][1]))
+
     def test_a_link_to_more_is_named_only_when_it_is_approved(self):
         observed = page((1, "link", "Next", {"href": "/account/purchases/older"}), (1, "link", "Next", {"href": "https://other.example/x"}))
         approved = [ADDRESS, "https://www.example.com/account/purchases/older"]

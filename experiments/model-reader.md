@@ -22,7 +22,7 @@ A page ends as `found`, `empty`, `unsupported_layout`, `insufficient_evidence`, 
 | Not sent | every other word, as `[3 words]` | what the page marks as personal, mail addresses, telephone numbers, long numbers |
 | A name nothing marks | cannot be sent | **is sent** |
 | A product the page does not mark | cannot be kept: nobody could tell it from a person | can be kept |
-| Allowed for | any provider | a private provider only (`names_may_be_shown`) |
+| Allowed for | any provider | a private provider only. `understand()` hides the names from any other, whatever it is asked, except on made-up pages |
 
 ## Results, all simulated
 
@@ -42,7 +42,7 @@ A page ends as `found`, `empty`, `unsupported_layout`, `insufficient_evidence`, 
 
 A second read added no event for any reader.
 
-The **sealed** pages were written after the reader's code was committed (`233aa03`) and scored without changing it. They are the fairest pages here, and the hardest.
+The **sealed** pages were written after the reader's code was committed (`233aa03`) and scored without changing it. They are the fairest pages here, and the hardest. One thing was added to the reader since: the rule above about who is shown names. The results are the same with it.
 
 What the numbers say:
 

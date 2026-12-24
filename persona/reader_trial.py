@@ -255,7 +255,7 @@ def read_layout(
             def answers(_id, messages, _schema, _name):
                 return _reply(json.dumps(SIMULATED[simulated](page, layout)), about_tokens, messages)
 
-            reading = understand(guard, model, _recorded(caller or answers, sent), ADDRESS, page, AS_OF, names=names)
+            reading = understand(guard, model, _recorded(caller or answers, sent), ADDRESS, page, AS_OF, names=names, made_up=True)
             call = reading.call
         status = reading.status if reading.status in (FOUND, EMPTY) else "not_read"
         result = Result(layout, status, reading.events, claims=reading.claims, refused=reading.refused, failed=reading.status == "model_failed")
