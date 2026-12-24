@@ -16,7 +16,19 @@ from persona.spend import SpendGuard
 
 TOKEN = "made-up-token"
 MODELS = load_models(environ={})
-DEFAULT, OTHER = MODELS.chat_models[0], MODELS.chat_models[1]
+DEFAULT, OTHER = MODELS.chat_models[0], "made-up-second"
+# The committed file lists one chat model. A list of two shows that a person's pick is taken.
+TWO = build_models(
+    {
+        "roles": dict(MODELS.roles), "private_only_roles": list(MODELS.private_only_roles),
+        "models": {
+            DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1},
+            OTHER: {"provider": "tinfoil", "input_usd_per_million": 1, "output_usd_per_million": 1},
+        },
+        "chat_models": [DEFAULT, OTHER],
+    },
+    {},
+)  # fmt: skip
 MARKER = "WORDS-OF-THE-PERSON-7f3a"
 TRAIT = "A-TRAIT-OF-THE-PERSON-91c2"
 
@@ -50,22 +62,23 @@ class ChatCase(unittest.TestCase):
 
         return caller
 
-    def send(self, raw: bytes, token: str = TOKEN, guard=None):
-        return chat.handle(token, raw, token=TOKEN, models=MODELS, guard=guard or self.guard, caller_of=self.caller_of)
+    def send(self, raw: bytes, token: str = TOKEN, guard=None, models=MODELS):
+        return chat.handle(token, raw, token=TOKEN, models=models, guard=guard or self.guard, caller_of=self.caller_of)
 
 
 class ChatTest(ChatCase):
     def test_the_models_file_lists_the_chat_models_and_the_roles_are_unchanged(self):
-        self.assertEqual(MODELS.chat_models, ("deepseek-v4-1-flash", "kimi-k3-1-pro", "glm-5-3"))
+        # One model does every model job, the chat's too.
+        self.assertEqual(MODELS.chat_models, ("claude-opus-5-6",))
         self.assertNotIn("chat", MODELS.roles)
-        for model_id in MODELS.chat_models:
-            self.assertTrue(MODELS.providers[MODELS.models[model_id].provider].private)
+        self.assertEqual({MODELS.models[model_id].provider for model_id in MODELS.chat_models}, {"anthropic"})
+        self.assertEqual({MODELS.roles[role] for role in ("site_mapper", "extractor", "trait_maker")}, {DEFAULT})
         base = {
             "roles": dict(MODELS.roles), "private_only_roles": list(MODELS.private_only_roles),
-            "models": {"deepseek-v4-1-flash": {"provider": "tinfoil", "input_usd_per_million": 1, "output_usd_per_million": 1}},
+            "models": {DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1}},
         }  # fmt: skip
         self.assertEqual(build_models(base, {}).chat_models, ())  # a file with no list has no chat
-        for bad in ("x", ["not-listed"], ["deepseek-v4-1-flash", "deepseek-v4-1-flash"], [5], ["rule:first_job"]):
+        for bad in ("x", ["not-listed"], [DEFAULT, DEFAULT], [5], ["rule:first_job"]):
             with self.assertRaises(ModelsError):
                 build_models({**base, "chat_models": bad}, {})
 
@@ -135,10 +148,11 @@ class ChatTest(ChatCase):
 
     def test_the_person_picks_the_model_from_the_list_and_no_other(self):
         self.answers = [answer()]
-        status, reply = self.send(body(model=OTHER))
+        status, reply = self.send(body(model=OTHER), models=TWO)
         self.assertEqual((status, reply["model"], self.asked[0][0]), (200, OTHER, OTHER))
+        self.assertEqual(self.send(body(model=OTHER))[0], 400)  # not on the committed list
         for model in ("gpt-made-up", "rule:first_job", 5, ""):
-            self.assertEqual(self.send(body(model=model))[0], 400, model)
+            self.assertEqual(self.send(body(model=model), models=TWO)[0], 400, model)
         self.assertEqual(len(self.asked), 1)
 
     def test_only_the_backend_may_ask_and_a_refusal_holds_no_word_of_the_message(self):

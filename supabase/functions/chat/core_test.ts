@@ -51,7 +51,7 @@ function setup(setting: Setting = {}): { deps: Deps; seen: Seen } {
     userOf: (token) => Promise.resolve(token === TOKEN ? (setting.user === undefined ? USER : setting.user) : null),
     fetch: (url, init) => {
       seen.sent.push({ url, init: init ?? {} })
-      const made = setting.host ?? (() => Response.json({ reply: 'Good habit.', notes: [], model: 'deepseek-v4-1-flash' }))
+      const made = setting.host ?? (() => Response.json({ reply: 'Good habit.', notes: [], model: 'claude-opus-5-6' }))
       return Promise.resolve(made())
     },
     log: (line) => seen.lines.push(line),
@@ -69,19 +69,19 @@ const MESSAGE = { message: `I run every morning ${WORDS}`, history: [{ role: 'us
 
 Deno.test('a signed-in user gets the answer, and the notes are stored with their count told', async () => {
   const notes = [{ text: 'The person runs every morning.', sensitive: false }, { text: 'The person has asthma.', sensitive: true }]
-  const { deps, seen } = setup({ host: () => Response.json({ reply: 'Good habit.', notes, model: 'kimi-k3-1-pro' }) })
-  const reply = await handle(post({ ...MESSAGE, model: 'kimi-k3-1-pro' }), deps)
+  const { deps, seen } = setup({ host: () => Response.json({ reply: 'Good habit.', notes, model: 'made-up-model' }) })
+  const reply = await handle(post({ ...MESSAGE, model: 'made-up-model' }), deps)
   equal(reply.status, 200, 'status')
-  equal(await reply.json(), { reply: 'Good habit.', model: 'kimi-k3-1-pro', noted: 2 }, 'the app is told a count, not the notes')
+  equal(await reply.json(), { reply: 'Good habit.', model: 'made-up-model', noted: 2 }, 'the app is told a count, not the notes')
   equal(seen.rpcs, [
     ['chat_begin', { p_user_id: USER }],
     ['chat_context', { p_user_id: USER }],
-    ['chat_notes_put', { p_user_id: USER, p_model: 'kimi-k3-1-pro', p_notes: notes }],
+    ['chat_notes_put', { p_user_id: USER, p_model: 'made-up-model', p_notes: notes }],
   ], 'database calls')
   equal(seen.sent.length, 1, 'one call to the host')
   equal(seen.sent[0].url, HOST, 'the host')
   equal((seen.sent[0].init.headers as Record<string, string>).Authorization, `Bearer ${INGEST}`, 'the shared token goes to the host')
-  equal(JSON.parse(seen.sent[0].init.body as string), { ...MESSAGE, model: 'kimi-k3-1-pro', context: HELD }, 'what is passed on')
+  equal(JSON.parse(seen.sent[0].init.body as string), { ...MESSAGE, model: 'made-up-model', context: HELD }, 'what is passed on')
   equal(seen.lines, [], 'nothing is logged')
 })
 
@@ -114,7 +114,7 @@ Deno.test('the chat still answers when what is held cannot be read, and says so 
   for (const [held, line] of cases) {
     const { deps, seen } = setup({ held })
     const reply = await handle(post(MESSAGE), deps)
-    equal([reply.status, await reply.json()], [200, { reply: 'Good habit.', model: 'deepseek-v4-1-flash', noted: 0 }], 'the answer stands')
+    equal([reply.status, await reply.json()], [200, { reply: 'Good habit.', model: 'claude-opus-5-6', noted: 0 }], 'the answer stands')
     equal(JSON.parse(seen.sent[0].init.body as string), MESSAGE, 'sent without it')
     equal(seen.lines, [line], 'one line, with nothing of the person')
   }
@@ -129,18 +129,18 @@ Deno.test('the host may carry a region in its address', async () => {
 
 Deno.test('no notes, no database write, and an answer stands when its notes cannot be stored', async () => {
   const quiet = setup()
-  equal(await (await handle(post(MESSAGE), quiet.deps)).json(), { reply: 'Good habit.', model: 'deepseek-v4-1-flash', noted: 0 }, 'no notes')
+  equal(await (await handle(post(MESSAGE), quiet.deps)).json(), { reply: 'Good habit.', model: 'claude-opus-5-6', noted: 0 }, 'no notes')
   equal(quiet.seen.rpcs.map(([fn]) => fn), ['chat_begin', 'chat_context'], 'no write')
   const bad = [{ text: '', sensitive: false }, { text: 'x'.repeat(201), sensitive: false }, { text: 'two\nlines', sensitive: false }, { text: 'no mark' }, 'a note']
-  const dropped = setup({ host: () => Response.json({ reply: 'Fine.', notes: bad, model: 'glm-5-3' }) })
+  const dropped = setup({ host: () => Response.json({ reply: 'Fine.', notes: bad, model: 'made-up-other' }) })
   equal((await (await handle(post(MESSAGE), dropped.deps)).json()).noted, 0, 'notes that do not fit are not stored')
   equal(dropped.seen.rpcs.map(([fn]) => fn), ['chat_begin', 'chat_context'], 'no write for them')
   const failing = setup({
-    host: () => Response.json({ reply: 'Fine.', notes: [{ text: 'The person likes tea.', sensitive: false }], model: 'glm-5-3' }),
+    host: () => Response.json({ reply: 'Fine.', notes: [{ text: 'The person likes tea.', sensitive: false }], model: 'made-up-other' }),
     put: { data: null, error: { message: `refused ${WORDS}` } },
   })
   const reply = await handle(post(MESSAGE), failing.deps)
-  equal([reply.status, await reply.json()], [200, { reply: 'Fine.', model: 'glm-5-3', noted: 0 }], 'the answer stands')
+  equal([reply.status, await reply.json()], [200, { reply: 'Fine.', model: 'made-up-other', noted: 0 }], 'the answer stands')
   equal(failing.seen.lines, ['chat: the notes were not stored'], 'one line, with no words of the person')
 })
 

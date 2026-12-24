@@ -147,7 +147,7 @@ def run_worker(
     provider = models.provider_for(role)
     callers = {provider.name: role_caller or caller_for(provider, config)}
     browser = nullcontext(cdp_url) if cdp_url else kernel_browser(config.kernel_api_key)
-    secrets = (config.tinfoil_api_key, config.kernel_api_key, config.ingest_token)
+    secrets = (config.tinfoil_api_key, config.anthropic_api_key, config.kernel_api_key, config.ingest_token)
     with (
         tempfile.TemporaryDirectory(prefix="persona-run-") as folder,
         Gateway(guard, models, role, callers, redact=secrets, pages=pages) as gateway,

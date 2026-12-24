@@ -23,7 +23,21 @@ from persona.traits import LabelCall, Labels, _brand_in, labels_from_reply
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 TODAY = date(2026, 12, 12)
 CONFIG = Config("made-up-key", "made-up-key", "https://backend.example/functions/v1/ingest", "made-up-token")
-GOOD, SLOPPY, BROKEN = "deepseek-v4-1-flash", "glm-5-3", "kimi-k3-1-pro"
+GOOD, SLOPPY, BROKEN = "model-good", "model-sloppy", "model-broken"
+# The pipeline's own models.toml names one model. The test ground compares several, so
+# these tests give it a file of three made-up ones.
+THREE = Path(__file__).resolve().parent / "fixtures" / "models_three.toml"
+
+
+def three_models(environ=None):
+    return load_models(THREE, environ)
+
+
+def setUpModule():
+    for module in (compare, script):
+        patch = mock.patch.object(module, "load_models", three_models)
+        patch.start()
+        unittest.addModuleCleanup(patch.stop)
 
 # What a careful reader takes from each made-up page: the date as the page shows it, and
 # one unit's price for each product.
@@ -205,7 +219,7 @@ class LabelSetTest(unittest.TestCase):
 
 class ModelsForTest(unittest.TestCase):
     def test_the_candidate_fills_the_four_model_roles_and_not_the_signed_in_reader(self):
-        file = load_models(environ={})
+        file = three_models({})
         models = compare.models_for(BROKEN, environ={})
         self.assertEqual(set(compare.CANDIDATE_ROLES), {"main", "site_mapper", "extractor", "trait_maker"})
         self.assertEqual({models.roles[role] for role in compare.CANDIDATE_ROLES}, {BROKEN})
@@ -217,7 +231,7 @@ class ModelsForTest(unittest.TestCase):
             compare.models_for("made-up-model", environ={})
 
     def test_the_candidates_are_the_listed_models_and_no_rule(self):
-        self.assertEqual(compare.candidates(load_models(environ={})), [GOOD, BROKEN, SLOPPY])
+        self.assertEqual(compare.candidates(three_models({})), [GOOD, BROKEN, SLOPPY])
 
 
 class DreamsTest(unittest.TestCase):

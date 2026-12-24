@@ -520,10 +520,10 @@ describe('the chat', () => {
   }
 
   test('a message goes with the conversation and the answer comes back', async () => {
-    const { door, asked } = chatDoor(() => ({ status: 200, data: { reply: 'Good habit.', model: 'kimi-k3-1-pro', noted: 2, extra: 'x' } }));
-    expect(await door.chat('  I run every morning  ', HISTORY, 'kimi-k3-1-pro')).toEqual({ reply: 'Good habit.', model: 'kimi-k3-1-pro', noted: 2 });
-    expect(asked).toEqual([{ message: 'I run every morning', history: HISTORY, model: 'kimi-k3-1-pro' }]);
-    // With no model picked, none is sent: the backend has its own first choice.
+    const { door, asked } = chatDoor(() => ({ status: 200, data: { reply: 'Good habit.', model: 'made-up-model', noted: 2, extra: 'x' } }));
+    expect(await door.chat('  I run every morning  ', HISTORY, 'made-up-model')).toEqual({ reply: 'Good habit.', model: 'made-up-model', noted: 2 });
+    expect(asked).toEqual([{ message: 'I run every morning', history: HISTORY, model: 'made-up-model' }]);
+    // The app names no model, so none is sent: the backend has its own.
     await door.chat('hi', []);
     expect(asked[1]).toEqual({ message: 'hi', history: [] });
   });

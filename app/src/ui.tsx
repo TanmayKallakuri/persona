@@ -44,7 +44,7 @@ export function tick() {
 // Asked once: an iPhone does not gain or lose its glass while the app runs.
 const HAS_GLASS = isLiquidGlassAvailable() && isGlassEffectAPIAvailable();
 
-/** The iPhone's glass: for the bar, the chat's field and its model switch, and for every
+/** The iPhone's glass: for the bar, the chat's field, and for every
  * button. Not for what is read: groups and words stay on plain sheets. `tint` colours the
  * glass, for the one main thing on a screen. An iPhone from before the glass gets the blur
  * it has always had, and someone who asked their phone for less transparency gets a plain

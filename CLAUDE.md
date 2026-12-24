@@ -112,8 +112,8 @@
     connection it was made with, and only through `google_calendar_replace`. The receipts
     in the mail are the one thing the pipeline reads itself (`persona/mail.py`): with a
     short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
-    a purchase, and never a mail about signing in. The text goes to the extractor on the
-    private provider and nowhere else, and nothing of a mail is printed or logged.
+    a purchase, and never a mail about signing in. The text goes to the extractor (rule 21)
+    and nowhere else, and nothing of a mail is printed or logged.
     A mail is shown to the extractor once: the ids of the mails it has dealt with are
     kept (`mail_reads`), an id and nothing else of a mail.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
@@ -133,9 +133,8 @@
     deleted then.
 20. The chat answers a signed-in user who has started a dream. The `chat` function asks
     Supabase Auth whose token it was handed, and only then passes the message on. The
-    model is called on the pipeline's host, with a model from `chat_models` in
-    `models.toml`, each on a private provider. A person may pick among them: the pick
-    changes the chat only and nothing in a dream. The conversation is stored nowhere: the
+    model is called on the pipeline's host, with the model `chat_models` in `models.toml`
+    names (rule 21). The app names no model. The conversation is stored nowhere: the
     app holds it while it is open and sends it with each message. Nothing of a message,
     an answer or a note is printed, logged or put in an error. What is stored is a note
     the model chose as worth keeping about the person, in `chat_notes`: three a message
@@ -144,8 +143,7 @@
     After a dream a kept note becomes an event of the line `chat` and can stand behind a
     trait, a sensitive one too (a founder's word of 18 December 2026): only a search or
     a purchase marked sensitive is left out of every trait. Its text goes to no model
-    but the trait maker on the private provider, and
-    nothing of a note is printed or logged. A brand label has to be a word of the note,
+    but the trait maker, and nothing of a note is printed or logged. A brand label has to be a word of the note,
     so the persona can show that one word as a brand. The note's text is then stored
     twice: in `chat_notes` and in the payload of its event.
     The app is told how many notes were kept and never their words. The chat signs in
@@ -153,7 +151,13 @@
     With each message the `chat` function hands the model what Persona holds on the
     person: how far the newest dream is, as times and counts, and the person's traits (a
     founder's word of 18 December 2026). It is read by `chat_context`, for the user
-    Supabase Auth named and nobody the app names. It goes to no model but the chat's,
-    on its private provider. It is never sent to the app, stored again, printed, logged
+    Supabase Auth named and nobody the app names. It goes to no model but the chat's.
+    It is never sent to the app, stored again, printed, logged
     or put in an error, and nothing of it becomes a note. The person hears of a trait
     only in an answer of the chat.
+21. One model does every model job: the one `models.toml` names, Claude through
+    Anthropic's API (a founder's word of 24 December 2026). It is the site mapper, the
+    extractor, the trait maker and the chat's model. Anthropic's API is not a private
+    provider: what those jobs are given goes to Anthropic. Rule 5 stands: no password and
+    no verification code is among it. The signed-in reader stays a rule, code that sends
+    nothing anywhere. The key is `ANTHROPIC_API_KEY`, kept like every other key (rule 1).

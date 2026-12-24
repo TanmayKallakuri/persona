@@ -25,7 +25,7 @@ from pathlib import Path
 
 SECRET = "persona"
 KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY", "INGEST_URL", "INGEST_TOKEN")
-OPTIONAL = ("DAILY_CAP_USD",)
+OPTIONAL = ("DAILY_CAP_USD", "ANTHROPIC_API_KEY")
 LOGIN = "PERSONA_LOGIN_PRACTICESOFTWARETESTING_"
 SIGNIN_URL = "https://practicesoftwaretesting.com/auth/login"
 CHECK_URL = "https://practicesoftwaretesting.com/account"
