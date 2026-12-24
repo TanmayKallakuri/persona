@@ -12,7 +12,7 @@ from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendCapReached, SpendGuard
 
-MODEL = load_models().models["deepseek-v4-1-flash"]
+MODEL = load_models().models["claude-opus-5-6"]
 HOME = "https://practicesoftwaretesting.com/"
 PRODUCT = "https://practicesoftwaretesting.com/product/01"
 CARD = {"tag": "a", "role": "", "name": "Pliers $12.01", "href": "/product/01", "target": "", "type": "", "in_form": False, "in_frame": False}

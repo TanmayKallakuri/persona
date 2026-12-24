@@ -15,7 +15,7 @@ import psycopg
 
 from test_app_door import build_database, test_dsn
 
-MODEL = "deepseek-v4-1-flash"
+MODEL = "claude-opus-5-6"
 MAKER = "model:test-model"
 VERSION = 3
 

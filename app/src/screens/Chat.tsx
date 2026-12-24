@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ElementRef } from 'react';
 import {
-  ActivityIndicator, Animated, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 
 import { DoorError, MAX_MESSAGE, type ChatTurn, type Door } from '../door';
 import { colors, radius, space, type } from '../theme';
-import { Glass, Icon, Problem, tap, tick, useBar, Waiting } from '../ui';
-import { CHAT_GREETING, CHAT_LOCKED, CHAT_MODELS, CHAT_NOTED, errorLine } from '../words';
+import { Glass, Icon, Problem, tap, useBar, Waiting } from '../ui';
+import { CHAT_GREETING, CHAT_LOCKED, CHAT_NOTED, errorLine } from '../words';
 
 /** One line as the screen keeps it. `noted`: the backend kept something from the message
  * this line answers. */
@@ -14,16 +14,14 @@ export type ChatLine = ChatTurn & { noted?: boolean };
 
 /** The chat. The conversation is the app's to keep: it is handed in and handed back, so
  * it is still there after a look at another tab, and it is sent nowhere but with a
- * message. */
+ * message. The app names no model: the backend has one. */
 export function Chat(props: {
   door: Pick<Door, 'state' | 'chat'>;
   lines: ChatLine[];
   onLines: (lines: ChatLine[]) => void;
-  model: string;
-  onModel: (model: string) => void;
   onSessionEnded: () => void;
 }) {
-  const { door, lines, onLines, model, onModel } = props;
+  const { door, lines, onLines } = props;
   const [open, setOpen] = useState<boolean | undefined>(undefined); // undefined: not known yet
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
@@ -45,18 +43,6 @@ export function Chat(props: {
     };
   }, []);
   const fieldFoot = keys ? space.s : bar.room - space.s;
-  // The model is picked from a small list that opens over the field.
-  const chosen = CHAT_MODELS.find((choice) => choice.id === model) ?? CHAT_MODELS[0];
-  const [picking, setPicking] = useState(false);
-  const grown = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    if (!picking) return undefined;
-    grown.setValue(0);
-    const grow = Animated.spring(grown, { toValue: 1, speed: 22, bounciness: 7, useNativeDriver: true });
-    grow.start();
-    return () => grow.stop();
-  }, [grown, picking]);
-
   // The chat opens once a dream has started.
   useEffect(() => {
     let alive = true;
@@ -86,7 +72,7 @@ export function Chat(props: {
     setTyped('');
     onLines(said);
     try {
-      const answer = await door.chat(message, before.map(({ role, text }) => ({ role, text })), model);
+      const answer = await door.chat(message, before.map(({ role, text }) => ({ role, text })));
       onLines([...said, { role: 'assistant', text: answer.reply, noted: answer.noted > 0 }]);
     } catch (error) {
       const code = error instanceof DoorError ? error.code : 'unknown';
@@ -141,70 +127,10 @@ export function Chat(props: {
         {busy ? <Waiting label="Persona is answering" /> : null}
       </ScrollView>
 
-      {/* A touch anywhere else puts the list away. */}
-      {picking ? (
-        <Pressable
-          testID="model-scrim"
-          accessible={false}
-          importantForAccessibility="no"
-          onPress={() => setPicking(false)}
-          style={StyleSheet.absoluteFill}
-        />
-      ) : null}
-
       <View pointerEvents="box-none" style={[styles.foot, { bottom: fieldFoot }]}>
         <Problem text={problem} />
-        {picking ? (
-          <Animated.View
-            style={[
-              styles.menuPlace,
-              { transform: [{ scale: grown.interpolate({ inputRange: [0, 1], outputRange: [0.86, 1] }) }] },
-            ]}
-          >
-            <Glass style={styles.menu}>
-              <View testID="model-menu" accessibilityRole="menu" accessibilityLabel="Model">
-                {CHAT_MODELS.map((choice, index) => (
-                  <Pressable
-                    key={choice.id}
-                    accessibilityRole="menuitem"
-                    accessibilityLabel={choice.name}
-                    accessibilityState={{ selected: model === choice.id }}
-                    onPress={() => {
-                      if (model !== choice.id) tick();
-                      onModel(choice.id);
-                      setPicking(false);
-                    }}
-                    style={({ pressed }) => [styles.choice, index > 0 && styles.choiceLine, pressed && styles.choicePressed]}
-                  >
-                    <Text maxFontSizeMultiplier={2} style={styles.choiceLabel}>
-                      {choice.name}
-                    </Text>
-                    {model === choice.id ? <Icon name="checkmark" size={15} color={colors.accent} /> : null}
-                  </Pressable>
-                ))}
-              </View>
-            </Glass>
-          </Animated.View>
-        ) : null}
         <Glass style={styles.entry}>
           <View style={styles.entryRow} onLayout={(event) => setFieldHeight(event.nativeEvent.layout.height)}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Model: ${chosen.name}`}
-              accessibilityHint="Opens the list of models"
-              accessibilityState={{ expanded: picking }}
-              hitSlop={4}
-              onPress={() => {
-                tick();
-                setPicking((now) => !now);
-              }}
-              style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
-            >
-              <Text maxFontSizeMultiplier={1.5} numberOfLines={1} style={styles.chipLabel}>
-                {chosen.name}
-              </Text>
-              <Icon name="chevron.up.chevron.down" size={11} color={colors.dim} />
-            </Pressable>
             <TextInput
               accessibilityLabel="Message"
               value={typed}
@@ -241,26 +167,12 @@ export function Chat(props: {
 // The field with one line in it, and the round button that fits inside it.
 const FIELD = 48;
 const SEND = 36;
-const MENU_ROW = 44;
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   grow: { flex: 1 },
   locked: { flex: 1, padding: space.l, justifyContent: 'center' },
   lockedText: { ...type.lead, color: colors.dim, textAlign: 'center' },
-  // The chosen model, inside the field, as tall and as round as the send button.
-  chip: {
-    height: SEND, borderRadius: SEND / 2, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 5,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
-  },
-  chipLabel: { ...type.small, color: colors.text, fontWeight: '600' },
-  // The list grows out of the chip: from the field's left end, upward.
-  menuPlace: { alignSelf: 'flex-start', transformOrigin: 'left bottom' },
-  menu: { width: 220, borderRadius: 22, overflow: 'hidden' },
-  choice: { minHeight: MENU_ROW, paddingHorizontal: space.m, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  choiceLine: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.edge },
-  choicePressed: { backgroundColor: 'rgba(255, 255, 255, 0.1)' },
-  choiceLabel: { ...type.lead, color: colors.text },
   talk: { paddingTop: space.m, paddingHorizontal: space.m, gap: space.m },
   mineRow: { alignItems: 'flex-end' },
   theirsRow: { alignItems: 'flex-start' },
@@ -277,7 +189,7 @@ const styles = StyleSheet.create({
   entryRow: { flexDirection: 'row', alignItems: 'flex-end', minHeight: FIELD, padding: (FIELD - SEND) / 2, gap: space.s },
   input: {
     ...type.lead, flex: 1, minHeight: SEND, maxHeight: 132, color: colors.text,
-    paddingLeft: space.xs, paddingTop: 7, paddingBottom: 7,
+    paddingLeft: space.s, paddingTop: 7, paddingBottom: 7,
   },
   // The one filled thing on the screen.
   send: { width: SEND, height: SEND, borderRadius: SEND / 2, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },

@@ -6,7 +6,7 @@ import { Animated, StyleSheet } from 'react-native';
 import { DoorError, type State } from '../src/door';
 import { Chat, type ChatLine } from '../src/screens/Chat';
 import { colors, radius, type } from '../src/theme';
-import { CHAT_GREETING, CHAT_LOCKED, CHAT_MODELS, CHAT_NOTED } from '../src/words';
+import { CHAT_GREETING, CHAT_LOCKED, CHAT_NOTED } from '../src/words';
 
 const NO_DREAM: State = {
   sites: [],
@@ -23,16 +23,14 @@ function setUp(state: State | DoorError = DREAMING) {
       if (state instanceof DoorError) throw state;
       return state;
     }),
-    chat: jest.fn(async (_message: string, _history: unknown[], _model?: string) => ({ reply: 'Good habit.', model: 'deepseek-v4-1-flash', noted: 0 })),
+    chat: jest.fn(async (_message: string, _history: unknown[]) => ({ reply: 'Good habit.', model: 'made-up-model', noted: 0 })),
   };
   const ended = jest.fn();
-  const kept: { lines: ChatLine[]; model: string } = { lines: [], model: CHAT_MODELS[0].id };
+  const kept: { lines: ChatLine[] } = { lines: [] };
   function Holder() {
     const [lines, setLines] = useState<ChatLine[]>([]);
-    const [model, setModel] = useState(CHAT_MODELS[0].id);
     kept.lines = lines;
-    kept.model = model;
-    return <Chat door={door} lines={lines} onLines={setLines} model={model} onModel={setModel} onSessionEnded={ended} />;
+    return <Chat door={door} lines={lines} onLines={setLines} onSessionEnded={ended} />;
   }
   return { door, ended, kept, Holder };
 }
@@ -56,13 +54,14 @@ test('once a dream has started it greets, takes a message and shows the answer',
   expect(screen.getByText(CHAT_GREETING)).toBeOnTheScreen();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   await say('  I run every morning  ');
-  expect(door.chat).toHaveBeenCalledWith('I run every morning', [], CHAT_MODELS[0].id);
+  // The app names no model: the backend has one.
+  expect(door.chat).toHaveBeenCalledWith('I run every morning', []);
   expect(screen.getByText('I run every morning')).toBeOnTheScreen();
   expect(screen.getByText('Good habit.')).toBeOnTheScreen();
   expect(screen.queryByText(CHAT_NOTED)).toBeNull();
   expect(screen.getByLabelText('Message').props.value).toBe('');
   // The next message goes with the conversation so far, and nothing but roles and texts.
-  door.chat.mockResolvedValueOnce({ reply: 'Noted that.', model: 'deepseek-v4-1-flash', noted: 1 });
+  door.chat.mockResolvedValueOnce({ reply: 'Noted that.', model: 'made-up-model', noted: 1 });
   await say('I have asthma');
   expect(door.chat).toHaveBeenLastCalledWith(
     'I have asthma',
@@ -70,57 +69,9 @@ test('once a dream has started it greets, takes a message and shows the answer',
       { role: 'user', text: 'I run every morning' },
       { role: 'assistant', text: 'Good habit.' },
     ],
-    CHAT_MODELS[0].id,
   );
   expect(screen.getByText(CHAT_NOTED)).toBeOnTheScreen();
   expect(kept.lines).toHaveLength(4);
-});
-
-test('the person picks the model from a list in the field, and the pick goes with the next message', async () => {
-  const { Holder, door, kept } = setUp();
-  await render(<Holder />);
-  await screen.findByLabelText('Message');
-  // The field names the model in use. The list is put away until it is asked for.
-  const chip = () => screen.getByRole('button', { name: /^Model: / });
-  expect(chip()).toBeCollapsed();
-  expect(screen.getByRole('button', { name: 'Model: DeepSeek' })).toBeOnTheScreen();
-  expect(screen.queryByTestId('model-menu')).toBeNull();
-  expect(screen.queryByRole('radio')).toBeNull();
-  await fireEvent.press(chip());
-  expect(chip()).toBeExpanded();
-  expect(screen.getAllByRole('menuitem')).toHaveLength(CHAT_MODELS.length);
-  expect(screen.getByRole('menuitem', { name: 'DeepSeek' })).toBeSelected();
-  expect(screen.getByRole('menuitem', { name: 'Kimi' })).not.toBeSelected();
-  // A pick puts the list away and shows in the field.
-  await fireEvent.press(screen.getByRole('menuitem', { name: 'Kimi' }));
-  expect(screen.queryByTestId('model-menu')).toBeNull();
-  expect(screen.getByRole('button', { name: 'Model: Kimi' })).toBeOnTheScreen();
-  expect(kept.model).toBe('kimi-k3-1-pro');
-  await say('hi');
-  expect(door.chat).toHaveBeenCalledWith('hi', [], 'kimi-k3-1-pro');
-  await fireEvent.press(chip());
-  expect(screen.getByRole('menuitem', { name: 'Kimi' })).toBeSelected();
-  expect(screen.getByRole('menuitem', { name: 'DeepSeek' })).not.toBeSelected();
-});
-
-test('the list is put away by a touch elsewhere or a second touch on the model, and nothing is picked', async () => {
-  const { Holder, kept } = setUp();
-  await render(<Holder />);
-  await screen.findByLabelText('Message');
-  const chip = () => screen.getByRole('button', { name: /^Model: / });
-  await fireEvent.press(chip());
-  expect(screen.getByTestId('model-menu')).toBeOnTheScreen();
-  await fireEvent.press(screen.getByTestId('model-scrim', { includeHiddenElements: true }));
-  expect(screen.queryByTestId('model-menu')).toBeNull();
-  expect(screen.queryByTestId('model-scrim', { includeHiddenElements: true })).toBeNull();
-  await fireEvent.press(chip());
-  await fireEvent.press(chip());
-  expect(screen.queryByTestId('model-menu')).toBeNull();
-  // Picking the one in use puts it away too.
-  await fireEvent.press(chip());
-  await fireEvent.press(screen.getByRole('menuitem', { name: 'DeepSeek' }));
-  expect(screen.queryByTestId('model-menu')).toBeNull();
-  expect(kept.model).toBe(CHAT_MODELS[0].id);
 });
 
 test('a message that got no answer goes back into the box and the reason is said', async () => {
@@ -194,29 +145,3 @@ test('the person\'s words stand in a bubble and Persona\'s are plain text', asyn
   }
 });
 
-test('the model in the field is as tall and round as the send button, and its list grows out of it', async () => {
-  const spring = jest.spyOn(Animated, 'spring');
-  const { Holder } = setUp();
-  await render(<Holder />);
-  await screen.findByLabelText('Message');
-  const chip = screen.getByRole('button', { name: 'Model: DeepSeek' });
-  expect(look(chip)).toMatchObject({ height: 36, borderRadius: 18, flexDirection: 'row', alignItems: 'center' });
-  expect(look(screen.getByText('DeepSeek'))).toMatchObject({ ...type.small, color: colors.text, fontWeight: '600' });
-  // It comes before the words in the field.
-  const row = chip.parent!;
-  expect(row.children[0]).toBe(chip);
-  expect(spring).not.toHaveBeenCalled();
-  await fireEvent.press(chip);
-  // The list springs up from the field's left end.
-  expect(spring.mock.calls.at(-1)?.[1]).toMatchObject({ toValue: 1, useNativeDriver: true });
-  const menu = screen.getByTestId('model-menu');
-  let place = menu.parent!;
-  while (look(place).transformOrigin === undefined) place = place.parent!;
-  expect(look(place)).toMatchObject({ alignSelf: 'flex-start', transformOrigin: 'left bottom' });
-  // Each row is Apple's 44 high, and the one in use has the tick.
-  for (const item of screen.getAllByRole('menuitem')) expect(look(item)).toMatchObject({ minHeight: 44 });
-  const ticks = (name: string) => screen.getByRole('menuitem', { name }).children.length;
-  expect(ticks('DeepSeek')).toBe(2);
-  expect(ticks('Kimi')).toBe(1);
-  spring.mockRestore();
-});

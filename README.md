@@ -266,21 +266,25 @@ An event's `amount` is the line's price, the price of one unit times the quantit
 
 ## Models
 
-`models.toml` lists the models with their prices and which model each role uses. The roles are `main`, `site_mapper`, `account_reader` and `extractor`. To move a role to another model, change its line under `[roles]`. No code changes.
+`models.toml` lists the models with their prices and which model each role uses. The roles are `main`, `site_mapper`, `account_reader`, `extractor` and `trait_maker`. To move a role to another model, change its line under `[roles]`. No code changes.
 
-The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `tinfoil`, and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
+One model does every model job: `claude-opus-5-6`, Claude, through Anthropic's API (a founder's word of 24 December 2026). It is the site mapper, the extractor, the trait maker and the chat's model. Its key is `ANTHROPIC_API_KEY`, in `.env` or in the host's secret store. Anthropic's API is not a private provider, so what those jobs are given is sent to Anthropic: page text, mail receipts, the words behind traits and chat messages. The signed-in reader (`account_reader`) and the `main` role are rules, code that sends nothing anywhere.
+
+To put another model in, add its `[models]` entry and name it in `[roles]` and `chat_models`. A model on a provider the code does not know yet needs one caller function in `persona/gateway.py` and one line in `PROVIDERS`. Every caller takes and gives the same shapes, so nothing else changes.
+
+The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `anthropic`, `tinfoil` (kept for a model that is put back; none is on it now), and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
 
 The file is checked at start-up, before any browser starts. Every role must name a listed model or a registered rule, every model needs a provider from the list in code and both prices, and the roles in `private_only_roles` must use a private provider. A `providers` section in the file is an error.
 
-To try another model for one command, set `PERSONA_MODEL_<ROLE>`, for example `PERSONA_MODEL_SITE_MAPPER=kimi-k3-1-pro`. It goes through the same checks.
+To try another listed model for one command, set `PERSONA_MODEL_<ROLE>` to its id, for example `PERSONA_MODEL_SITE_MAPPER=<model id>`. It goes through the same checks.
 
 ### Comparing models
 
-`scripts/compare_models.py` gives every model in `models.toml` the same made-up work and prints how each did. It is how a model is chosen for a role.
+`scripts/compare_models.py` gives every model in `models.toml` the same made-up work and prints how each did. With one model listed it is that model's test: real calls, made-up work, nothing stored.
 
 ```
 python scripts/compare_models.py
-python scripts/compare_models.py --models kimi-k3-1-pro,glm-5-3 --jobs extractor,labeller
+python scripts/compare_models.py --jobs extractor,labeller
 python scripts/compare_models.py --jobs mapper --sites lambdatest-playground
 ```
 

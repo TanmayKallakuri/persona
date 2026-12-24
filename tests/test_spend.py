@@ -7,7 +7,7 @@ from unittest import mock
 from persona.models import Model
 from persona.spend import SPEND_FILE, SPEND_PATH, SpendCapReached, SpendFileError, SpendGuard, spend_path
 
-FLASH = Model("deepseek-v4-1-flash", "tinfoil", 0.60, 1.45)
+FLASH = Model("made-up-model", "tinfoil", 0.60, 1.45)
 
 
 class SpendGuardTest(unittest.TestCase):

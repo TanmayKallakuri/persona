@@ -21,7 +21,6 @@ import { Start } from './src/screens/Start';
 import { makeClient } from './src/supabase';
 import { BAR_HEIGHT, colors, space, type } from './src/theme';
 import { Button, Glass, Icon, useBar, type IconName } from './src/ui';
-import { CHAT_MODELS } from './src/words';
 
 const CONFIG_PROBLEMS: Record<ConfigProblem, string> = {
   missing: 'This build has no backend address. Fill in app/.env and start it again.',
@@ -144,7 +143,6 @@ export default function App() {
   const [chatOn, setChatOn] = useState(false);
   // The conversation lives here, on the phone, for as long as the app is open.
   const [talk, setTalk] = useState<ChatLine[]>([]);
-  const [chatModel, setChatModel] = useState(CHAT_MODELS[0].id);
 
   // The id of the account that was deleted from this phone. Its session can still be
   // stored for a moment, or for good when the phone could not remove it: it counts as none.
@@ -285,7 +283,7 @@ export default function App() {
               signInOnSite={built.site}
             />
           ) : tab === 'chat' ? (
-            <Chat door={built.door} lines={talk} onLines={setTalk} model={chatModel} onModel={setChatModel} onSessionEnded={sessionDoubted} />
+            <Chat door={built.door} lines={talk} onLines={setTalk} onSessionEnded={sessionDoubted} />
           ) : (
             <Account
               door={built.door}

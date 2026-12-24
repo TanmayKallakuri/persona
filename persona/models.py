@@ -1,7 +1,7 @@
 """Loads and checks models.toml: which model each role uses and what each model costs.
 
 No role is tied to a model in code. To try another model for one command, set
-PERSONA_MODEL_<ROLE>, for example PERSONA_MODEL_SITE_MAPPER=kimi-k3-1-pro. The override
+PERSONA_MODEL_<ROLE> to the id of a model the file lists. The override
 goes through the same checks as the file.
 
 The provider facts live here, in PROVIDERS, not in the file. A role may name a rule from
@@ -41,6 +41,10 @@ RULE_PROVIDER = "rule"
 RULE_PREFIX = "rule:"
 
 PROVIDERS: dict[str, Provider] = {
+    # Anthropic's API, which runs Claude. It is no enclave: what a role sends there leaves
+    # the private path.
+    "anthropic": Provider("anthropic", private=False, api_key_setting="anthropic_api_key"),
+    # No model in models.toml is on Tinfoil now. The provider stays for one that is put back.
     "tinfoil": Provider("tinfoil", private=True, api_key_setting="tinfoil_api_key"),
     # A rule is code in this process: nothing leaves the laptop, and it has no key.
     RULE_PROVIDER: Provider(RULE_PROVIDER, private=True, api_key_setting=None),
@@ -167,15 +171,13 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
                 f"is on the provider {provider.name!r}, which is not private."
             )
 
-    # The chat's models: a person's own words go to them, so each is on a private provider.
+    # The chat's models. A person's own words go to them, on whichever provider each is on.
     chat = data.get("chat_models", [])
     if not isinstance(chat, list) or not all(isinstance(m, str) for m in chat) or len(set(chat)) != len(chat):
         raise ModelsError("chat_models must be a list of model ids, each named once.")
     for model_id in chat:
         if model_id not in models or model_id.startswith(RULE_PREFIX):
             raise ModelsError(f"chat_models names {model_id!r}, which is not listed in models.toml.")
-        if not providers[models[model_id].provider].private:
-            raise ModelsError(f"chat_models names {model_id!r}, which is not on a private provider.")
 
     return Models(providers, models, roles, tuple(private_only), tuple(chat))
 

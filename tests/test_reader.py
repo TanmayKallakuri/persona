@@ -615,8 +615,13 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
 
     def test_a_role_that_names_a_model_ends_the_job_before_anything_starts(self):
-        for named in ("deepseek-v4-1-flash", "rule:first_job"):
-            self.models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": named})
+        # The file's one model is on no private provider, so the file itself refuses it here.
+        with self.assertRaises(ModelsError):
+            load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "claude-opus-5-6"})
+        # A model on a private provider passes the file, and the job refuses it.
+        three = Path(__file__).resolve().parent / "fixtures" / "models_three.toml"
+        for named in ("model-good", "rule:first_job"):
+            self.models = load_models(three, environ={"PERSONA_MODEL_ACCOUNT_READER": named})
             self.assertEqual(self.models.model_for("account_reader").id, named)
             job = self.read()
             self.assertEqual((job.state, job.reason_code), ("failed", "reader_model_not_allowed"), named)

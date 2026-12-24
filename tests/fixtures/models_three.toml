@@ -1,0 +1,25 @@
+# Three made-up models for the tests of the model test ground, which compares candidates.
+# The pipeline's own file is models.toml, and it names one model.
+private_only_roles = ["account_reader"]
+
+[roles]
+main = "rule:first_job"
+site_mapper = "model-good"
+account_reader = "rule:reader_walk"
+extractor = "model-good"
+trait_maker = "model-good"
+
+[models."model-good"]
+provider = "tinfoil"
+input_usd_per_million = 0.60
+output_usd_per_million = 1.45
+
+[models."model-broken"]
+provider = "tinfoil"
+input_usd_per_million = 4.00
+output_usd_per_million = 20.00
+
+[models."model-sloppy"]
+provider = "tinfoil"
+input_usd_per_million = 1.80
+output_usd_per_million = 5.75

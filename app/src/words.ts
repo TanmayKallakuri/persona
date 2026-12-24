@@ -310,11 +310,3 @@ export function canStartDream(dream: Dream | null, google: boolean): boolean {
 export const CHAT_GREETING = "While I'm learning about you, let's talk. Ask me anything.";
 export const CHAT_LOCKED = 'The chat opens when your first dream starts.';
 export const CHAT_NOTED = 'Kept a note from this.';
-
-/** The models a person may pick for the chat, the first one unless they pick. The choice
- * changes the chat only: a dream uses its own. */
-export const CHAT_MODELS: readonly { id: string; name: string }[] = [
-  { id: 'deepseek-v4-1-flash', name: 'DeepSeek' },
-  { id: 'kimi-k3-1-pro', name: 'Kimi' },
-  { id: 'glm-5-3', name: 'GLM' },
-];

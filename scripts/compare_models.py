@@ -1,7 +1,7 @@
 """The model test ground: the same made-up work for each candidate model.
 
     python scripts/compare_models.py
-    python scripts/compare_models.py --models kimi-k3-1-pro,glm-5-3 --jobs extractor,labeller
+    python scripts/compare_models.py --jobs extractor,labeller
     python scripts/compare_models.py --jobs mapper --sites lambdatest-playground
     python scripts/compare_models.py --jobs screen --screen-sites practicesoftwaretesting,bestbuy
 

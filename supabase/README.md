@@ -124,7 +124,7 @@ Same endpoint, same header. Any mix of the four parts can go in one request, and
       "latency_ms": 120,
       "tokens_in": 0,
       "tokens_out": 0,
-      "model": "deepseek-v4-1-flash",
+      "model": "claude-opus-5-6",
       "reason_code": null
     }
   ],
