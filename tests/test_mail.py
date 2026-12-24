@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import unittest
+from unittest import mock
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from persona import mail
 from persona.config import Config
 from persona.dream_store import DreamStoreError
 from persona.mail import Mail, MailError, MailRun
-from persona.models import Model
+from persona.models import Model, load_models
 from persona.spend import SpendCapReached
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -630,6 +631,25 @@ class ScriptTest(unittest.TestCase):
         self.store = store or Store()
         code = script.main(argv, read=read, out=printed.append, config=CONFIG, wiring=(None, MODEL, None), store=self.store)
         return code, printed, calls
+
+    def test_the_script_wires_the_model_the_committed_file_names_for_the_extractor(self):
+        # The script builds its own guard, model and caller when it is run for real. No
+        # other test went that way, and a leftover check there refused the file's own model.
+        printed: list[str] = []
+        wired: list[tuple] = []
+
+        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress, known, mark):
+            wired.append((model.id, caller))
+            return MailRun(listed=1, opened=1)
+
+        seen: list = []
+        with mock.patch.object(script, "caller_for", lambda provider, config: seen.append(provider.name) or "the caller"):
+            code = script.main(["--user", USER], read=read, out=printed.append, config=CONFIG, store=Store(known=()))
+        self.assertEqual(code, 0)
+        extractor = load_models(environ={}).model_for("extractor")
+        self.assertEqual(seen, [extractor.provider])
+        self.assertEqual(wired, [(extractor.id, "the caller")])
+        self.assertIn(f"Mail read with {extractor.id}: 1 purchase mails listed, 0 read before and not opened, 1 read.", printed)
 
     def test_it_prints_counts_and_the_cost_and_nothing_of_a_mail(self):
         run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
