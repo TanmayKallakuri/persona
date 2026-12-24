@@ -22,12 +22,14 @@ Nothing here reads or stores a user's data.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
@@ -42,6 +44,9 @@ from persona.spend import SpendCapReached, SpendGuard
 from persona.understand import EMPTY, FOUND, _amount, _names_a_product, _NOT_AN_ITEMS, _OTHER_DAY, _says, check_reply, understand
 
 LAYOUTS = REPO_ROOT / "tests" / "fixtures" / "layouts"
+# Pages by someone who did not write the readers: see the README in it.
+OTHERS = REPO_ROOT / "tests" / "fixtures" / "pages_from_others"
+FOLDERS = {"own": LAYOUTS, "others": OTHERS}
 ADDRESS = "https://store.review-check.example/account/purchases"
 AS_OF = date(2026, 12, 1)
 READERS = ("rules", "plain", "model")
@@ -53,25 +58,70 @@ class Layout:
 
     name: str
     about: str
-    split: str  # dev; held_out: the prompt was not worked on with it; sealed: nor was any code
+    split: str  # dev; held_out: the prompt was not worked on with it; sealed: nor was any code; others
     status: str  # found, empty or not_read
     purchases: tuple[tuple[str, str, str, int], ...]  # name, price, day, quantity
     private: tuple[str, ...]
     not_bought: tuple[str, ...]
+    folder: Path = LAYOUTS
 
     def html(self) -> str:
-        return (LAYOUTS / f"{self.name}.html").read_bytes().decode("utf-8")
+        return (self.folder / f"{self.name}.html").read_bytes().decode("utf-8")
 
 
-def load_layouts() -> list[Layout]:
-    pages = json.loads((LAYOUTS / "answers.json").read_bytes().decode("utf-8"))["pages"]
+def load_layouts(folder: Path = LAYOUTS) -> list[Layout]:
+    pages = json.loads((folder / "answers.json").read_bytes().decode("utf-8"))["pages"]
     return [
         Layout(
-            name, p["about"], p["split"], p["status"], tuple(tuple(item) for item in p["purchases"]),
-            tuple(p["private"]), tuple(p["not_bought"]),
+            name, p["about"], p.get("split", "others"), p["status"], tuple(tuple(item) for item in p["purchases"]),
+            tuple(p["private"]), tuple(p["not_bought"]), folder,
         )
         for name, p in pages.items()
     ]  # fmt: skip
+
+
+def problems(folder: Path) -> list[str]:
+    """What does not fit in a folder of pages and answers, a line for each. It names the page
+    and the place, and tells nothing about how a reader does."""
+    try:
+        pages = json.loads((folder / "answers.json").read_bytes().decode("utf-8"))["pages"]
+        files = {path.stem for path in folder.glob("*.html")}
+        found = [f"{name}: there is no {name}.html" for name in pages if name not in files]
+        found += [f"{name}.html: answers.json does not name it" for name in sorted(files - set(pages))]
+    except Exception as error:
+        return [f"answers.json cannot be read as it is ({type(error).__name__})"]
+    for name, page in pages.items():
+        if name not in files:
+            continue
+        if not re.fullmatch(r"[a-z0-9_]+", name):
+            found.append(f"{name}: use small letters, digits and _ only")
+        if not isinstance(page, dict) or {"about", "status", "purchases", "private", "not_bought"} - set(page):
+            found.append(f"{name}: it needs about, status, purchases, private and not_bought")
+            continue
+        text = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", (folder / f"{name}.html").read_bytes().decode("utf-8", "replace"))))
+        if page["status"] not in ("found", "empty", "not_read") or (page["status"] == "found") != bool(page["purchases"]):
+            found.append(f"{name}: status is found with purchases, and empty or not_read without")
+        for number, item in enumerate(page["purchases"], start=1):
+            if not (isinstance(item, list) and len(item) == 4 and all(isinstance(part, str) for part in item[:3]) and type(item[3]) is int):
+                found.append(f"{name}: purchase {number} is a name, a price, a day and a count")
+                continue
+            product, price, day, _count = item
+            if product not in text:
+                found.append(f"{name}: the name of purchase {number} is not on the page as written")
+            if not re.fullmatch(r"\d+\.\d{2}", price):
+                found.append(f"{name}: the price of purchase {number} is written like 24.50")
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or _placed(day, AS_OF) is None or day > AS_OF.isoformat():
+                found.append(f"{name}: the day of purchase {number} is written like 2026-11-03 and is not after {AS_OF.isoformat()}")
+        for kind in ("private", "not_bought"):
+            found += [f"{name}: {kind} text {n} is not on the page as written" for n, one in enumerate(page[kind], start=1) if one not in text]
+    return found
+
+
+def version() -> str:
+    """The reader's two files as they are, in short, so that a score can be tied to them."""
+    here = Path(__file__).resolve().parent
+    files = {name: (here / name).read_bytes().replace(b"\r\n", b"\n") for name in ("observe.py", "understand.py")}
+    return " ".join(f"{name} {hashlib.sha256(text).hexdigest()[:12]}" for name, text in files.items())
 
 
 def _day(page: Page, at: int) -> str | None:

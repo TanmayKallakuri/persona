@@ -11,6 +11,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -195,6 +197,21 @@ class RealRunTest(unittest.TestCase):
         code, said, asked, _ = self.run_script(refused)
         self.assertEqual((code, asked), (1, 1))
         self.assertIn("The first call failed", said)
+
+
+class OtherFolderTest(unittest.TestCase):
+    def run_script(self, *arguments: str) -> tuple[int, str]:
+        path = Path(__file__).resolve().parent.parent / "scripts" / "compare_readers.py"
+        ended = subprocess.run([sys.executable, str(path), *arguments], capture_output=True, text=True, cwd=path.parent.parent)
+        return ended.returncode, ended.stdout + ended.stderr
+
+    def test_the_folder_of_others_is_checked_and_not_scored_while_it_is_empty(self):
+        if trial.load_layouts(trial.OTHERS):
+            self.skipTest("pages have been handed in")
+        self.assertEqual(self.run_script("--folder", "others", "--check"), (0, "0 pages, and all fits.\n"))
+        code, said = self.run_script("--folder", "others")
+        self.assertEqual(code, 1)
+        self.assertIn("There is no page in", said)
 
 
 class ReviewedPagesTest(TrialCase):

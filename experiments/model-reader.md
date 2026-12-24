@@ -52,6 +52,15 @@ The **sealed** pages were written after the reader's code was committed (`233aa0
 
 One read of 20 small pages by one model. It does not show how steady the answers are. The same author wrote the pages, the answers and the readers, so a person should check `tests/fixtures/layouts/answers.json`. 38 of 39 right still leaves room for a true precision near 87%. Real pages are far larger and messier.
 
+### Next: pages by someone else, before any check is changed
+
+`tests/fixtures/pages_from_others` waits for about 10 pages by a person who has not seen the readers. Its README is the brief to hand them. The reader stays as it was scored: a test holds the marks of `observe.py` and `understand.py`, and fails when either changes. The order is: the pages come in and are committed, they are scored once, the result is written down here, and only then is a check touched.
+
+```
+python scripts/compare_readers.py --folder others --check          # does what was handed in fit: free
+modal run deploy/reader_trial.py --folder others --spend 0.5       # the score: a founder's word
+```
+
 ### Cost
 
 About 1,900 tokens in and 150 out a page, most of it the prompt and the schema. That is 2.6 times what had been guessed without a call. A dream of 30 such pages would cost about **$0.32**. An outline is cut at 30,000 characters, so the longest page adds about $0.03. The prompt and the schema are the same for every page and are not cached yet.

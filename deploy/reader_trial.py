@@ -2,11 +2,12 @@
 
     modal run deploy/reader_trial.py                 # is the key there, and no model called
     modal run deploy/reader_trial.py --spend 1       # real calls, on made-up pages only
+    modal run deploy/reader_trial.py --folder others --spend 0.5   # on the pages someone else wrote
 
 It is an app of its own, started by a person by hand. It has no schedule and is never
 deployed, and it is not in deploy/modal_app.py: a run of that file makes an app of all that
 is in it. It starts no pickup, no dream and no sign-in, and opens no page but the made-up
-ones it brings (tests/fixtures/layouts).
+ones it brings (tests/fixtures/layouts and tests/fixtures/pages_from_others).
 
 What the container holds: the code, the made-up pages and a headless browser. Of the Modal
 secret `persona` the script is handed the model's key and the day's cap and nothing else. It
@@ -32,7 +33,7 @@ KEY = "ANTHROPIC_API_KEY"
 HANDED_ON = (KEY, "DAILY_CAP_USD", "PERSONA_SPEND_FILE", "PERSONA_TRIAL_BROWSER", "PLAYWRIGHT_BROWSERS_PATH", "PATH", "HOME")
 MODEL = "claude-opus-5-6"
 MOST_USD = 1.0  # what a founder agreed to, on 24 December 2026
-FOLDERS = ("persona", "scripts", "tests/fixtures/layouts")
+FOLDERS = ("persona", "scripts", "tests/fixtures/layouts", "tests/fixtures/pages_from_others")
 FILES = ("pyproject.toml", "README.md", "models.toml")
 SECONDS = 30 * 60
 
@@ -64,12 +65,12 @@ image = build_image() if modal.is_local() else modal.Image.debian_slim(python_ve
     timeout=SECONDS,
     retries=0,  # a run that failed is not started again by Modal
 )
-def trial(spend: float = 0.0) -> dict:
+def trial(spend: float = 0.0, folder: str = "own") -> dict:
     """The script's own lines are printed as they come. Returns what the model replied to the
     made-up pages, or nothing when no model was called."""
     held = bool(os.environ.get(KEY, "").strip())
     print(f"{KEY}: {'present' if held else 'absent'}")
-    asked = [sys.executable, "-u", f"{HOME}/scripts/compare_readers.py", "--pages"]
+    asked = [sys.executable, "-u", f"{HOME}/scripts/compare_readers.py", "--pages", "--folder", folder]
     replies = Path("/tmp/reader-run.json")
     if spend:
         if not held:
@@ -87,8 +88,8 @@ def trial(spend: float = 0.0) -> dict:
 
 
 @app.local_entrypoint()
-def main(spend: float = 0.0, save: str = "out/reader-run.json") -> None:
-    found = trial.remote(spend)
+def main(spend: float = 0.0, folder: str = "own", save: str = "out/reader-run.json") -> None:
+    found = trial.remote(spend, folder)
     if found:
         path = REPO / save  # out/ is git-ignored
         path.parent.mkdir(parents=True, exist_ok=True)

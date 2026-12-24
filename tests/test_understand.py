@@ -17,11 +17,12 @@ from persona.gateway import ModelCallTimeout
 from persona.history import purchases_from_reply, read_listing
 from persona.models import PROVIDERS, Model, ModelsError, load_models
 from persona.observe import WORDS, Node, Page, names_may_be_shown, read_page, view
-from persona.reader_trial import Budget, load_layouts
+from persona.reader_trial import FOLDERS, Budget, load_layouts, problems, version
 from persona.spend import SpendCapReached, SpendGuard
 from persona.understand import SCHEMA, SYSTEM_MESSAGE, check_reply, understand
 
 ADDRESS = "https://www.example.com/account/purchases"
+READER = "observe.py 68a995f9b8f1 understand.py 00bd3cfbe1c8"  # as scored on 24 December 2026
 TODAY = date(2026, 12, 1)
 
 
@@ -357,6 +358,45 @@ class ScriptTest(unittest.TestCase):
                 # With no key the run ends before a browser is started or a call is made.
                 self.assertEqual(self.script.main(["--model", "claude-opus-5-6", "--spend", "1"]), 1)
                 self.assertIn("ANTHROPIC_API_KEY is not set", said.getvalue())
+
+
+class PagesFromOthersTest(unittest.TestCase):
+    """What someone else hands in is checked for its form before it is scored."""
+
+    GOOD = {"about": "x", "status": "found", "purchases": [["Tea & Cake", "9.00", "2026-11-03", 1]], "private": ["Sam"], "not_bought": []}
+
+    def found(self, answers: object, html: str = "<p>Tea &amp; Cake</p><p>$9.00 Sam</p>", name: str = "one") -> list[str]:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / f"{name}.html").write_text(html, encoding="utf-8")
+            (Path(folder) / "answers.json").write_text(answers if isinstance(answers, str) else json.dumps({"pages": answers}), encoding="utf-8")
+            return problems(Path(folder))
+
+    def test_a_page_and_its_answers_that_fit_say_nothing(self):
+        self.assertEqual(self.found({"one": self.GOOD}), [])
+        for folder in FOLDERS.values():
+            self.assertEqual(problems(folder), [], folder.name)
+
+    def test_what_does_not_fit_is_named_by_its_place(self):
+        for change, wanted in (
+            ({"purchases": [["Coffee", "9.00", "2026-11-03", 1]]}, "the name of purchase 1 is not on the page"),
+            ({"purchases": [["Tea & Cake", "$9", "2026-11-03", 1]]}, "written like 24.50"),
+            ({"purchases": [["Tea & Cake", "9.00", "3 Nov 2026", 1]]}, "written like 2026-11-03"),
+            ({"purchases": [["Tea & Cake", "9.00", "2026-12-20", 1]]}, "is not after 2026-12-01"),
+            ({"purchases": [["Tea & Cake", "9.00", "2026-11-03"]]}, "a name, a price, a day and a count"),
+            ({"purchases": []}, "status is found with purchases"), ({"status": "empty"}, "status is found with purchases"),
+            ({"private": ["Alex"]}, "private text 1 is not on the page"),
+        ):  # fmt: skip
+            (said,) = self.found({"one": {**self.GOOD, **change}})
+            self.assertIn(wanted, said)
+        self.assertIn("answers.json does not name it", self.found({})[0])
+        self.assertIn("there is no two.html", self.found({"one": self.GOOD, "two": self.GOOD})[0])
+        self.assertIn("it needs about, status", self.found({"one": {"about": "x"}})[0])
+        self.assertIn("cannot be read", self.found("not json")[0])
+
+    def test_the_reader_is_the_one_that_was_scored(self):
+        # The pages of someone else are scored before any check is changed. When this fails, a
+        # check or the filter was changed: score them first, then write the new marks here.
+        self.assertEqual(version(), READER)
 
 
 class BudgetTest(unittest.TestCase):

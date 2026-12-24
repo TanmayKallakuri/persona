@@ -3,6 +3,7 @@
     python scripts/compare_readers.py
     python scripts/compare_readers.py --pages
     python scripts/compare_readers.py --replay
+    python scripts/compare_readers.py --folder others --check
     python scripts/compare_readers.py --model <id from models.toml> --spend 1.00 --pages --save out/reader-run.json
 
 The first two call no model, need no key and cost nothing: the model's part is simulated
@@ -14,6 +15,9 @@ With --model real calls are made, on the made-up pages only, through the day's s
 It needs --spend, the most dollars this run may cost. A person decides on that, each time.
 The pages are shown with their names hidden and with their names shown, whatever provider the
 model is on: nothing on them is anyone's.
+
+--folder others takes the pages someone else wrote (tests/fixtures/pages_from_others). With
+--check it only says what does not fit in them. No page is let onto the network.
 
 It needs the key of that model's provider and no other setting, from .env or the
 environment. When the first call fails the run stops there. --save keeps the model's replies
@@ -101,9 +105,10 @@ def real_run(config: Config, spend: float, model, path: Path | None = None) -> t
 
 
 def save(path: Path | None, model_id: str, replies: list[dict]) -> int:
+    """Keep the replies, with the reader they were scored by."""
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"model": model_id, "replies": replies}, indent=1), encoding="utf-8")
+        path.write_text(json.dumps({"model": model_id, "reader": trial.version(), "replies": replies}, indent=1), encoding="utf-8")
         print(f"The replies are in {path}")
     return 0
 
@@ -115,12 +120,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spend", type=float, help="with --model: the most dollars this run may cost")
     parser.add_argument("--repeat", type=int, default=1, help="with --model: how often each page is read")
     parser.add_argument("--replay", action="store_true", help="the replies a model once gave, through the code of today")
+    parser.add_argument("--folder", choices=sorted(trial.FOLDERS), default="own", help="whose pages")
+    parser.add_argument("--check", action="store_true", help="only say what does not fit in the folder")
     parser.add_argument("--save", type=Path, help="with --model: a file for the model's replies")
     args = parser.parse_args(argv)
     if (args.model is None) != (args.spend is None):
         parser.error("--model and --spend go together: real calls cost money")
     if args.replay and args.model:
         parser.error("--replay calls no model")
+    if args.replay and args.folder != "own":
+        parser.error("--replay has replies to the own pages only")
+    folder = trial.FOLDERS[args.folder]
+    wrong = trial.problems(folder)
+    for one in wrong:
+        print(one)
+    if args.check or wrong:
+        print(f"{len(wrong)} things do not fit." if wrong else f"{len(trial.load_layouts(folder))} pages, and all fits.")
+        return 1 if wrong else 0
+    if not trial.load_layouts(folder):
+        print(f"There is no page in {folder.relative_to(trial.REPO_ROOT)} yet. Its README.md says how to add one.")
+        return 1
+    print(f"The reader: {trial.version()}")
 
     environ = {} if args.model is None else {"PERSONA_MODEL_EXTRACTOR": args.model}
     try:
@@ -147,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     # whether a second read adds anything.
     times = 2 if caller is None else max(1, args.repeat)
     replies: list[dict] = []
-    layouts = trial.load_layouts()
+    layouts = trial.load_layouts(folder)
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         # A simulated call costs nothing and never touches the day's total.
         guard = guard or SpendGuard(cap_usd=1_000.0, path=Path(folder) / "spend.json")
@@ -156,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
 
         def evaluate(html: str, script: str) -> str:
             context = browser.new_context()
+            context.route("**/*", lambda route: route.abort())  # a page someone wrote may ask for things
             try:
                 page = context.new_page()
                 page.set_content(html)
