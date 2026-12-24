@@ -124,7 +124,7 @@ class LayoutsTest(HistoryCase):
 
     def test_a_flat_card_a_list_group_and_a_table_with_a_date_heading_are_read(self):
         flat = "".join(
-            f"<div><span>Purchased on {day}</span><h3>{name}</h3><span>{price}</span></div>"
+            f"<div><span>Purchased on {day}</span><h3>{name}</h3><span>Qty: 1</span> <span>{price}</span></div>"
             for day, name, price in (("3 November 2026", LAMP, "\u20ac24,50"), ("14 Sept. 2026", TEA, "\u20ac6,25"))
         )
         self.assertEqual(
@@ -159,9 +159,9 @@ class RightOrderTest(HistoryCase):
 
     def test_a_part_with_two_orders_dates_or_numbers_is_not_read(self):
         item = f'<p><a href="/p">{LAMP}</a> <span>$24.50</span></p>'
-        self.assert_unread(f"<div><p>Ordered Nov 3, 2026</p><p>Ordered Sep 14, 2026</p>{item}</div>")
+        self.assert_unread(f"<article><p>Ordered Nov 3, 2026</p><p>Ordered Sep 14, 2026</p>{item}</article>")
         self.assert_unread(
-            f"<div><p>Ordered Nov 3, 2026</p><p>Order # A-1001</p><p>Order # A-1002</p>{item}</div>"
+            f"<article><p>Ordered Nov 3, 2026</p><p>Order # A-1001</p><p>Order # A-1002</p>{item}</article>"
         )
 
     def test_a_price_that_could_be_another_items_is_not_read(self):
@@ -176,19 +176,19 @@ class RightOrderTest(HistoryCase):
             ("cents in a part of their own", f'<p><a href="/a">{LAMP}</a></p><p><b>$24</b><b>50</b></p>'),
             ("a refund", f'<p><a href="/a">{LAMP}</a></p><p>-$24.50</p>'),
         ):
-            self.assert_unread(f"<div>{head}{items}</div>", name)
+            self.assert_unread(f"<article>{head}{items}</article>", name)
 
     def test_the_price_beside_the_orders_date_is_not_an_items_price(self):
         self.assert_unread(
-            f'<div><div><p>Nov 3, 2026</p><p>$26.00</p></div><div><a href="/p">{LAMP}</a></div></div>'
+            f'<article><div><p>Nov 3, 2026</p><p>$26.00</p></div><div><a href="/p">{LAMP}</a></div></article>'
         )
 
     def test_the_heading_of_an_order_is_not_a_purchase(self):
         items = f'<div><a href="/p">{LAMP}</a> <span>$24.50</span></div><div><a href="/p">{TEA}</a> <span>$6.25</span></div>'
         for words in ("Robin Example", "Collected at the counter"):
-            self.assert_unread(f"<div><p><b>Nov 3, 2026</b> <b>{words}</b> <b>$30.75</b></p>{items}</div>", words)
+            self.assert_unread(f"<article><p><b>Nov 3, 2026</b> <b>{words}</b> <b>$30.75</b></p>{items}</article>", words)
         self.assertEqual(
-            self.bought(f"<div><p><b>Nov 3, 2026</b> <b>#A-1001</b> <b>$30.75</b></p>{items}</div>"),
+            self.bought(f"<article><p><b>Nov 3, 2026</b> <b>#A-1001</b> <b>$30.75</b></p>{items}</article>"),
             [("2026-11-03", LAMP, "$24.50"), ("2026-11-03", TEA, "$6.25")],
         )
 
@@ -198,16 +198,16 @@ class RightOrderTest(HistoryCase):
             "<p>Delivered Nov 6, 2026</p>", "<p>Estimated delivery</p><p>Nov 6, 2026</p>",
             "<p>Return by Nov 6, 2026</p>", "<p>Arriving Nov 6, 2026</p>",
         ):  # fmt: skip
-            self.assert_unread(f"<div>{shown}{item}</div>", shown)
+            self.assert_unread(f"<article>{shown}{item}</article>", shown)
             self.assertEqual(
-                self.bought(f"<div><p>Order placed: Nov 3, 2026</p>{shown}{item}</div>"),
+                self.bought(f"<article><p>Order placed: Nov 3, 2026</p>{shown}{item}</article>"),
                 [("2026-11-03", LAMP, "$24.50")],
             )
 
     def test_a_date_with_no_label_is_not_used_where_orders_have_one(self):
         inner = f'<div><p>Nov 6, 2026</p><a href="/p">{LAMP}</a> <span>$24.50</span></div>'
         self.assertEqual(
-            self.bought(f"<div><p>Order placed: Nov 3, 2026</p>{inner}</div>"), [("2026-11-03", LAMP, "$24.50")]
+            self.bought(f"<article><p>Order placed: Nov 3, 2026</p>{inner}</article>"), [("2026-11-03", LAMP, "$24.50")]
         )
 
     def test_the_end_of_one_order_does_not_label_the_next(self):
@@ -284,7 +284,7 @@ class EmptyAndUnreadTest(HistoryCase):
             ("a date in numbers beside it", self.SAYS + "<p>11/03/2026</p>"),
             ("hidden words", '<p style="display: none">You have no purchases yet.</p><p>Oops</p>'),
             ("an error", "<p>Something went wrong. We could not load your orders.</p>"),
-            ("dates in numbers only", f'<div><p>11/03/2026</p><a href="/p">{LAMP}</a> <span>$24.50</span></div>'),
+            ("dates in numbers only", f'<article><p>11/03/2026</p><a href="/p">{LAMP}</a> <span>$24.50</span></article>'),
         ):
             self.assert_unread(html, name)
 

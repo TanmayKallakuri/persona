@@ -24,8 +24,9 @@ from test_dream import FakeBackend  # noqa: E402
 from test_pickup import Endpoint  # noqa: E402
 
 from persona.config import Config  # noqa: E402
+from persona.dream import job_line  # noqa: E402
 from persona.dream_store import DreamStore  # noqa: E402
-from persona.extract import PageCollector  # noqa: E402
+from persona.extract import PageCollector, events_from_reply, item_key  # noqa: E402
 from persona.guards import (  # noqa: E402
     REASON_CODES,
     approved_address,
@@ -187,7 +188,7 @@ class ListingTest(unittest.TestCase):
             None, {}, {"names": [], "prices": ["$1.00"]}, {"names": [LAMP], "prices": []},
             {"names": [LAMP], "prices": ["call us"]}, {"names": ["12345"], "prices": ["$1.00"]},
             {"names": [7], "prices": ["$1.00"]}, {"names": ["x" * 201], "prices": ["$1.00"]},
-            {"names": [LAMP] * 6, "prices": ["$1.00"]},
+            {"names": [LAMP, SOCKS], "prices": ["$1.00"]}, {"names": [LAMP], "prices": ["$1.00", "$2.00"]},
         ):  # fmt: skip
             order = an_order("Nov 3, 2026", (TEA, "$2.00"))
             order["items"].append(item)
@@ -253,6 +254,25 @@ class PurchasesFromReplyTest(unittest.TestCase):
         extraction = purchases(self.TEXT, reply)
         self.assertEqual((extraction.items_kept, extraction.items_dropped), (3, 4))
 
+    def test_an_item_the_reply_leaves_out_is_omitted_and_not_dropped(self):
+        reply = careful(items_text(read_listing(self.TEXT, TODAY)))["items"]
+        wrong = {**reply[1], "price": "$1.00"}
+        for name, items, kept, dropped, omitted in (
+            ("all three", reply, 3, 0, 0),
+            ("one of three", reply[:1], 1, 0, 2),
+            ("one right, one wrong, one left out", [reply[0], wrong], 1, 1, 1),
+            ("one wrong and then right", [wrong, reply[1]], 1, 1, 2),
+            ("one of no order", [reply[0], {**reply[1], "order": 9}], 1, 1, 2),
+        ):
+            extraction = purchases(self.TEXT, {"items": items})
+            self.assertEqual(
+                (extraction.items_kept, extraction.items_dropped, extraction.items_omitted), (kept, dropped, omitted), name
+            )
+        # A product the same order shows in a second part is one purchase, and none is lost.
+        part = an_order("Nov 3, 2026", (LAMP, "$24.50"), number="A-1001")
+        extraction = purchases(page_text(part, part))
+        self.assertEqual((extraction.items_kept, extraction.items_dropped, extraction.items_omitted), (1, 0, 0))
+
     def test_a_reply_writes_no_count_date_or_key(self):
         reply = careful(items_text(read_listing(self.TEXT, TODAY)))
         plain = purchases(self.TEXT, reply).events
@@ -283,6 +303,29 @@ class PurchasesFromReplyTest(unittest.TestCase):
         text = page_text(*(an_order(day, (LAMP, "$24.50")) for day in ("Nov 3, 2026", "Nov 3, 2026", "Sep 14, 2026")))
         events = purchases(text).events
         self.assertEqual((len(events), len({event["item_ref"] for event in events})), (3, 3))
+
+    def test_two_orders_of_one_day_are_two_when_they_show_numbers(self):
+        numbered = [an_order("Nov 3, 2026", (LAMP, "$24.50"), number=number) for number in ("A-1001", "A-1002")]
+        events = purchases(page_text(*numbered)).events
+        self.assertEqual((len({e["item_ref"] for e in events}), len({e["raw_ref"] for e in events})), (2, 2))
+        # With no number only the day tells orders apart: both purchases are kept, and they
+        # count as one order. That is an undercount and never an invented order.
+        events = purchases(page_text(*(an_order("Nov 3, 2026", (name, "$1.00")) for name in (LAMP, TEA)))).events
+        self.assertEqual((len({e["item_ref"] for e in events}), len({e["raw_ref"] for e in events})), (2, 1))
+
+    def test_a_listing_and_an_order_page_do_not_share_a_key(self):
+        # NOT SUPPORTED: moving a site that was read from its history to a list with order
+        # pages. A listing shows an order's number and an order page is known by the last
+        # part of its address. Nothing on the listing proves that the two are the same, so
+        # the keys are not made to meet, and the backend's unique index (user, site,
+        # item_ref) would store the purchase a second time.
+        listed = purchases(page_text(an_order("Nov 3, 2026", (LAMP, "$24.50"), number="A-1001"))).events
+        text = f"Nov 3, 2026\n{LAMP}\t$24.50"
+        reply = json.dumps({"order_date": "Nov 3, 2026", "items": [{"name": LAMP, "quantity": 1, "price": "$24.50"}]})
+        paged = [events_from_reply(reply, text, f"{HISTORY}/{last}", TODAY).events for last in ("A-1001", "7f3c")]
+        refs = [events[0]["item_ref"] for events in (listed, *paged)]
+        self.assertEqual(len(set(refs)), 3)
+        self.assertEqual(refs[1], item_key(f"{HISTORY}/A-1001", LAMP))  # an order page's key is as before
 
     def test_one_order_shown_in_two_parts_is_counted_once(self):
         part = an_order("Nov 3, 2026", (LAMP, "$24.50"), number="A-1001")
@@ -418,6 +461,57 @@ class HistoryJobTest(JobCase):
         walk = Walk({account: TABLE})
         self.assert_ended(self.job(walk, [account]), "failed", "order_page_not_read", read=0, kept=0)
         self.assertEqual((walk.opened, walk.read, self.asked), ([account], [], []))
+
+    def test_a_pattern_list_that_found_no_order_page_is_not_an_empty_history(self):
+        # The walk opened the history, which only gives links, and found none to follow.
+        walk = Walk({HISTORY: EMPTY})
+        job = self.job(walk, [HISTORY, f"{HISTORY}/*"])
+        self.assertEqual((walk.opened, walk.read, self.asked), ([HISTORY], [], []))
+        self.assert_ended(job, "failed", "order_page_not_read", read=0, kept=0)
+        self.assertEqual([row for row in job.trace_steps if row["tool"] == "extract_items"], [])
+        # A history that is read itself and says it is empty is a read that is done.
+        job = self.job(Walk({HISTORY: EMPTY}))
+        self.assert_ended(job, "done", None, read=1, kept=0)
+        self.assertEqual(job.trace_steps[-1]["args_redacted"]["history"], "empty")
+
+    def test_saved_items_do_not_stand_in_for_purchases(self):
+        favorites = f"{HOST}/account/favorites"
+        self.answer = lambda sent: (
+            careful(sent) if sent.startswith("ORDER") else {"items": [{"name": "Made-up Mug", "quantity": 1, "price": None}]}
+        )
+        for name, addresses, texts, state, code, read, types in (
+            ("order pages wanted, none found", [HISTORY, f"{HISTORY}/*"], {}, "failed", "order_page_not_read", 1, ["saved"]),
+            ("a history that gave no text", [HISTORY], {}, "failed", "order_page_not_read", 1, ["saved"]),
+            ("a history not made out", [HISTORY], {HISTORY: UNREAD}, "failed", "order_page_not_read", 1, ["saved"]),
+            ("a history that says it is empty", [HISTORY], {HISTORY: EMPTY}, "done", None, 2, ["saved"]),
+            ("a history with orders", [HISTORY], {HISTORY: TABLE}, "done", None, 2, ["purchased"] * 4 + ["saved"]),
+            ("no purchases asked for", [f"{HOST}/account"], {}, "done", None, 1, ["saved"]),
+        ):  # fmt: skip
+            with self.subTest(name):
+                job = self.job(Walk({favorites: "My favorites\nMade-up Mug\n", **texts}), [*addresses, favorites])
+                self.assert_ended(job, state, code, read=read, kept=len(types))
+                self.assertEqual([event["type"] for event in job.events], types)
+
+    def test_a_partial_read_says_what_is_missing(self):
+        text = json.loads(TABLE)
+        self.assertEqual(text["unread"], 1)  # the page itself has an order the script left out
+        for name, change, kept, dropped, omitted in (
+            ("one of four", lambda items: items[:1], 1, 0, 3),
+            ("one wrong and two left out", lambda items: [items[0], {**items[1], "price": "$9.99"}], 1, 1, 2),
+        ):
+            with self.subTest(name):
+                self.answer = lambda sent: {"items": change(careful(sent)["items"])}  # noqa: B023
+                job = self.job(Walk({HISTORY: TABLE}))
+                # The evidence that passed is kept, and the job says that it is not all.
+                self.assert_ended(job, "done", None, read=1, kept=kept)
+                self.assertEqual(job.counts["items_dropped"], dropped + omitted)
+                shown_row = job.trace_steps[-1]["args_redacted"]
+                self.assertEqual(
+                    {key: shown_row[key] for key in ("items_found", "items_kept", "items_dropped", "items_omitted", "not_read")},
+                    {"items_found": 4, "items_kept": kept, "items_dropped": dropped, "items_omitted": omitted, "not_read": 1},
+                )
+                line = job_line({"state": job.state, "counts": job.counts})
+                self.assertIn(f"items kept {kept}, items dropped {dropped + omitted}", line)
 
     def test_an_unrelated_page_and_an_unapproved_link_are_not_read(self):
         account, other = f"{HOST}/account", f"{HOST}/other/purchases"

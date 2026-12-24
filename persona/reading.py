@@ -5,10 +5,14 @@ calls it.
 
 A page that was opened is not a page that was read. A job ends done only when every page
 that shows orders was read: an order page or a purchase history whose text never came, and
-a history that could not be made out, end the job order_page_not_read. So does a list with
-no pattern entry from which nothing was read. A history that says it is empty was read, and
-its trace row says empty (persona/history.py). With a pattern entry, a walk that found no
-link to an order page still ends done, with pages_read 0: that count says nothing was read.
+a history that could not be made out, end the job order_page_not_read. So does a list from
+which nothing was read, and a list with a pattern entry when no order page was read: the
+walk found no link to one, and that is no proof that there is none. What was read beside
+it, such as saved items, is kept. Only a history that says itself that it is empty was read
+and is empty, and its trace row says so (persona/history.py).
+
+items_dropped is what a reply lost: the entries that failed the check and, of a purchase
+history, the items the reply said nothing of.
 
 The job returns the same parts as a mapping job, with events and no site record. The page
 texts are held in memory for the job and are gone when it ends.
@@ -351,13 +355,15 @@ def run_reading(
         if order_page(address, read_addresses) or history_page(address, read_addresses)
     )
     named = sum(1 for address in set(read_addresses) if history_page(address, read_addresses))
-    only_exact = not any(address.endswith("/*") for address in read_addresses)
+    # A pattern stands for order pages, so a list with one is there to read purchases.
+    orders_wanted = any(address.endswith("/*") for address in read_addresses)
     if state == "done" and any(call.code not in (None, NOT_READ) for call in calls):
         state, code = "failed", "extract_failed"
     elif state == "done" and (
         not_read  # a history whose orders could not be made out
         or held_orders < max(order_pages_opened, named)  # opened, and its text was never held
-        or (only_exact and not held)  # pages were opened and none of them was read
+        or not held  # pages were opened and none of them was read
+        or (orders_wanted and not held_orders)  # other pages were read and no purchase was
     ):
         state, code = "failed", NOT_READ
 
@@ -371,5 +377,7 @@ def run_reading(
     counts["writes_blocked"] = writes_blocked
     counts["pages_read"] = len(held) - not_read
     counts["items_kept"] = len(events)
-    counts["items_dropped"] = sum(call.extraction.items_dropped for call in calls if call.extraction)
+    counts["items_dropped"] = sum(
+        call.extraction.items_dropped + call.extraction.items_omitted for call in calls if call.extraction
+    )
     return ReadingResult(state, code, counts, trace, danger, events=events)

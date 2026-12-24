@@ -162,6 +162,7 @@ class Extraction:
     items_kept: int = 0
     items_dropped: int = 0
     order_date: date | None = None  # the date code read, when it read one
+    items_omitted: int = 0  # items code found on a listing that the reply said nothing of
 
 
 _SPACE = re.compile(r"\s+")

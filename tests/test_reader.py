@@ -563,9 +563,11 @@ class ReadingCase(unittest.TestCase):
 
 
 class ReadingJobTest(ReadingCase):
-    def test_a_good_run_is_done_with_the_session_check_row_first(self):
+    def test_a_walk_that_ran_has_the_session_check_row_first(self):
+        # The list has a pattern and the made-up worker held no order page: the walk ran to
+        # its end and read nothing, which is not done.
         job = self.read()
-        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
         self.assertEqual(
             self.events,
             ["browser started", "block entered", "playwright connected", "session check",
@@ -648,7 +650,7 @@ class ReadingJobTest(ReadingCase):
             self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
             self.read()
             self.assertEqual(len(made), 2)  # a new object for each job
-        self.assertEqual(job.state, "done")
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))  # no page was held
         self.assertEqual({row["model"] for row in job.trace_steps[1:]}, {"rule:reader_walk"})
         self.assertEqual(self.models.model_for("account_reader").id, "rule:reader_walk")
 
@@ -659,7 +661,7 @@ class ReadingJobTest(ReadingCase):
             ("blocked", worker_result("blocked", danger=blocked), "blocked", "http_403"),
             ("blocked, no kind", worker_result("blocked"), "blocked", "blocked"),
             ("blocked, odd kind", worker_result("blocked", danger=[{"kind": "Not A Code"}]), "blocked", "blocked"),
-            ("finished", worker_result("ok", 1), "done", None),
+            ("finished, nothing read", worker_result("ok", 1), "failed", "order_page_not_read"),
             ("finished with none", worker_result("ok", 0), "failed", "no_page_opened"),
             ("finished, no count", worker_result("ok", None), "failed", "no_page_opened"),
             ("finished, count not a number", worker_result("ok", True), "failed", "no_page_opened"),
@@ -761,7 +763,9 @@ class ReadingJobTest(ReadingCase):
         for addresses in (("about:blank",), ("", "chrome://newtab/"), ("about:blank", "data:text/html,x")):
             self.setUp()
             self.the_page = browser_with(*addresses)
-            self.assertEqual(self.read().state, "done", addresses)
+            # The walk ran: the job ends for what it read, and not for a tab.
+            self.assertEqual(self.read().reason_code, "order_page_not_read", addresses)
+            self.assertIn("worker", self.events, addresses)
 
     def test_no_page_is_opened_when_kernel_holds_no_kept_session(self):
         self.kept = False
@@ -813,7 +817,7 @@ class ReadingJobTest(ReadingCase):
 
     def test_the_browser_is_created_with_the_key_the_jobs_hosts_and_its_profile(self):
         job = self.read()
-        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))  # no page was held
         self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, HOSTS, PROFILE)])
 
     def test_the_browser_is_deleted_when_playwright_cannot_connect(self):
@@ -995,7 +999,8 @@ class ExtractingJobTest(ReadingCase):
     def test_no_page_makes_no_caller_and_no_events(self):
         self.pages_given = []
         job = self.read()
-        self.assertEqual((job.state, job.events, self.callers_made, self.asked), ("done", [], 0, []))
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
+        self.assertEqual((job.events, self.callers_made, self.asked), ([], 0, []))
         self.assertEqual(self.extract_rows(job), [])
         self.assertEqual((job.counts["pages_read"], job.counts["items_kept"], job.counts["items_dropped"]), (0, 0, 0))
 
@@ -1080,12 +1085,13 @@ class ExtractingJobTest(ReadingCase):
         self.worker_result, self.answers = worker_result("failed", order_pages_opened=3), [REPLY_1, REPLY_2]
         self.assertEqual(self.read().reason_code, "reader_not_finished")
 
-    def test_order_pages_opened_of_true_with_no_page_held_ends_done(self):
-        # A boolean is not a whole number: it is read as 0, not as 1 page opened.
+    def test_order_pages_opened_of_true_with_no_page_held_is_no_read(self):
+        # A boolean is read as 0 (the next test shows it with pages held). With no page held
+        # the job is not done whatever the count says.
         self.pages_given = []
         self.worker_result = worker_result("ok", order_pages_opened=True)
         job = self.read()
-        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
         self.assertEqual((job.events, job.counts["pages_read"], self.callers_made), ([], 0, 0))
 
     def test_order_pages_opened_that_is_not_a_whole_number_is_read_as_0(self):
@@ -1439,7 +1445,8 @@ class KernelReplyTest(ReadingCase):
         ):
             self.setUp()
             job, fake = self.read_with(self.kernel_reply(**changes))
-            self.assertEqual((job.state, job.reason_code), ("done", None), changes)
+            # The walk ran and held no page: the browser is not why the job ended.
+            self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"), changes)
             self.assertIsNone(job.detail, changes)
             self.assertEqual(fake.deleted, ["made-up-session"], changes)
             # Kernel was asked about the profile first, and the browser was asked to load
