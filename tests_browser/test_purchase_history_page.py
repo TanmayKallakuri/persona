@@ -51,7 +51,7 @@ def card(day: str, name: str, price: str, number: str = "", more: str = "") -> s
     shown = f"<p>Order # {number}</p>" if number else ""
     return (
         f"<li><div><p>Order placed: {day}</p>{shown}</div>"
-        f'<div><a href="/p">{name}</a> <span>{price}</span></div>{more}</li>'
+        f'<div><a href="/product/1">{name}</a> <span>{price}</span></div>{more}</li>'
     )
 
 
@@ -99,17 +99,17 @@ BOUGHT = [
 
 class LayoutsTest(HistoryCase):
     def test_a_table_and_repeated_cards_give_the_same_purchases(self):
-        for name in ("purchase_history_table", "purchase_history_cards"):
+        for name in ("purchase_history_table", "purchase_history_cards_marked"):
             self.assertEqual(self.bought(fixture(f"{name}.html")), BOUGHT, name)
             # The offline suites use the text the script gives, kept beside the page.
             self.assertEqual(self.text_of(fixture(f"{name}.html")), fixture(f"{name}.txt"), name)
 
     def test_the_quantity_is_the_items_own(self):
-        quantities = [i.quantity for o in self.listing(fixture("purchase_history_cards.html")).orders for i in o.items]
+        quantities = [i.quantity for o in self.listing(fixture("purchase_history_cards_marked.html")).orders for i in o.items]
         self.assertEqual(quantities, [1, 1, 1, 3])
 
     def test_nothing_else_of_the_account_leaves_the_page(self):
-        for name in ("purchase_history_table.html", "purchase_history_cards.html"):
+        for name in ("purchase_history_table.html", "purchase_history_cards_marked.html"):
             text = self.text_of(fixture(name))
             for never in (
                 "Robin", "example.invalid", "4242", "Example Street", "62701", "Hello", "Gold Watch", "999",
@@ -124,7 +124,7 @@ class LayoutsTest(HistoryCase):
 
     def test_a_flat_card_a_list_group_and_a_table_with_a_date_heading_are_read(self):
         flat = "".join(
-            f"<div><span>Purchased on {day}</span><h3>{name}</h3><span>Qty: 1</span> <span>{price}</span></div>"
+            f"<div><span>Purchased on {day}</span><p>Item:</p><h3>{name}</h3><span>Qty: 1</span> <span>{price}</span></div>"
             for day, name, price in (("3 November 2026", LAMP, "\u20ac24,50"), ("14 Sept. 2026", TEA, "\u20ac6,25"))
         )
         self.assertEqual(
@@ -137,7 +137,7 @@ class LayoutsTest(HistoryCase):
         self.assertEqual(self.bought(table), [("2026-11-03", LAMP, "24.50"), ("2026-09-14", TEA, "6.25")])
 
     def test_a_read_of_the_same_page_gives_the_same_text(self):
-        page = fixture("purchase_history_cards.html")
+        page = fixture("purchase_history_cards_marked.html")
         self.assertEqual(self.text_of(page), self.text_of(page))
 
 
@@ -146,19 +146,19 @@ class RightOrderTest(HistoryCase):
 
     def test_an_undated_or_unpriced_neighbour_takes_nothing_from_an_order(self):
         good = card("Nov 3, 2026", LAMP, "$24.50", "A-1001")
-        undated = f'<li><p>Processing</p><div><a href="/p">{TEA}</a> <span>$6.25</span></div></li>'
+        undated = f'<li><p>Processing</p><div><a href="/product/1">{TEA}</a> <span>$6.25</span></div></li>'
         listing = self.listing(f"<ul>{good}{undated}</ul>")
         self.assertEqual([i.names for o in listing.orders for i in o.items], [(LAMP,)])
         self.assertEqual(listing.unread, 1)
-        total_only = f'<li><p>Order placed: Sep 14, 2026</p><a href="/p">{TEA}</a><p>Order total: $6.25</p></li>'
+        total_only = f'<li><p>Order placed: Sep 14, 2026</p><a href="/product/1">{TEA}</a><p>Order total: $6.25</p></li>'
         listing = self.listing(f"<ul>{good}{total_only}</ul>")
         self.assertEqual(([i.names for o in listing.orders for i in o.items], listing.unread), ([(LAMP,)], 1))
         # The dated order has no price and the priced one no date: the two are not joined.
-        unpriced = f'<li><p>Order placed: Nov 3, 2026</p><a href="/p">{LAMP}</a><p>Order total: $24.50</p></li>'
+        unpriced = f'<li><p>Order placed: Nov 3, 2026</p><a href="/product/1">{LAMP}</a><p>Order total: $24.50</p></li>'
         self.assert_unread(f"<ul>{unpriced}{undated}</ul>")
 
     def test_a_part_with_two_orders_dates_or_numbers_is_not_read(self):
-        item = f'<p><a href="/p">{LAMP}</a> <span>$24.50</span></p>'
+        item = f'<p><a href="/product/1">{LAMP}</a> <span>$24.50</span></p>'
         self.assert_unread(f"<article><p>Ordered Nov 3, 2026</p><p>Ordered Sep 14, 2026</p>{item}</article>")
         self.assert_unread(
             f"<article><p>Ordered Nov 3, 2026</p><p>Order # A-1001</p><p>Order # A-1002</p>{item}</article>"
@@ -180,20 +180,24 @@ class RightOrderTest(HistoryCase):
 
     def test_the_price_beside_the_orders_date_is_not_an_items_price(self):
         self.assert_unread(
-            f'<article><div><p>Nov 3, 2026</p><p>$26.00</p></div><div><a href="/p">{LAMP}</a></div></article>'
+            f'<article><div><p>Nov 3, 2026</p><p>$26.00</p></div><div><a href="/product/1">{LAMP}</a></div></article>'
         )
 
     def test_the_heading_of_an_order_is_not_a_purchase(self):
-        items = f'<div><a href="/p">{LAMP}</a> <span>$24.50</span></div><div><a href="/p">{TEA}</a> <span>$6.25</span></div>'
+        items = f'<div><a href="/product/1">{LAMP}</a> <span>$24.50</span></div><div><a href="/product/1">{TEA}</a> <span>$6.25</span></div>'
         for words in ("Robin Example", "Collected at the counter"):
-            self.assert_unread(f"<article><p><b>Nov 3, 2026</b> <b>{words}</b> <b>$30.75</b></p>{items}</article>", words)
+            # The words in the order's own line are no product's: the items below keep the
+            # date, and the words go nowhere.
+            text = self.text_of(f"<article><p><b>Nov 3, 2026</b> <b>{words}</b> <b>$30.75</b></p>{items}</article>")
+            listing = read_listing(text, TODAY)
+            self.assertEqual((listing.items, listing.unread, words in text, "$30.75" in text), (2, 0, False, False), words)
         self.assertEqual(
             self.bought(f"<article><p><b>Nov 3, 2026</b> <b>#A-1001</b> <b>$30.75</b></p>{items}</article>"),
             [("2026-11-03", LAMP, "$24.50"), ("2026-11-03", TEA, "$6.25")],
         )
 
     def test_a_delivery_date_is_not_an_order_date(self):
-        item = f'<p><a href="/p">{LAMP}</a> <span>$24.50</span></p>'
+        item = f'<p><a href="/product/1">{LAMP}</a> <span>$24.50</span></p>'
         for shown in (
             "<p>Delivered Nov 6, 2026</p>", "<p>Estimated delivery</p><p>Nov 6, 2026</p>",
             "<p>Return by Nov 6, 2026</p>", "<p>Arriving Nov 6, 2026</p>",
@@ -205,13 +209,13 @@ class RightOrderTest(HistoryCase):
             )
 
     def test_a_date_with_no_label_is_not_used_where_orders_have_one(self):
-        inner = f'<div><p>Nov 6, 2026</p><a href="/p">{LAMP}</a> <span>$24.50</span></div>'
+        inner = f'<div><p>Nov 6, 2026</p><a href="/product/1">{LAMP}</a> <span>$24.50</span></div>'
         self.assertEqual(
             self.bought(f"<article><p>Order placed: Nov 3, 2026</p>{inner}</article>"), [("2026-11-03", LAMP, "$24.50")]
         )
 
     def test_the_end_of_one_order_does_not_label_the_next(self):
-        part = '<li><p>{}</p><p><a href="/p">{}</a> <span>$6.25</span></p><p>Delivered</p></li>'
+        part = '<li><p>{}</p><p><a href="/product/1">{}</a> <span>$6.25</span></p><p>Delivered</p></li>'
         self.assertEqual(
             self.bought(f"<ul>{part.format('Nov 3, 2026', LAMP)}{part.format('Sep 14, 2026', TEA)}</ul>"),
             [("2026-11-03", LAMP, "$6.25"), ("2026-09-14", TEA, "$6.25")],
@@ -238,7 +242,7 @@ class RightOrderTest(HistoryCase):
 class SuggestionsTest(HistoryCase):
     def test_what_a_shop_suggests_is_never_bought(self):
         order = card("Nov 3, 2026", LAMP, "$24.50", "A-1001")
-        extra = '<div><a href="/x">Made-up Gold Watch</a> <span>$999.00</span></div>'
+        extra = '<div><a href="/product/9">Made-up Gold Watch</a> <span>$999.00</span></div>'
         for name, html in (
             ("a section of its own", f"<ul>{order}</ul><section><h2>Recommended for you</h2>{extra}</section>"),
             ("flat after the orders", f"<ul>{order}</ul><h2>You might also like</h2>{extra}{extra}"),
@@ -254,7 +258,7 @@ class SuggestionsTest(HistoryCase):
 
     def test_suggestions_alone_are_neither_purchases_nor_an_empty_history(self):
         self.assert_unread(
-            '<h2>Recommended for you</h2><div><a href="/x">Made-up Gold Watch</a> <span>$999.00</span></div>'
+            '<h2>Recommended for you</h2><div><a href="/product/9">Made-up Gold Watch</a> <span>$999.00</span></div>'
         )
 
 
@@ -262,7 +266,7 @@ class EmptyAndUnreadTest(HistoryCase):
     SAYS = "<h1>Purchase history</h1><p>You have no purchases yet.</p>"
 
     def test_a_history_is_empty_only_when_the_page_says_so(self):
-        extra = '<section><h2>Recommended for you</h2><a href="/x">Made-up Mug</a> <span>$9.00</span></section>'
+        extra = '<section><h2>Recommended for you</h2><a href="/product/9">Made-up Mug</a> <span>$9.00</span></section>'
         for html in (
             self.SAYS, self.SAYS + extra, "<p>You haven't placed any orders.</p>", "<p>No orders to show</p>",
             "<p>Looks like you don\u2019t have any orders yet.</p>",
@@ -284,7 +288,7 @@ class EmptyAndUnreadTest(HistoryCase):
             ("a date in numbers beside it", self.SAYS + "<p>11/03/2026</p>"),
             ("hidden words", '<p style="display: none">You have no purchases yet.</p><p>Oops</p>'),
             ("an error", "<p>Something went wrong. We could not load your orders.</p>"),
-            ("dates in numbers only", f'<article><p>11/03/2026</p><a href="/p">{LAMP}</a> <span>$24.50</span></article>'),
+            ("dates in numbers only", f'<article><p>11/03/2026</p><a href="/product/1">{LAMP}</a> <span>$24.50</span></article>'),
         ):
             self.assert_unread(html, name)
 
@@ -317,7 +321,7 @@ class EvidenceTest(HistoryCase):
         return purchases_from_reply(json.dumps(reply), listing, ADDRESS).events
 
     def test_both_layouts_give_four_purchases_of_three_orders(self):
-        for name in ("purchase_history_table.html", "purchase_history_cards.html"):
+        for name in ("purchase_history_table.html", "purchase_history_cards_marked.html"):
             events = self.events(fixture(name))
             self.assertEqual(
                 [(e["occurred_at"][:10], e["payload"]["name"], e["payload"]["price"]) for e in events], BOUGHT, name

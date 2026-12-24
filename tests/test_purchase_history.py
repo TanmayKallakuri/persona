@@ -61,7 +61,9 @@ def fixture(name: str) -> str:
     return (FIXTURES / name).read_bytes().decode("utf-8")
 
 
-TABLE, CARDS = fixture("purchase_history_table.txt"), fixture("purchase_history_cards.txt")
+TABLE, CARDS = fixture("purchase_history_table.txt"), fixture("purchase_history_cards_marked.txt")
+# The same cards with links that do not say they are a product's: nothing of them is read.
+UNMARKED = fixture("purchase_history_cards.txt")
 
 
 def load_script(name: str):
@@ -438,6 +440,7 @@ class HistoryJobTest(JobCase):
         for name, text, answer, state, code, read, history, calls in (
             ("says it is empty", EMPTY, careful, "done", None, 1, "empty", 0),
             ("layout not made out", UNREAD, careful, "failed", "order_page_not_read", 0, "unread", 0),
+            ("cards that mark no product", UNMARKED, careful, "failed", "order_page_not_read", 0, "unread", 0),
             ("the text of some other page", "Welcome back", careful, "failed", "order_page_not_read", 0, "unread", 0),
             ("the model finds nothing", TABLE, lambda _: nothing, "failed", "extract_failed", 1, "orders", 1),
             ("the model invents", TABLE, lambda _: {"items": [{"order": 1, "item": 1, "name": "Gold", "price": "$1"}]},
@@ -706,7 +709,8 @@ class PickupToTraitTest(JobCase):
         self.assertEqual((len(self.database.rows()), self.database.published[-1]), (4, [trait]))
 
     def test_an_empty_or_unread_history_gives_no_trait(self):
-        for text, state, code, read in ((EMPTY, "done", None, 1), (UNREAD, "failed", "order_page_not_read", 0)):
+        not_read = ("failed", "order_page_not_read", 0)
+        for text, state, code, read in ((EMPTY, "done", None, 1), (UNREAD, *not_read), (UNMARKED, *not_read)):
             self.text = text
             job = self.a_dream()
             self.assertEqual((job["state"], job["reason_code"], job["counts"]["pages_read"]), (state, code, read))

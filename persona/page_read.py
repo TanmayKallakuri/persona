@@ -14,12 +14,15 @@ READ_HISTORY_JS is read-only too. It reads one page that lists orders, whatever 
 layout: it looks for the smallest parts of the page that hold one order date, a price and a
 name, and knows no shop. What it cannot tell from the page's structure it leaves unread:
 
-- A name is a product's when its column or label says so, when it links to a product, or
-  when it is the only text of the item that could be a name and is a link or stands with a
-  quantity. Any other text beside it is a doubt, and no text is given for that item.
-- A date and an item are one order's when they share a table row or table, a list entry, an
-  article, a section, a part named an order, or a part that is repeated for each order.
-  Sharing only the page is not enough, and neither is standing in two sections of one part.
+- A name is a product's only when the page says so of that very text: its column, its label,
+  a link to a product's address, or microdata. A link, a heading, a quantity or a price
+  beside a text says nothing about whose text it is. A label that says anything else, a
+  person's page or a person's microdata comes before all of these.
+- A date and an item are one order's when they share a table row, or an entry, article,
+  section, named or repeated part that holds them both. That is not enough when the date
+  stands in a section of its own, or the item under a title or label that is not an order's:
+  such parts only stand side by side. Rows of one table are joined by a heading of their
+  group of rows, by the order's number in each, or by a table that is named the order.
 - A price is the one labelled as the price of one, or the only one the item shows. Two
   prices nothing explains, and one price for several units, are a doubt too.
 
@@ -93,15 +96,27 @@ READ_HISTORY_JS = r"""(() => {
   const UNIT_LABEL = /^(?:(?:(?:unit|item|product|your|sale|our) )?price(?: each| per (?:item|unit))?(?: \([a-z]{3}\))?|(?:price )?each|per (?:item|unit)) ?:?$/i;
   const LOOSE_LABEL = /^(?:cost|(?:you )?paid|amount|charged?) ?:?$/i;
   const EACH = /^(.*\d) ?(?:each|ea\.?|\/ ?(?:each|ea\.?|unit|item)|per (?:item|unit))$/i;
-  // A column, or a label, that says its text is what was bought. Name alone does not: it
-  // may be the person's.
-  const PRODUCT_LABEL = /^(?:(?:product|item|article)s?(?: (?:name|title|description|details?|purchased|ordered))?|description) ?:?$/i;
-  const PRODUCT_PATH = /(?:^|\/)(?:products?|items?)\/[^\/]/i;
-  // A link to a person, a seller or an address is about them, whatever stands beside it.
-  const PERSON_PATH = /^(?:mailto|tel):|(?:^|\/)(?:u|users?|people|person|profiles?|members?|contacts?|address(?:es)?|sellers?)(?:\/|$)/i;
+  // A column, or the label of one text, that says the text is what was bought. Name and the
+  // like do not: the text may be the person's, and needs evidence of its own.
+  const PRODUCT_COLUMN = /^(?:(?:product|item|article)s?(?: (?:name|title|description|details?|purchased|ordered))?|description)$/i;
+  const PRODUCT_FIELD = /^(?:product|item|article)(?: (?:name|title|description|purchased|ordered))? ?:?$/i;
+  const OPEN_COLUMN = /^(?:name|title|details?|purchase|\?)$/i;
+  // The address of one product. A second part has to share a word with the text: the pages
+  // about a product, such as its reviews, stand there too.
+  const PRODUCT_PATH = /(?:^|\/)(?:products?|items?)\/([^\/]+)(?:\/([^\/]+))?\/?$/i;
+  const PRODUCT_PROP = /^(?:name|url|item|itemoffered|ordereditem|product|title)$/i;
+  // What is about a person, a seller or an address, whatever stands beside it.
+  const PERSON_PATH = /^(?:mailto|tel):|(?:^|\/)(?:u|users?|people|person|profiles?|members?|customers?|recipients?|buyers?|contacts?|address(?:es)?|sellers?)(?:\/|$)/i;
+  const PERSON_TYPE = /\/(?:Person|Organization|PostalAddress|ContactPoint)$/i;
+  const PERSON_WORD = /recipient|customer|buyer|purchaser|seller|sender|person|people|member|profile|contact|address/i;
   // A part of the page that says it is one order. order-1 and order-last only set a place.
   const ORDER_WORD = /^(?:order|purchase)(?:[-_]{0,2}(?:card|group|box|row|entry|tile|block|panel|record|item|details?|summary))?$/i;
-  const ORDER_NAME = /^(?:order|purchase)\b(?! ?(?:history|list|search|filter|status|help|option|menu|by\b))/i;
+  // The titles a part of an order can have. Under any other title a part is its own.
+  const ORDER_TITLE = /^(?:your )?(?:order|purchase)(?: (?:number|no\.?|id|placed|date|details?|summary|contents|items?|from|of|on))*[ :#]*(?:[a-z-]*\d[\w-]*)?$/i;
+  const ITEMS_TITLE = /^(?:the |your )?(?:(?:ordered |purchased )?(?:items?|products?|articles?)(?: details?)?(?: ?#?\d+(?: of \d+)?)?(?: (?:you )?(?:ordered|purchased|bought))?|(?:order|purchase) (?:items?|products?))(?: (?:in|from|of) (?:this|your|the) (?:order|purchase|shipment))? ?:?$/i;
+  const ORDER_ITEMS_TITLE = /\b(?:this|your|the) (?:order|purchase)\b|\b(?:order|purchase)(?:ed|d)? (?:items?|products?)\b/i;
+  const SHIPMENT_TITLE = /^(?:shipment|package|parcel|delivery|box)(?: ?#?\d+)?(?: of \d+)? ?:?$/i;
+  const STATUS_TITLE = /^(?:order )?(?:delivered|shipped|arriving|arrived|processing|preparing|picked up|ready for pick-?up|completed?|returned|refunded|in transit|out for delivery|on (?:its|the) way)(?: (?:on|by|to|at|in|from|between|today|tomorrow|yesterday|soon)\b.*)?$/i;
   const NUMBER_LABEL = /^(?:order|purchase|transaction|confirmation)(?: ?(?:number|no\.?|id|#))? ?[:#]?$/i;
   const NUMBER = /^#? ?([a-z0-9][a-z0-9-]{3,39})$/i;
   const NUMBER_IN = /^(?:order|purchase|transaction|confirmation) ?(?:number|no\.?|id|#)? ?[:#]? ?#?([a-z0-9][a-z0-9-]{3,39})$/i;
@@ -110,7 +125,7 @@ READ_HISTORY_JS = r"""(() => {
   const QUANTITY = /^(?:(?:qty\.?|quantity) ?:? ?|x ?)(\d{1,3})$|^(\d{1,3}) ?x$/i;
   // The cell after one of these is about the person or the payment.
   const PERSON_LABEL = /^(?:ship(?:ped|ping)?(?: to)?|deliver(?:ed|y)? to|(?:shipping|delivery|billing) address|address|recipient|sold (?:to|by)|seller|bill(?:ed|ing)?(?: to)?|payment(?: method)?|paid (?:with|by)|card|e-?mail|phone|account(?: holder)?|customer|name|by|brand) ?:?$/i;
-  const PERSON = /^(?:name|recipient|customer|attn\.?|to|for|from) ?:|^gift (?:for|to|from)\b|@|\b\d{3}[-. )]{1,2}\d{3}[-. ]\d{4}\b|\b[A-Z]{2} \d{5}(?:-\d{4})?\b|\bending in\b|\b(?:visa|mastercard|amex|paypal)\b|^(?:ship(?:ped|ping)?|deliver(?:ed|y)?|sold|bill(?:ed|ing)?|paid|pay)(?: address| method)? ?(?:to|by|with|:)|^\d+ [\w .]+ (?:st|street|ave|avenue|rd|road|blvd|boulevard|lane|ln|dr|drive|way|ct|court)\b\.?/i;
+  const PERSON = /^(?:name|recipient|customer|attn\.?|to|for|from) ?:|^gift (?:for|to|from)\b|^[a-z' ]{0,24}\b(?:to|for|from|by) ?:|@|\b\d{3}[-. )]{1,2}\d{3}[-. ]\d{4}\b|\b[A-Z]{2} \d{5}(?:-\d{4})?\b|\bending in\b|\b(?:visa|mastercard|amex|paypal)\b|^(?:ship(?:ped|ping)?|deliver(?:ed|y)?|sold|bill(?:ed|ing)?|paid|pay)(?: address| method)? ?(?:to|by|with|:)|^\d+ [\w .]+ (?:st|street|ave|avenue|rd|road|blvd|boulevard|lane|ln|dr|drive|way|ct|court)\b\.?/i;
   const VERB = '(?:view|see|show|hide|track|buy|order|reorder|write|leave|get|print|download|cancel|contact|return|replace|add|manage|share|edit|start|request|rate|review|report|archive|read|open|go|learn|need|shop)';
   const ACTION = new RegExp('^' + VERB + '(?: (?:it|this|these|your|my|the|a|an|all|more|less|again|orders?|items?|products?|packages?|details?|invoices?|receipts?|reviews?|similar|to|cart|basket|lists?|or|and|&|support|seller|help|with|shipment|delivery|status|purchases?|returns?|refunds?|feedback|replace|replacement|exchange|now|for|on|in|store|pick|up|protection|plan|gift|options?|eligible|problem|a))*[ .:!>\u203a\u00bb]*$', 'i');
   const NOISE = /^(?:(?:order|purchase|item|items|product|description|name|title|date|price|cost|amount|qty|quantity|total|subtotal|tax|status|details?|actions?|invoice|receipt|number|no|id|#)(?: (?:date|placed|number|no\.?|id|#|total|details?|status|history|name))* ?[:#]?|(?:order )?(?:delivered|shipped|arriving|arrived|processing|preparing|picked up|ready for pick-?up|completed?|returned|refunded|cancell?ed|in transit|out for delivery|on (?:its|the) way|pending|open|closed|paid)\b.{0,40}|(?:in[- ]store|online|store|web) (?:purchase|order|pick-?up)|\d+ (?:items?|products?|orders?|units?)|(?:colou?r|size|style|model|sku|upc|item|format|platform|condition|variant|qty|quantity|brand|warranty|return|returns?(?: window)?|eligible|rating) ?(?:number|no\.?|#)? ?[:#].*|(?:eligible for|return (?:window|by|or)|non-returnable).*|(?:just now|today|yesterday|free|new|sale|new arrival|in stock|out of stock|sold out))$/i;
@@ -244,14 +259,59 @@ READ_HISTORY_JS = r"""(() => {
     const part = pathOf(cell.el).find((el) => el.parentElement === both);
     return part && part !== cell.el && kept.filter((c) => part.contains(c.el)).length > 2 ? '' : label.text;
   };
+  const inner = new Map();
+  for (const cell of kept) for (const el of pathOf(cell.el)) inner.has(el) ? inner.get(el).push(cell) : inner.set(el, [cell]);
+  const inside = (el) => inner.get(el) || [];
+  // What an element is called: its own label, or the text of the elements it names for it.
+  const called = (el) => clean((el.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => {
+    const named = id && document.getElementById(id);
+    return named ? named.textContent : '';
+  }).join(' ')) || clean(el.getAttribute('aria-label'));
+  // Whether a label says that a text is a product's ('product'), something else ('other'),
+  // or only the text again ('').
+  const judge = (label, text) => {
+    const [l, t] = [label.toLowerCase(), text.toLowerCase()];
+    if (!l || l === t || (t.startsWith(l) && l.length * 2 >= t.length)) return '';
+    const at = l.indexOf(t), first = clean(at < 0 ? label : label.slice(0, at)), last = at < 0 ? '' : label.slice(at + text.length);
+    if (PRODUCT_FIELD.test(first)) return 'product';
+    return (first && !ACTION.test(first)) || PERSON_WORD.test(last) ? 'other' : '';
+  };
+  // All that the page says of one text and of nothing else.
+  const said = (cell, i, before) => {
+    const found = [];
+    for (let el = cell.el; el && el !== document.body && inside(el).length === 1; el = el.parentElement) {
+      for (const label of [called(el), ...['data-label', 'data-th', 'data-title', 'title'].map((name) => clean(el.getAttribute(name)))]) found.push(judge(label, cell.text));
+      const props = clean(el.getAttribute('itemprop')).split(' ').filter(Boolean);
+      if (props.some((prop) => !PRODUCT_PROP.test(prop))) found.push('other');
+    }
+    const scope = cell.el.closest('[itemscope]'), type = scope ? scope.getAttribute('itemtype') || '' : '';
+    if (PERSON_TYPE.test(type)) found.push('other');
+    if (/\/Product$/i.test(type) && cell.el.closest('[itemprop~=name]')) found.push('product');
+    if (before) {
+      // The line before is this text's label when it is a term, heads its row, ends in a
+      // colon, or the two stand together alone.
+      const line = kept[i - 1].el, th = line.closest('th');
+      const term = Boolean(line.closest('dt, label') || (th && th.parentElement.contains(cell.el))) || /:$/.test(before);
+      const pair = inside(meet(cell.el, line)).length === 2;
+      if ((term || pair) && PRODUCT_FIELD.test(before)) found.push('product');
+      else if (term && !ITEMS_TITLE.test(before) && !NOISE.test(before)) found.push('other');
+    }
+    return found;
+  };
+  // Whether an address is one product's.
+  const productLink = (path, text) => {
+    const parts = PRODUCT_PATH.exec(path);
+    if (!parts || !parts[2]) return Boolean(parts);
+    const words = new Set(`${parts[1]}-${parts[2]}`.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((word) => word.length > 2 && words.has(word));
+  };
   kept.forEach((cell, i) => {
     const text = cell.text, head = headOf(cell.el), before = head ? '' : labelBefore(i);
     const found = dates(text);
     cell.kind = '';
     if (cell.broken) { cell.kind = 'broken'; return; }
-    if (cell.el.closest('th') && !cell.el.closest('th[scope=row]')) return;
-    const nameColumn = /^name$/i.test(head);
-    if (PERSON.test(text) || PERSON_LABEL.test(before) || (PERSON_LABEL.test(head) && !nameColumn)) return;
+    if (cell.el.closest('th') && !cell.el.closest('th[scope=row], th[scope=rowgroup]')) return;
+    if (PERSON.test(text) || PERSON_LABEL.test(text) || PERSON_LABEL.test(before) || (PERSON_LABEL.test(head) && !OPEN_COLUMN.test(head))) { cell.kind = 'aside'; return; }
     if (found.length) {
       const own = text.replace(found[0], ' ');
       // A label stands before its date. A name that happens to hold such a word does not.
@@ -289,17 +349,13 @@ READ_HISTORY_JS = r"""(() => {
     if (!title && !cell.el.closest('a') && text.split(' ').length <= 4
       && ((dates(next).length && OTHER_DATE.test(text)) || (priced(next) && TOTAL.test(text)))) return;
     const link = cell.el.closest('a') || Array.from(cell.el.querySelectorAll('a')).find((a) => clean(a.textContent) === text);
-    const address = link ? link.getAttribute('href') || '' : '';
-    if (PERSON_PATH.test(address.replace(/^https?:\/\/[^\/]*|[?#].*$/gi, ''))) return;
-    const thing = cell.el.closest('[itemprop~=name]'), scope = thing && thing.closest('[itemscope]');
-    const path = address.replace(/^https?:\/\/[^\/]*|[?#].*$/gi, '');
-    // The structure says that this text names a product, and not only that it stands out.
-    cell.product = PRODUCT_LABEL.test(head) || PRODUCT_LABEL.test(before) || PRODUCT_PATH.test(path)
-      || Boolean(scope && /\/Product$/i.test(scope.getAttribute('itemtype') || ''));
-    // Under any other heading, a text is what that heading says and no product.
-    if (head && !cell.product) return;
+    const address = (link ? link.getAttribute('href') || '' : '').replace(/^https?:\/\/[^\/]*|[?#].*$/gi, '');
+    const labels = said(cell, i, before);
+    // Under any other column than a product's or an open one, a text is what the column says.
+    if (labels.includes('other') || PERSON_PATH.test(address) || (head && !PRODUCT_COLUMN.test(head) && !OPEN_COLUMN.test(head))) { cell.kind = 'aside'; return; }
     cell.kind = 'name';
-    cell.link = Boolean(link);
+    // 2 when the page says it of this text, 1 when only its column does, 0 when nothing does.
+    cell.product = labels.includes('product') || productLink(address, text) ? 2 : PRODUCT_COLUMN.test(head) ? 1 : 0;
     cell.rank = cell.product ? 4 : title ? 3 : link ? 2 : 1;
   });
   // Where the page labels its order dates, a date with no label is some other date.
@@ -312,28 +368,24 @@ READ_HISTORY_JS = r"""(() => {
     held.get(el).push(cell);
   }
   const of = (el, kind) => (held.get(el) || []).filter((cell) => cell.kind === kind);
-  const sold = (el) => (of(el, 'price').length || of(el, 'broken').length) && of(el, 'name').length;
-  const whole = (el) => of(el, 'date').length && sold(el);
+  const amount = (el) => of(el, 'price').length + of(el, 'broken').length > 0;
+  // A part that holds an order date, a price and a product's name, and one that has a price
+  // and any text at all: an item, or something that looks like one.
+  const whole = (el) => of(el, 'date').length > 0 && amount(el) && of(el, 'name').some((cell) => cell.product);
+  const entry = (el) => amount(el) && of(el, 'name').length + of(el, 'aside').length > 0;
+  // What looks like an order and is not whole: each smallest such part is one not read.
+  const looks = (el) => of(el, 'date').length > 0 && (amount(el) || of(el, 'total').length > 0 || of(el, 'number').length > 0 || of(el, 'name').some((cell) => cell.rank > 1));
+  const lost = (el) => Array.from(el.children).filter(looks).reduce((sum, child) => sum + lost(child), 0) || 1;
   let unread = 0;
   const blocks = (el) => {
     if (!whole(el)) return [];
     const children = Array.from(el.children), parts = children.filter(whole);
     if (!parts.length) return [el];
-    // Parts beside an order that look like a purchase and were not read are counted.
-    const undated = children.filter((child) => !whole(child) && sold(child));
-    // So are a price with no name, and an order with a number, a total or a product and no
-    // price of its own.
-    const lacking = children.filter((child) => !sold(child) && (of(child, 'price').length || (of(child, 'date').length
-      && (of(child, 'number').length || of(child, 'total').length || of(child, 'name').some((cell) => cell.rank > 1)))));
-    unread += undated.length + lacking.length;
-    // A date, an amount and a few plain words above parts with items of their own are the
-    // heading of an order, not a purchase.
-    const headed = (part) => undated.length && part.tagName !== 'TR' && !of(part, 'name').some((cell) => cell.rank > 1);
-    unread += parts.filter(headed).length;
-    return parts.filter((part) => !headed(part)).flatMap(blocks);
+    for (const child of children) if (!whole(child)) unread += looks(child) ? lost(child) : amount(child) ? 1 : 0;
+    return parts.flatMap(blocks);
   };
   const itemParts = (el) => {
-    const parts = Array.from(el.children).filter(sold);
+    const parts = Array.from(el.children).filter(entry);
     return parts.length ? parts.flatMap(itemParts) : [el];
   };
   const distinct = (values) => [...new Map(values.map((v) => [v.toLowerCase(), v])).values()];
@@ -344,7 +396,7 @@ READ_HISTORY_JS = r"""(() => {
     const date = of(block, 'date')[0].el, line = branchOf(date, block);
     if (part === block) {
       // A price that stands with the date and apart from the name is the order's.
-      const name = of(block, 'name')[0].el;
+      const name = of(block, 'name').find((cell) => cell.product).el;
       return held.get(block).filter((cell) => {
         const near = meet(cell.el, date);
         return cell.kind !== 'price' || near === block || near.contains(name);
@@ -359,44 +411,95 @@ READ_HISTORY_JS = r"""(() => {
     const all = (kind) => cells.filter((cell) => cell.kind === kind);
     if (all('broken').length) return null;
     const quantities = distinct(all('quantity').map((cell) => cell.quantity));
-    const products = all('name').filter((cell) => cell.product);
-    const names = products.length ? products : all('name');
-    // One text that can be the name, or none is given: a guess would hand on another's.
+    // The one text the page says is the product's. With none, or two, nothing is given:
+    // a guess would hand on another's.
+    const best = Math.max(0, ...all('name').map((cell) => cell.product));
+    const names = best ? all('name').filter((cell) => cell.product === best) : [];
     if (distinct(names.map((cell) => cell.text)).length !== 1 || names[0].text.length > 200) return null;
-    if (!products.length && !names.some((cell) => cell.link) && !quantities.length) return null;
     const units = all('price').filter((cell) => cell.unit), prices = units.length ? units : all('price');
     if (distinct(prices.map((cell) => cell.price)).length !== 1) return null;
     // A price with no label beside more than one unit may be the price of them all.
     if (!units.length && quantities.some((quantity) => Number(quantity) !== 1)) return null;
     return {
       names: [names[0].text], prices: [prices[0].price], quantity: quantities.length === 1 ? quantities[0] : '',
-      rank: Math.max(...names.map((cell) => cell.rank)),
+      name: names[0], price: prices[0],
     };
   };
-  // Whether the page's structure says that the date and the items under one element are one
-  // order's. That they are on the same page does not.
-  const ROOT = 'html, body, main, [role=main]', OWN = 'article, section, li, details, fieldset, [role=article], [role=listitem], [role=group], [role=region]';
-  const oneOrder = (block, parts) => {
-    const date = of(block, 'date')[0], line = branchOf(date.el, block);
-    const branches = parts.map((part) => branchOf(part, block));
-    const lists = (el) => LIST_TITLE.test(clean(el.getAttribute('aria-label'))) || kept.some((cell) => el.contains(cell.el) && LIST_TITLE.test(cell.text));
-    const apart = line !== block && line.matches(OWN) && branches.every((branch) => branch !== line && branch.matches(OWN));
-    // Rows and cells group what stands in different ones of them, not what is inside one.
-    if (block.matches('tr, tbody, table:not([role=presentation], [role=none]), [role=row]')) return true;
-    // The element, and those around it that hold nothing more.
-    for (let el = block; el && !el.matches(ROOT) && held.get(el).length === held.get(block).length; el = el.parentElement) {
-      if (el.matches('li, [role=listitem]')) return true;
-      if (el.matches('article, section, details, fieldset, [role=article], [role=group], [role=region]') && !apart && !lists(el)) return true;
-      if (ORDER_NAME.test(el.getAttribute('aria-label') || '')) return true;
-      if ([...el.classList, el.id, el.getAttribute('data-testid') || ''].some((word) => ORDER_WORD.test(word))) return true;
-      if (Array.from(el.parentElement.children).some((other) => other !== el && other.tagName === el.tagName && whole(other))) return true;
+  // What joins a date and the items under one element. That they stand in it does not.
+  const ROOT = 'html, body, main, [role=main]', ROWS = 'table, thead, tbody, tfoot, [role=table], [role=grid], [role=rowgroup]';
+  const OWN = 'article, section, li, details, fieldset, [role=article], [role=listitem], [role=group], [role=region]';
+  const HEADING = 'h1, h2, h3, h4, h5, h6, [role=heading], legend, caption, summary';
+  // The cells of an element that is a title and nothing more: a heading, or a wide row.
+  const titleOf = (el) => {
+    const own = inside(el);
+    if (!own.length || own.some((cell) => cell.kind === 'price' || cell.kind === 'date')) return [];
+    const wide = el.tagName === 'TR' && el.cells.length === 1 && (el.cells[0].tagName === 'TH' || el.cells[0].colSpan > 1);
+    return wide || own.every((cell) => cell.el.closest(HEADING)) ? own : [];
+  };
+  const ofOrder = (words) => {
+    const rest = clean(words.replace(DATE, ''));
+    return !rest || [ORDER_TITLE, ITEMS_TITLE, SHIPMENT_TITLE, STATUS_TITLE, /^(?:date|placed(?: on)?|on)$/i].some((title) => title.test(rest));
+  };
+  // The titles and labels a cell stands under and the other cell does not, up to the
+  // element: of each level the nearest.
+  const titlesOver = (cell, block, other) => {
+    const found = [];
+    for (let el = cell.el; el && el !== block; el = el.parentElement) {
+      if ((inside(el).length > 1 || cell.kind === 'date') && called(el)) found.push(called(el));
+      for (let up = el.previousElementSibling; up; up = up.previousElementSibling) {
+        const own = titleOf(up);
+        if (!own.length) continue;
+        const both = el.parentElement.contains(other.el) && (up.compareDocumentPosition(other.el) & Node.DOCUMENT_POSITION_FOLLOWING);
+        if (!both) found.push(own.map((c) => c.text).join(' '));
+        break;
+      }
     }
+    return found;
+  };
+  // Whether the item is in a part of the page that is this order's.
+  const belongs = (item, block) => {
+    const date = of(block, 'date')[0], line = branchOf(date.el, block), branch = branchOf(item.name.el, block);
+    const name = item.name.text.toLowerCase();
+    const titles = [item.name, item.price].flatMap((cell) => titlesOver(cell, block, date));
+    // A label may start with the product itself, or say it after words that are an order's.
+    const own = (words) => {
+      const at = words.toLowerCase().indexOf(name), first = clean(words.slice(0, Math.max(at, 0)));
+      return at === 0 || (at > 0 && (ofOrder(first) || ACTION.test(first)));
+    };
+    if (!titles.every((words) => own(words) || ofOrder(words))) return false;
+    const number = line !== branch && of(line, 'number').some((a) => of(branch, 'number').some((b) => b.number.toLowerCase() === a.number.toLowerCase()));
+    if (number || titles.some((words) => ITEMS_TITLE.test(words) && ORDER_ITEMS_TITLE.test(words))) return true;
+    // A date in a section of its own, or under a title that is not an order's, is that part's.
+    if (!titlesOver(date, block, item.name).every(ofOrder)) return false;
+    for (let el = date.el; el !== block; el = el.parentElement) if (el.matches(OWN)) return false;
+    if (!block.matches(ROWS)) return true;
+    const table = block.closest('table'), title = table && table.caption;
+    if (title && ORDER_TITLE.test(clean(title.textContent.replace(DATE, '')))) return true;
+    const group = date.el.closest('th[scope=rowgroup]');
+    return Boolean(group && group.closest('tbody') === item.name.el.closest('tbody')) || named(block) || repeated(block);
+  };
+  // The element, and those around it that hold nothing more of an order.
+  const weight = (el) => (held.get(el) || []).filter((cell) => cell.kind !== 'aside').length;
+  const alike = (block) => {
+    const same = [];
+    for (let el = block; el && !el.matches(ROOT) && weight(el) === weight(block); el = el.parentElement) same.push(el);
+    return same;
+  };
+  const named = (block) => alike(block).some((el) => ORDER_TITLE.test(clean(called(el).replace(DATE, '')))
+    || [...el.classList, el.id, el.getAttribute('data-testid') || ''].some((word) => ORDER_WORD.test(word)));
+  const repeated = (block) => alike(block).some((el) => Array.from(el.parentElement.children).some((other) => other !== el && other.tagName === el.tagName && whole(other)));
+  // Whether the element is one order's at all, and not the page or its list of orders.
+  const oneOrder = (block, parts) => {
+    const lists = (el) => LIST_TITLE.test(called(el)) || inside(el).some((cell) => LIST_TITLE.test(cell.text));
+    if (block.matches(`tr, [role=row], ${ROWS}`) || named(block) || repeated(block)) return true;
+    if (alike(block).some((el) => el.matches('li, [role=listitem]') || (el.matches(OWN) && !lists(el)))) return true;
     // A line that says when the order was placed, right above the one item, when the item's
     // part or the line right after it holds the order's own total or number.
-    const row = Array.from(block.children).filter((child) => held.has(child)), at = row.indexOf(line);
+    const date = of(block, 'date')[0], line = branchOf(date.el, block);
+    const row = Array.from(block.children).filter((child) => held.has(child)), at = row.indexOf(line), next = row[at + 1];
     const only = (el, kinds) => el && held.get(el).every((cell) => kinds.includes(cell.kind));
-    return date.placed && parts.length === 1 && parts[0] !== block && only(line, ['date', 'number']) && row[at + 1] === branches[0]
-      && (of(branches[0], 'total').length > 0 || of(branches[0], 'number').length > 0 || Boolean(only(row[at + 2], ['total'])));
+    return date.placed && parts.length === 1 && parts[0] !== block && only(line, ['date', 'number']) && next === branchOf(parts[0], block)
+      && (of(next, 'total').length > 0 || of(next, 'number').length > 0 || Boolean(only(row[at + 2], ['total'])));
   };
   const orders = [];
   let size = 100;
@@ -404,7 +507,9 @@ READ_HISTORY_JS = r"""(() => {
     const placed = distinct(of(block, 'date').map((cell) => cell.date));
     const numbers = distinct(of(block, 'number').map((cell) => cell.number));
     if (placed.length !== 1 || numbers.length > 1) { unread += 1; continue; }
-    const parts = itemParts(block);
+    const line = branchOf(of(block, 'date')[0].el, block);
+    // The order's own line is not an item of it.
+    const found = itemParts(block).filter((part) => line === block || !line.contains(part)), parts = found.length ? found : [block];
     if (!oneOrder(block, parts)) { unread += 1; continue; }
     const inParts = (cell) => parts.some((part) => part.contains(cell.el));
     // Cancelled for the whole order, or for one item of it: not a purchase.
@@ -413,13 +518,12 @@ READ_HISTORY_JS = r"""(() => {
     let missed = 0;
     for (const part of parts) {
       const item = of(part, 'cancelled').length ? null : itemOf(around(part, block, parts));
-      if (item) items.push(item); else missed += 1;
+      if (item && belongs(item, block)) items.push(item); else missed += 1;
     }
-    // A name outside every item part is a second purchase the page gave no price for. When
-    // it stands with the date, the date may be that purchase's and not these items'.
-    const rank = Math.max(0, ...items.map((item) => item.rank));
-    const stray = of(block, 'name').filter((cell) => !inParts(cell) && cell.rank >= Math.max(2, rank));
-    const line = branchOf(of(block, 'date')[0].el, block);
+    // A product outside every item part is one the page gave no price for. When it stands
+    // with the date, the date may be that product's and not these items'.
+    const taken = items.map((item) => item.name.text.toLowerCase());
+    const stray = of(block, 'name').filter((cell) => cell.product && !inParts(cell) && !taken.includes(cell.text.toLowerCase()));
     if (!items.length || stray.some((cell) => branchOf(cell.el, block) === line)) { unread += 1; continue; }
     unread += missed + stray.length;
     const order = {date: placed[0], number: numbers[0] || '', items: items.map(({names, prices, quantity}) => ({names, prices, quantity}))};
@@ -428,6 +532,7 @@ READ_HISTORY_JS = r"""(() => {
     orders.push(order);
   }
   if (orders.length) return give('orders', orders, unread);
+  if (!unread && looks(document.body)) unread = lost(document.body);
 
   // No order was read. That is an empty history only when the page says so itself.
   const signIn = Array.from(document.querySelectorAll('input[type=password]')).some(seen);
