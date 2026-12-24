@@ -34,9 +34,10 @@ from pathlib import Path
 from persona import reader_trial as trial
 from persona.config import DEFAULT_DAILY_CAP_USD, ENV_PATH, Config, ConfigError, read_env_file
 from persona.extract import ROLE
+from persona import gateway
 from persona.gateway import caller_for
 from persona.models import ModelsError, load_models
-from persona.spend import SpendCapReached, SpendFileError, SpendGuard
+from persona.spend import SpendFileError, SpendGuard
 
 
 def line(name: str, score: trial.Score, again: int | str, simulated: bool) -> tuple:
@@ -48,13 +49,13 @@ def line(name: str, score: trial.Score, again: int | str, simulated: bool) -> tu
         name, share(score.precision), f"{share(score.recall)} ({score.right}/{score.expected})", score.false, score.leaks,
         f"{score.borne_out}/{score.made}", again, f"{score.status_right}/{score.pages}",
         f"{about}{score.tokens_in // score.pages}+{score.tokens_out // score.pages}" if score.tokens_in else "0",
-        f"{about}${score.cost_usd / score.pages:.4f}", f"{score.seconds / score.pages * 1000:.0f} ms", score.failed,
+        f"{about}${score.cost_usd / score.pages:.4f}", f"{score.seconds / score.pages:.1f} s ({score.model_seconds / score.pages:.1f})", score.failed,
     )  # fmt: skip
 
 
 HEAD = (
     "reader", "precision", "recall", "false", "private sent", "borne out", "added by 2nd read", "status right",
-    "tokens a page", "cost a page", "time a page", "failed calls",
+    "tokens a page", "cost a page", "time a page (model)", "failed calls",
 )  # fmt: skip
 
 
@@ -79,10 +80,21 @@ def trial_config() -> Config:
     return Config(held.get("TINFOIL_API_KEY", ""), "", "", "", cap, held.get("ANTHROPIC_API_KEY", ""))
 
 
-def real_guard(daily_cap_usd: float, spend: float, path: Path | None = None) -> SpendGuard:
-    """The day's own guard and total, stopped when this run has cost what it may."""
-    day = SpendGuard(cap_usd=daily_cap_usd, path=path)
-    return SpendGuard(cap_usd=min(daily_cap_usd, day.total_today() + spend), path=day.path)
+# The most a reply may be long in a real run, thinking included. The pipeline's own limit is
+# four times this, and one such reply would have to be set aside for every call.
+REPLY_TOKENS = 4_000
+# The providers whose caller holds a reply to a length. Without one a run has no sure limit.
+HELD_TO_A_LENGTH = ("anthropic",)
+
+
+def real_run(config: Config, spend: float, model, path: Path | None = None) -> tuple[SpendGuard, trial.Budget]:
+    """The day's own guard and total, and a budget that neither this run's limit nor the day's
+    cap can be passed with."""
+    if model.provider not in HELD_TO_A_LENGTH:
+        raise ModelsError(f"The provider {model.provider!r} holds no reply to a length, so a run on it has no sure limit.")
+    day = SpendGuard(cap_usd=config.daily_cap_usd, path=path)
+    left = max(0.0, config.daily_cap_usd - day.total_today())
+    return day, trial.Budget(min(spend, left), model, REPLY_TOKENS)
 
 
 def save(path: Path | None, model_id: str, replies: list[dict]) -> int:
@@ -110,12 +122,15 @@ def main(argv: list[str] | None = None) -> int:
     except ModelsError as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1
-    model, caller, guard = models.model_for(ROLE), None, None
+    model, caller, guard, budget = models.model_for(ROLE), None, None, None
     if args.model is not None:
         try:
             config = trial_config()
-            caller, guard = caller_for(models.provider_for(ROLE), config), real_guard(config.daily_cap_usd, args.spend)
-            before = guard.total_today()
+            caller = caller_for(models.provider_for(ROLE), config)
+            guard, budget = real_run(config, args.spend, model)
+            gateway.ANTHROPIC_MAX_TOKENS = REPLY_TOKENS  # in this process only
+            caller = budget.caller(caller)
+            print(f"Spent today before this run: ${guard.total_today():.4f} of ${config.daily_cap_usd:.2f}. This run may cost ${budget.limit_usd:.2f}.")
         except (ConfigError, ModelsError, SpendFileError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
@@ -130,7 +145,8 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         # A simulated call costs nothing and never touches the day's total.
         guard = guard or SpendGuard(cap_usd=1_000.0, path=Path(folder) / "spend.json")
-        browser = playwright.chromium.launch(headless=True, channel="chrome")
+        # The Chrome of this machine, or on a host without one the browser Playwright brings.
+        browser = playwright.chromium.launch(headless=True, channel=os.environ.get("PERSONA_TRIAL_BROWSER", "chrome") or None)
 
         def evaluate(html: str, script: str) -> str:
             context = browser.new_context()
@@ -162,14 +178,16 @@ def main(argv: list[str] | None = None) -> int:
                     if real:
                         replies.append({
                             "page": one.name, "reader": name, "status": result.status, "code": result.code, "replies": result.replies,
-                            "tokens_in": result.tokens_in, "tokens_out": result.tokens_out, "seconds": round(result.seconds, 2),
+                            "tokens_in": result.tokens_in, "tokens_out": result.tokens_out, "cost_usd": round(result.cost_usd, 6),
+                            "model_seconds": round(result.model_seconds, 2), "expected": len(one.purchases), "made": len(result.events),
+                            "right": result.right(), "false": result.false(), "private_sent": result.leaks(), "refused": dict(result.refused),
                         })  # fmt: skip
                         first = [reply for reply in replies if reply["replies"] or reply["code"]]
                         if len(first) == 1 and first[0]["code"] == "extract_call_failed":
                             print("The first call failed, so the run stopped there. Nothing more was sent.", file=sys.stderr)
                             return 1
-                        if guard.total_today() >= guard.cap_usd:
-                            print(f"The limit of this run is reached, at {name}, {one.name}. What follows is not a full result.")
+                        if budget.refused:
+                            print(f"The next call might not fit in the limit. Stopped at {name}, {one.name}: ${budget.used_usd:.4f} at most in {budget.calls} calls.")
                             return save(args.save, model.id, replies) or 1
             all_reads = [result for read in (reads if real else reads[:1]) for result in read]
             again = trial.added_by_a_second_read(*reads[:2]) if len(reads) > 1 else "-"
@@ -192,7 +210,8 @@ def main(argv: list[str] | None = None) -> int:
     if caller is None:
         print("\nSimulated: no model was called. ~ is a guess of four characters to a token at the listed prices, without thinking.")
     else:
-        print(f"\nSpent: ${guard.total_today() - before:.4f} in {sum(len(one['replies']) for one in replies)} answered calls")
+        print(f"\nSpent: ${budget.used_usd:.4f} in {budget.calls} calls, {sum(len(one['replies']) for one in replies)} of them answered")
+        print(f"Spent today with this run: ${guard.total_today():.4f}")
         return save(args.save, model.id, replies)
     return 0
 

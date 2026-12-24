@@ -161,13 +161,15 @@ class RealRunTest(unittest.TestCase):
         self.assertEqual((code, by_reader["model, names hidden"], by_reader["model, names shown"]), (0, pages, pages))
         self.assertLessEqual(by_reader["rules"], pages)
         self.assertEqual(asked, sum(by_reader.values()))
-        self.assertIn(f"Spent: ${asked * 0.006:.4f} in {asked} answered calls", said)
+        self.assertIn(f"Spent: ${asked * 0.006:.4f} in {asked} calls, {asked} of them answered", said)
         self.assertNotIn("made-up", said.replace("made-up pages", ""))
 
     def test_the_run_stops_at_its_limit_and_when_the_first_call_fails(self):
-        code, said, asked, saved = self.run_script(self.nothing, spend="0.05")
-        self.assertEqual((code, asked, len([one for one in saved["replies"] if one["replies"]])), (1, 9, 9))  # $0.006 each
-        self.assertIn("The limit of this run is reached", said)
+        code, said, asked, saved = self.run_script(self.nothing, spend="0.2")
+        answered = len([one for one in saved["replies"] if one["replies"]])
+        self.assertEqual((code, asked), (1, answered))
+        self.assertTrue(0 < asked * 0.006 <= 0.2)
+        self.assertIn("The next call might not fit in the limit", said)
 
         def refused(*_):
             raise RuntimeError("made-up refusal")

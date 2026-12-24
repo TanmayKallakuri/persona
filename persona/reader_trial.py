@@ -37,7 +37,7 @@ from persona.history import _placed, read_history
 from persona.models import Model
 from persona.observe import AMOUNT, DATE, OBSERVE_JS, Page, read_page
 from persona.page_read import READ_HISTORY_JS
-from persona.spend import SpendGuard
+from persona.spend import SpendCapReached, SpendGuard
 from persona.understand import EMPTY, FOUND, _amount, _names_a_product, _NOT_AN_ITEMS, _OTHER_DAY, _says, check_reply, understand
 
 LAYOUTS = REPO_ROOT / "tests" / "fixtures" / "layouts"
@@ -188,6 +188,7 @@ class Result:
     seconds: float = 0.0
     failed: bool = False
     code: str | None = None  # why the call failed
+    model_seconds: float = 0.0  # of the time, how long the model's call took
     replies: list[str] = field(default_factory=list)  # a made-up page's replies hold nobody's data
 
     def right(self) -> int:
@@ -237,6 +238,40 @@ def _copies(_model_id, messages, _schema, _name):
 SIMULATED = {"best": best_reply, "worst": worst_reply}
 
 
+class Budget:
+    """What one run may cost, and never more. The spend guard looks at the total before a call,
+    so a last call can take it over. This sets aside the most a call can cost first, and does
+    not make a call that might not fit. A call that brought no reply is counted at its most:
+    it may have been charged."""
+
+    # A token is a byte or more of what is sent. Added to it is what the provider puts around
+    # a request that asks for JSON.
+    EXTRA_TOKENS = 2_000
+
+    def __init__(self, limit_usd: float, model: Model, reply_tokens: int) -> None:
+        self.limit_usd, self.model, self.reply_tokens = limit_usd, model, reply_tokens
+        self.used_usd = 0.0
+        self.calls = 0
+        self.refused = False  # a call was not made because it might not have fitted
+
+    def caller(self, inner: ModelCaller) -> ModelCaller:
+        def call(model_id, messages, schema, schema_name):
+            sent = len(json.dumps([messages, schema, schema_name], ensure_ascii=False).encode("utf-8"))
+            most = self.model.cost_usd(sent + self.EXTRA_TOKENS, self.reply_tokens)
+            if self.refused or self.used_usd + most > self.limit_usd:
+                self.refused = True
+                raise SpendCapReached("The next call might not fit in what this run may cost.")
+            self.used_usd += most
+            self.calls += 1
+            reply = inner(model_id, messages, schema, schema_name)
+            cost = self.model.cost_usd(reply.usage.prompt_tokens, reply.usage.completion_tokens)
+            self.used_usd += cost - most
+            self.refused = self.refused or cost > most  # the sum above does not hold: stop
+            return reply
+
+        return call
+
+
 def read_layout(
     reader: str, layout: Layout, evaluate: Callable[[str, str], str], guard: SpendGuard, model: Model,
     caller: ModelCaller | None = None, simulated: str = "best", names: bool = False,
@@ -266,7 +301,7 @@ def read_layout(
         result = Result(layout, status, reading.events, claims=reading.claims, refused=reading.refused, failed=reading.status == "model_failed")
     result.sent, result.seconds, result.replies = "\n".join(sent), time.monotonic() - started, got
     if call is not None:
-        result.code = call.code
+        result.code, result.model_seconds = call.code, call.latency_ms / 1000
         result.tokens_in, result.tokens_out, result.cost_usd = call.tokens_in, call.tokens_out, call.cost_usd
     return result
 
@@ -288,6 +323,7 @@ class Score:
     tokens_out: int = 0
     cost_usd: float = 0.0
     seconds: float = 0.0
+    model_seconds: float = 0.0
 
     @property
     def precision(self) -> float | None:
@@ -313,6 +349,7 @@ def score(results: list[Result]) -> Score:
         total.tokens_out += one.tokens_out
         total.cost_usd += one.cost_usd
         total.seconds += one.seconds
+        total.model_seconds += one.model_seconds
     return total
 
 

@@ -12,12 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from persona.config import Config
 from persona.gateway import ModelCallTimeout
 from persona.history import purchases_from_reply, read_listing
-from persona.models import PROVIDERS, Model, load_models
+from persona.models import PROVIDERS, Model, ModelsError, load_models
 from persona.observe import WORDS, Node, Page, names_may_be_shown, read_page, view
-from persona.reader_trial import load_layouts
-from persona.spend import SpendGuard
+from persona.reader_trial import Budget, load_layouts
+from persona.spend import SpendCapReached, SpendGuard
 from persona.understand import SCHEMA, SYSTEM_MESSAGE, check_reply, understand
 
 ADDRESS = "https://www.example.com/account/purchases"
@@ -331,13 +332,19 @@ class ScriptTest(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 self.script.main(arguments)
 
-    def test_real_calls_count_on_the_days_total_and_stop_at_the_runs_limit(self):
+    def test_a_real_run_counts_on_the_days_total_and_passes_neither_limit(self):
+        config = Config("", "", "", "", 5.0, "made-up")
+        claude = Model("m", "anthropic", 1_000_000.0, 0.0)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "spend.json"
-            SpendGuard(cap_usd=5.0, path=path).record(Model("m", "tinfoil", 1_000_000.0, 0.0), 2, 0)  # $2 today already
-            self.assertEqual(self.script.real_guard(5.0, 1.0, path).cap_usd, 3.0)
-            self.assertEqual(self.script.real_guard(5.0, 9.0, path).cap_usd, 5.0)  # never over the day's cap
-            self.assertEqual(self.script.real_guard(5.0, 1.0, path).total_today(), 2.0)
+            SpendGuard(cap_usd=5.0, path=path).record(claude, 2, 0)  # $2 today already
+            for spend, limit in ((1.0, 1.0), (9.0, 3.0)):
+                day, budget = self.script.real_run(config, spend, claude, path)
+                self.assertEqual((day.path, day.cap_usd, day.total_today(), budget.limit_usd), (path, 5.0, 2.0, limit))
+            SpendGuard(cap_usd=9.0, path=path).record(claude, 4, 0)  # over the cap by now
+            self.assertEqual(self.script.real_run(config, 1.0, claude, path)[1].limit_usd, 0.0)
+            with self.assertRaises(ModelsError):  # a reply of any length could cost anything
+                self.script.real_run(config, 1.0, Model("m", "tinfoil", 1.0, 1.0), path)
 
 
     def test_the_trial_asks_for_a_providers_key_and_nothing_else(self):
@@ -350,6 +357,72 @@ class ScriptTest(unittest.TestCase):
                 # With no key the run ends before a browser is started or a call is made.
                 self.assertEqual(self.script.main(["--model", "claude-opus-5-6", "--spend", "1"]), 1)
                 self.assertIn("ANTHROPIC_API_KEY is not set", said.getvalue())
+
+
+class BudgetTest(unittest.TestCase):
+    MODEL = Model("m", "anthropic", 4.0, 20.0)
+    MESSAGES = [{"role": "user", "content": "x" * 1000}]
+
+    def run_out(self, limit: float, tokens_in: int, tokens_out: int, fails: bool = False) -> Budget:
+        """Calls until the budget lets no more through."""
+        budget = Budget(limit, self.MODEL, 4_000)
+
+        def inner(*_):
+            if fails:
+                raise ModelCallTimeout()
+            return SimpleNamespace(usage=SimpleNamespace(prompt_tokens=tokens_in, completion_tokens=tokens_out))
+
+        call = budget.caller(inner)
+        for _ in range(10_000):
+            try:
+                call("m", self.MESSAGES, SCHEMA, "s")
+            except ModelCallTimeout:
+                continue
+            except SpendCapReached:
+                break
+        self.assertTrue(budget.refused)
+        return budget
+
+    def test_no_run_costs_more_than_its_limit_even_when_every_reply_is_the_longest(self):
+        for limit in (0.0, 0.05, 0.5, 1.0):
+            for tokens in ((1_500, 300), (1_500, 4_000), (5_000, 4_000)):
+                budget = self.run_out(limit, *tokens)
+                self.assertLessEqual(budget.used_usd, limit)
+                self.assertAlmostEqual(budget.used_usd, budget.calls * self.MODEL.cost_usd(*tokens))
+        self.assertGreater(self.run_out(1.0, 1_500, 300).calls, 60)  # what is set aside is given back
+
+    def test_a_call_with_no_reply_is_counted_at_its_most(self):
+        budget = self.run_out(1.0, 0, 0, fails=True)
+        self.assertLessEqual(budget.used_usd, 1.0)
+        self.assertGreater(budget.used_usd / budget.calls, self.MODEL.cost_usd(0, 4_000))
+
+    def test_a_call_that_cost_more_than_was_set_aside_ends_the_run(self):
+        self.assertEqual(self.run_out(1.0, 50_000, 300).calls, 1)
+
+    def test_the_longest_a_reply_may_be_is_what_the_caller_asks_for(self):
+        from persona import gateway
+
+        source = Path(gateway.__file__).read_text(encoding="utf-8")
+        self.assertIn("max_tokens=ANTHROPIC_MAX_TOKENS", source)  # read at the call, so a run can lower it
+
+
+class ModalFileTest(unittest.TestCase):
+    """deploy/reader_trial.py, read as text: Modal's client is not installed here."""
+
+    def test_the_run_is_an_app_of_its_own_with_no_schedule_and_nothing_real(self):
+        source = (Path(__file__).resolve().parent.parent / "deploy" / "reader_trial.py").read_text(encoding="utf-8")
+        code = source.split('"""', 2)[2]
+        self.assertIn('modal.App("persona-reader-trial")', code)
+        self.assertIn('SECRET = "persona"\n', code)
+        for never in ("schedule", "Period", "Cron", "persona-logins", "KERNEL", "INGEST", "pickup.py", "dream.py", "welcome.py", ".env\"", "create_if_missing", "persona-pickup"):
+            self.assertNotIn(never, code, never)
+        self.assertIn("retries=0", code)
+        self.assertIn('f"{STATE}/spend.json"', code)
+        # The key's name is written once and its value goes nowhere but to the script.
+        self.assertEqual(code.count("ANTHROPIC_API_KEY"), 1)
+        self.assertNotIn("print(os.environ", code)
+        workflow = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+        self.assertNotIn("reader_trial", workflow)
 
 
 class LayoutsTest(unittest.TestCase):
