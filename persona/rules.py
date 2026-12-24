@@ -73,7 +73,7 @@ def _current_address(state: str) -> str:
 
 class ReaderWalk:
     """The reader slot's first rule: open each approved page once, wait on it, read it
-    when it is an order page, and finish.
+    when it is a page that is read (read_page in persona/guards.py), and finish.
 
     It reads the current address and the href values from <browser_state>, and nothing
     else. It never reads the task or the history, and it keeps no page text.
@@ -124,8 +124,8 @@ class ReaderWalk:
         state = _browser_state(_first_user_text(messages))
         current = _current_address(state)
         if self._turn == _AFTER_WAIT and read_page(current, self._addresses):
-            # An order page, a saved-items page or a recently viewed page is read before
-            # the next page is opened.
+            # An order page, a saved-items page, a recently viewed page or a purchase
+            # history is read before the next page is opened.
             self._turn = _AFTER_EXTRACT
             return self._reply({"extract": {"query": EXTRACT_QUERY}})
         self._turn = _AFTER_OPEN

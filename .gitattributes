@@ -3,4 +3,8 @@ tests/fixtures/invoice_page.txt -text
 tests/fixtures/invoice_page_hostile.txt -text
 tests/fixtures/invoice_page.html -text
 tests/fixtures/invoice_page_hostile.html -text
+tests/fixtures/purchase_history_table.html -text
+tests/fixtures/purchase_history_table.txt -text
+tests/fixtures/purchase_history_cards.html -text
+tests/fixtures/purchase_history_cards.txt -text
 persona/templates/persona_page.html -text
