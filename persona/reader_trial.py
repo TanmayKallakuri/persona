@@ -28,6 +28,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
@@ -189,6 +190,8 @@ class Result:
     failed: bool = False
     code: str | None = None  # why the call failed
     model_seconds: float = 0.0  # of the time, how long the model's call took
+    said: int = 0  # purchases the model named, before any check
+    said_right: int = 0  # of those, the ones in the answers, by name, price and day
     replies: list[str] = field(default_factory=list)  # a made-up page's replies hold nobody's data
 
     def right(self) -> int:
@@ -299,11 +302,49 @@ def read_layout(
             call = reading.call
         status = reading.status if reading.status in (FOUND, EMPTY) else "not_read"
         result = Result(layout, status, reading.events, claims=reading.claims, refused=reading.refused, failed=reading.status == "model_failed")
+        if got:
+            result.said, result.said_right = before_checks(page, layout, got[0])
     result.sent, result.seconds, result.replies = "\n".join(sent), time.monotonic() - started, got
     if call is not None:
         result.code, result.model_seconds = call.code, call.latency_ms / 1000
         result.tokens_in, result.tokens_out, result.cost_usd = call.tokens_in, call.tokens_out, call.cost_usd
     return result
+
+
+def before_checks(page: Page, layout: Layout, reply: str) -> tuple[int, int]:
+    """How many purchases a reply names, and how many of those are in the answers: what the
+    model understood, whatever the checks then make of it. A price is right when the part it
+    points at shows it, also beside a count."""
+    try:
+        claims = json.loads(reply)["observations"]
+        left, right = Counter(item[:3] for item in layout.purchases), 0
+        for claim in claims:
+            product, price, day = (int(claim[name][1:]) for name in ("product", "price", "date"))
+            shown = [_value(amount) for amount in AMOUNT.findall(page.text(price))]
+            hit = next((i for i in left if left[i] and i[0] == page.text(product) and i[1] in shown and i[2] == _day(page, day)), None)
+            if hit:
+                left[hit] -= 1
+                right += 1
+        return len(claims), right
+    except Exception:  # a reply of another shape names nothing
+        return 0, 0
+
+
+def replayed(path: Path, reader: str, page: str) -> ModelCaller:
+    """A caller that gives a saved reply again: the checks can be worked on without paying."""
+    saved = {(one["reader"], one["page"]): one for one in json.loads(path.read_bytes().decode("utf-8"))["replies"]}
+
+    def call(_id, _messages, _schema, _name):
+        one = saved[reader, page]
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=one["reply"]))],
+            usage=SimpleNamespace(prompt_tokens=one["tokens_in"], completion_tokens=one["tokens_out"]),
+        )
+
+    return call
+
+
+REPLIES = LAYOUTS / "replies.json"
 
 
 @dataclass
@@ -324,6 +365,8 @@ class Score:
     cost_usd: float = 0.0
     seconds: float = 0.0
     model_seconds: float = 0.0
+    said: int = 0
+    said_right: int = 0
 
     @property
     def precision(self) -> float | None:
@@ -350,6 +393,8 @@ def score(results: list[Result]) -> Score:
         total.cost_usd += one.cost_usd
         total.seconds += one.seconds
         total.model_seconds += one.model_seconds
+        total.said += one.said
+        total.said_right += one.said_right
     return total
 
 

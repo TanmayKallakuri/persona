@@ -2,7 +2,7 @@
 
 Not in the pipeline. `persona/reading.py` still uses the rules reader (`persona/history.py`), which stays as the baseline.
 
-**No model has read any page yet.** Every number below comes from a simulated model. They show what the code around a model does, and nothing about how well Claude, DeepSeek, Kimi, GLM or any other model reads.
+**One model has read these pages, once.** Claude Opus 5.6 read the 20 made-up pages on 24 December 2026. No other model, no real page and no real account has been tried.
 
 ## How it works
 
@@ -24,56 +24,58 @@ A page ends as `found`, `empty`, `unsupported_layout`, `insufficient_evidence`, 
 | A product the page does not mark | cannot be kept: nobody could tell it from a person | can be kept |
 | Allowed for | any provider | a private provider only. `understand()` hides the names from any other, whatever it is asked, except on made-up pages |
 
-## Results, all simulated
+## Results: Claude Opus 5.6, one read of each page
 
-`python scripts/compare_readers.py` on 20 made-up pages with 38 purchases. The answers were written by hand from the pages.
+20 made-up pages with 38 purchases. The answers were written by hand from the pages. 50 calls, all answered, **$0.47**.
 
-- **best** is a model that is never wrong. Its recall is the ceiling the outline and the checks leave to any model.
-- **worst** is a model that claims every text as a purchase. It shows what the checks alone do not stop.
+| Reader | Precision | Recall, all pages | Recall, 5 sealed pages | False purchases | Private texts sent | Cost a page | Model's time, median (longest) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| rules (in use) | 100% | 58% (22/38) | 33% (4/12) | 0 | 0 | $0.002 | 1.4 s (1.8) |
+| new reader, names hidden | 100% | 66% (25/38) | 33% (4/12) | 0 | 0 | $0.011 | 1.4 s (3.2) |
+| new reader, names shown | 100% | 84% (32/38) | 50% (6/12) | 0 | 4 | $0.011 | 1.4 s (1.9) |
 
-| Reader | Precision | Recall, all pages | Recall, 5 sealed pages | False purchases | Private texts sent |
-| --- | --- | --- | --- | --- | --- |
-| rules (baseline) | 100% | 58% | 33% | 0 | 0 |
-| plain (one date, one price, one marked product) | 90% | 47% | 17% | 1 | 0 |
-| model, names hidden, best | 100% | 66% | 33% | 0 | 0 |
-| model, names shown, best | 100% | 84% | 50% | 0 | 4 |
-| model, names hidden, worst | 91% | 55% | 33% | 1 | 0 |
-| model, names shown, worst | 85% | 58% | 33% | 3 | 4 |
+The **sealed** pages were written after the reader's code was committed (`233aa03`) and scored without changing it. One thing was added to the reader since: names go to no provider that is not private. The results are the same with it.
 
-A second read added no event for any reader.
+### What Claude understood, before the checks
 
-The **sealed** pages were written after the reader's code was committed (`233aa03`) and scored without changing it. They are the fairest pages here, and the hardest. One thing was added to the reader since: the rule above about who is shown names. The results are the same with it.
+| | Right purchases found | Wrong ones named | On the sealed pages |
+| --- | --- | --- | --- |
+| names hidden | 37 of 38 | 1 | 11 of 12, none wrong |
+| names shown | 38 of 38 | 1 | 12 of 12, none wrong |
 
-What the numbers say:
+- **The model is not what limits this reader. The checks are.** They dropped 12 right answers with names hidden and 6 with names shown, and stopped 1 wrong one in each view (a suggestion in the row under a past order, from PR 95).
+- **Claude hardly needed the names.** With every product and person shown only as `[2 words]` it still pointed at 37 of 38 purchases, and never at a person. This was not expected: the simulated trial had suggested that a model has to read names, and so needs a private provider. For Claude on these pages it does not.
+- **Where the right answers went.** Names hidden: 9 because the page does not mark the product and the model could not read it (`name_was_hidden`), 3 because the price stands with its count (`2 × $8.20`). Names shown: 3 for that count, 3 for item rows under a wide row with the date.
+- **It read what no check can know.** "You added … to your wish list" was left out in both views. A simulated model that claims everything gets it stored.
 
-- **Names hidden is safe and hardly better than the rules.** On fresh pages its ceiling is the same.
-- **Reading names is where a model can win**, and it needs a private provider. The four private texts sent are names no page marks: two from the PR 95 pages and two sellers.
-- **The checks now cost more than the outline.** On the sealed pages a perfect model still loses 6 of 12 purchases: 3 to a price written with its count (`2 × $8.20`), 3 to item rows under a wide row with the date. The second is refused on purpose, because PR 95 asked that a table alone join nothing. They were left as they are: patching each one is the cycle this experiment is meant to end.
-- **Some mistakes only reading can stop.** A dated, priced wish ("you added … to your wish list") passes every check. A model has to understand the sentence.
+### How far this goes
 
-Limits of the trial: the same author wrote the pages, the answers and the readers, so a person should check `tests/fixtures/layouts/answers.json`. Made-up pages are far smaller than real ones.
+One read of 20 small pages by one model. It does not show how steady the answers are. The same author wrote the pages, the answers and the readers, so a person should check `tests/fixtures/layouts/answers.json`. 38 of 39 right still leaves room for a true precision near 87%. Real pages are far larger and messier.
 
-### Cost and time
+### Cost
 
-Simulated, at four characters to a token and the listed price of Claude Opus 5.6: about 630 tokens in and 80 out, or **$0.004 a page**. That leaves out the schema and a model's thinking. An outline is cut at 30,000 characters, so a very long real page could cost about $0.03. A dream of 30 such pages would then cost up to about $1. Making the outline took about 0.1 s a page, most of it opening the page. How long a model takes is not known.
+About 1,900 tokens in and 150 out a page, most of it the prompt and the schema. That is 2.6 times what had been guessed without a call. A dream of 30 such pages would cost about **$0.32**. An outline is cut at 30,000 characters, so the longest page adds about $0.03. The prompt and the schema are the same for every page and are not cached yet.
 
-## What needs a real model call
-
-Precision, recall, abstaining, tokens, latency, cost and how steady the answers are. One command measures them, on the made-up pages only, so no personal data is involved:
+## Running it again
 
 ```
-python scripts/compare_readers.py --model claude-opus-5-6 --spend 1 --pages --save out/reader-run.json
+python scripts/compare_readers.py --replay            # the real replies through the code of today: free
+python scripts/compare_readers.py                     # simulated models: free
+modal run deploy/reader_trial.py                      # is the key there, and the simulated trial: no model called
+modal run deploy/reader_trial.py --spend 1            # real calls, at most $1: a founder's word each time
 ```
 
-It needs a founder's word because it costs money, and `ANTHROPIC_API_KEY` in `.env` and no other setting. `--spend` caps the run, and the run counts on the day's total. It stops when the first call fails. `--save` keeps the replies, so the checks can be worked on without paying again. One read of each page does not show how steady the answers are: `--repeat 3` does. An open-weight model needs only an entry in `models.toml` and a provider in `persona/models.py`; the prompt, the schema and the marking stay the same.
+`deploy/reader_trial.py` is an app of its own with no schedule, and is never deployed. The key stays in the Modal secret `persona`. The day's spend total is the pipeline's own. Before each call the most it can cost is set aside, and a call that might not fit is not made, so neither the run's limit nor the day's cap is passed. That needs a provider whose replies are held to a length: today Anthropic.
 
-Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of what the checks let through.
+Simulated models are still of use for the code around a model. **best** points at the answers and shows what the checks let through at most: 66% with names hidden, 84% shown, which is exactly what Claude reached. **worst** claims every text as a purchase and shows what the checks alone do not stop: 1 false purchase with names hidden, 3 with names shown.
+
+Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of what the checks let through. This read meets each of them once. Two more are missing.
 
 ## What a founder has to decide first
 
 `AGENTS.md` wants a private provider for a person's own data. `CLAUDE.md` rule 21 and `models.toml` send it to Anthropic, which `persona/models.py` lists as not private. Until that is settled, this reader sends a real page only with names hidden, whoever the provider is.
 
-The choice this experiment puts numbers on: stay with names hidden and gain little, or put the extractor on a private provider and let the model read names.
+The real read makes this less pressing for this reader than it looked: names can stay hidden from any provider, and Claude still finds the purchases. What is stored afterwards is another matter: the trait maker is sent the names of purchases, as it is today.
 
 ## Plan for one authorized account on Kernel
 

@@ -118,6 +118,24 @@ class TrialTest(TrialCase):
             self.assertEqual(*keys, theirs.layout.name)
 
 
+class RealRepliesTest(TrialCase):
+    """What Claude Opus 5.6 really answered to these pages, once, on 24 December 2026, through
+    the code as it is now. A change to the checks shows here, at no cost."""
+
+    def replay(self, names: bool) -> list[trial.Result]:
+        reader = f"model, names {'shown' if names else 'hidden'}"
+        return [
+            trial.read_layout("model", one, evaluate, self.guard, self.model, trial.replayed(trial.REPLIES, reader, one.name), names=names)
+            for one in self.layouts
+        ]
+
+    def test_the_real_replies_give_what_was_reported(self):
+        for names, said, right, kept in ((False, 38, 37, 25), (True, 39, 38, 32)):
+            total = trial.score(self.replay(names))
+            self.assertEqual((total.said, total.said_right, total.right, total.made, total.false, total.expected), (said, right, kept, kept, 0, 38))
+        self.assertEqual(trial.score(self.replay(False)).leaks, 0)
+
+
 class RealRunTest(unittest.TestCase):
     """The script's run with a real model, with a made-up caller in the model's place."""
 

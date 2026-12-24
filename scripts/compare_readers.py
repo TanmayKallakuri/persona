@@ -2,11 +2,13 @@
 
     python scripts/compare_readers.py
     python scripts/compare_readers.py --pages
+    python scripts/compare_readers.py --replay
     python scripts/compare_readers.py --model <id from models.toml> --spend 1.00 --pages --save out/reader-run.json
 
 The first two call no model, need no key and cost nothing: the model's part is simulated
 (persona/reader_trial.py), and every line says so. They show what the code around a model
-does. They say nothing about any model.
+does. They say nothing about any model. --replay is free too: it puts the replies a model
+once gave to these pages (tests/fixtures/layouts/replies.json) through the code as it is now.
 
 With --model real calls are made, on the made-up pages only, through the day's spend guard.
 It needs --spend, the most dollars this run may cost. A person decides on that, each time.
@@ -46,7 +48,8 @@ def line(name: str, score: trial.Score, again: int | str, simulated: bool) -> tu
 
     about = "~" if simulated else ""
     return (
-        name, share(score.precision), f"{share(score.recall)} ({score.right}/{score.expected})", score.false, score.leaks,
+        name, f"{score.said_right}/{score.said}" if score.said else "-",
+        share(score.precision), f"{share(score.recall)} ({score.right}/{score.expected})", score.false, score.leaks,
         f"{score.borne_out}/{score.made}", again, f"{score.status_right}/{score.pages}",
         f"{about}{score.tokens_in // score.pages}+{score.tokens_out // score.pages}" if score.tokens_in else "0",
         f"{about}${score.cost_usd / score.pages:.4f}", f"{score.seconds / score.pages:.1f} s ({score.model_seconds / score.pages:.1f})", score.failed,
@@ -54,7 +57,7 @@ def line(name: str, score: trial.Score, again: int | str, simulated: bool) -> tu
 
 
 HEAD = (
-    "reader", "precision", "recall", "false", "private sent", "borne out", "added by 2nd read", "status right",
+    "reader", "right before checks", "precision", "recall", "false", "private sent", "borne out", "added by 2nd read", "status right",
     "tokens a page", "cost a page", "time a page (model)", "failed calls",
 )  # fmt: skip
 
@@ -111,10 +114,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="make real calls to this model of models.toml")
     parser.add_argument("--spend", type=float, help="with --model: the most dollars this run may cost")
     parser.add_argument("--repeat", type=int, default=1, help="with --model: how often each page is read")
+    parser.add_argument("--replay", action="store_true", help="the replies a model once gave, through the code of today")
     parser.add_argument("--save", type=Path, help="with --model: a file for the model's replies")
     args = parser.parse_args(argv)
     if (args.model is None) != (args.spend is None):
         parser.error("--model and --spend go together: real calls cost money")
+    if args.replay and args.model:
+        parser.error("--replay calls no model")
 
     environ = {} if args.model is None else {"PERSONA_MODEL_EXTRACTOR": args.model}
     try:
@@ -158,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                 context.close()
 
         runs = [("rules", "best", False), ("plain", "best", False)]
-        if caller is None:
+        if caller is None and not args.replay:
             runs += [("model", kind, names) for kind in trial.SIMULATED for names in (False, True)]
         else:
             runs += [("model", "", False), ("model", "", True)]
@@ -167,13 +173,15 @@ def main(argv: list[str] | None = None) -> int:
         for reader, kind, names in runs:
             name = reader if reader != "model" else f"model, names {'shown' if names else 'hidden'}"
             real = caller is not None and reader != "plain"
+            plain_name = name
             if reader != "plain":
-                name += f" [{'REAL ' + model.id if real else 'simulated ' + (kind if reader == 'model' else 'copy')}]"
+                name += f" [{'REAL ' + model.id if real else 'replayed' if args.replay else 'simulated ' + (kind if reader == 'model' else 'copy')}]"
             reads: list[list[trial.Result]] = []
             for _ in range(times):
                 reads.append([])
                 for one in layouts:
-                    result = trial.read_layout(reader, one, evaluate, guard, model, caller, kind or "best", names)
+                    answers = trial.replayed(trial.REPLIES, plain_name, one.name) if args.replay else caller
+                    result = trial.read_layout(reader, one, evaluate, guard, model, answers, kind or "best", names)
                     reads[-1].append(result)
                     if real:
                         replies.append({
@@ -204,10 +212,12 @@ def main(argv: list[str] | None = None) -> int:
     table(f"All {len(layouts)} made-up pages", rows)
     for split, what in splits.items():
         if len(parts[split]) > 1:
-            table(f"The {sum(one.split == split for one in layouts)} {what}", [row[:6] + row[7:8] for row in parts[split]])
+            table(f"The {sum(one.split == split for one in layouts)} {what}", [row[:7] + row[8:9] for row in parts[split]])
     if args.pages:
         table("Each page", [("page", "reader", "status", "right", "false", "private sent", "claims refused"), *sorted(each)])
-    if caller is None:
+    if args.replay:
+        print("\nReplayed: no model was called now. The replies are real ones, given once.")
+    elif caller is None:
         print("\nSimulated: no model was called. ~ is a guess of four characters to a token at the listed prices, without thinking.")
     else:
         print(f"\nSpent: ${budget.used_usd:.4f} in {budget.calls} calls, {sum(len(one['replies']) for one in replies)} of them answered")

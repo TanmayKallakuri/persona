@@ -1,0 +1,406 @@
+{
+ "model": "claude-opus-5-6",
+ "note": "Real replies to the made-up pages, 24 December 2026, one read of each. They hold nobody's data.",
+ "replies": [
+  {
+   "page": "order_table",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Steel Water Bottle\",\"price\":\"$18.00\"},{\"order\":2,\"item\":1,\"name\":\"Trail Running Socks\",\"price\":\"$12.00\"},{\"order\":3,\"item\":1,\"name\":\"Camping Headlamp\",\"price\":\"$31.50\"}]}",
+   "tokens_in": 699,
+   "tokens_out": 109,
+   "seconds": 1.81
+  },
+  {
+   "page": "shopping_cards",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Ceramic Pour-Over Dripper\",\"price\":\"$24.00\"},{\"order\":2,\"item\":1,\"name\":\"Whole Bean Coffee, 1 kg\",\"price\":\"$19.50\"}]}",
+   "tokens_in": 685,
+   "tokens_out": 90,
+   "seconds": 1.5
+  },
+  {
+   "page": "nested_orders",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Garden Hose 15 m\",\"price\":\"$32.00\"},{\"order\":1,\"item\":2,\"name\":\"Brass Spray Nozzle\",\"price\":\"$14.00\"},{\"order\":1,\"item\":3,\"name\":\"Pruning Shears\",\"price\":\"$25.00\"},{\"order\":2,\"item\":1,\"name\":\"Tomato Seeds\",\"price\":\"$9.00\"}]}",
+   "tokens_in": 716,
+   "tokens_out": 145,
+   "seconds": 1.81
+  },
+  {
+   "page": "repeat_purchases",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Oat Milk, 6 pack\",\"price\":\"$15.00\"},{\"order\":2,\"item\":1,\"name\":\"Oat Milk, 6 pack\",\"price\":\"$15.00\"},{\"order\":3,\"item\":1,\"name\":\"Oat Milk, 6 pack\",\"price\":\"$15.00\"},{\"order\":4,\"item\":1,\"name\":\"Dish Soap Refill\",\"price\":\"$7.25\"}]}",
+   "tokens_in": 739,
+   "tokens_out": 154,
+   "seconds": 1.8
+  },
+  {
+   "page": "discounts",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Noise-Cancelling Headphones\",\"price\":\"$149.00\"},{\"order\":2,\"item\":1,\"name\":\"Desk Microphone\",\"price\":\"$64.00\"}]}",
+   "tokens_in": 674,
+   "tokens_out": 79,
+   "seconds": 1.35
+  },
+  {
+   "page": "recommendations",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Yoga Mat\",\"price\":\"$29.00\"}]}",
+   "tokens_in": 641,
+   "tokens_out": 41,
+   "seconds": 1.11
+  },
+  {
+   "page": "ambiguous_prices",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Monitor Arm\",\"price\":\"$75.00\"}]}",
+   "tokens_in": 641,
+   "tokens_out": 41,
+   "seconds": 1.11
+  },
+  {
+   "page": "personal_details",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Baby Monitor\",\"price\":\"$99.00\"}]}",
+   "tokens_in": 641,
+   "tokens_out": 41,
+   "seconds": 1.0
+  },
+  {
+   "page": "sealed_sentences",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Canvas Backpack\",\"price\":\"for $58.00.\"},{\"order\":2,\"item\":1,\"name\":\"Water Filter\",\"price\":\"for $35.00.\"}]}",
+   "tokens_in": 671,
+   "tokens_out": 74,
+   "seconds": 1.35
+  },
+  {
+   "page": "sealed_split_prices",
+   "reader": "rules",
+   "reply": "{\"items\":[{\"order\":1,\"item\":1,\"name\":\"Stand Mixer Bowl\",\"price\":\"$59.99\"},{\"order\":2,\"item\":1,\"name\":\"Silicone Spatula Set\",\"price\":\"$19.99\"}]}",
+   "tokens_in": 675,
+   "tokens_out": 80,
+   "seconds": 1.42
+  },
+  {
+   "page": "order_table",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e16\",\"date\":\"e12\",\"quantity\":\"e15\",\"order_number\":\"e13\"},{\"type\":\"purchased\",\"product\":\"e21\",\"price\":\"e23\",\"date\":\"e19\",\"quantity\":\"e22\",\"order_number\":\"e20\"},{\"type\":\"purchased\",\"product\":\"e28\",\"price\":\"e30\",\"date\":\"e26\",\"quantity\":\"e29\",\"order_number\":\"e27\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2079,
+   "tokens_out": 334,
+   "seconds": 3.18
+  },
+  {
+   "page": "shopping_cards",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e8\",\"price\":\"e10\",\"date\":\"e6\",\"quantity\":\"e9\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e17\",\"price\":\"e19\",\"date\":\"e15\",\"quantity\":\"e18\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1888,
+   "tokens_out": 132,
+   "seconds": 1.31
+  },
+  {
+   "page": "nested_orders",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e12\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e20\",\"price\":\"e21\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e30\",\"price\":\"e31\",\"date\":\"e24\",\"quantity\":null,\"order_number\":\"e25\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2011,
+   "tokens_out": 222,
+   "seconds": 1.94
+  },
+  {
+   "page": "repeat_purchases",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e8\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e10\",\"quantity\":null,\"order_number\":\"e11\"},{\"type\":\"purchased\",\"product\":\"e19\",\"price\":\"e20\",\"date\":\"e16\",\"quantity\":null,\"order_number\":\"e17\"},{\"type\":\"purchased\",\"product\":\"e25\",\"price\":\"e26\",\"date\":\"e22\",\"quantity\":null,\"order_number\":\"e23\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1998,
+   "tokens_out": 222,
+   "seconds": 1.83
+  },
+  {
+   "page": "discounts",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e9\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e16\",\"date\":\"e12\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1862,
+   "tokens_out": 130,
+   "seconds": 1.37
+  },
+  {
+   "page": "recommendations",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e7\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e11\",\"why\":\"suggested\"},{\"part\":\"e16\",\"why\":\"suggested\"},{\"part\":\"e19\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1899,
+   "tokens_out": 138,
+   "seconds": 1.41
+  },
+  {
+   "page": "empty_history",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"empty_history\",\"observations\":[],\"set_aside\":[{\"part\":\"e6\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":\"e2\",\"more\":[]}",
+   "tokens_in": 1755,
+   "tokens_out": 66,
+   "seconds": 0.87
+  },
+  {
+   "page": "empty_in_a_period",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[],\"set_aside\":[],\"unsure\":[{\"part\":\"e5\",\"about\":\"other\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1728,
+   "tokens_out": 64,
+   "seconds": 0.85
+  },
+  {
+   "page": "timeline",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e4\",\"price\":\"e5\",\"date\":\"e2\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e8\",\"price\":\"e9\",\"date\":\"e2\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e12\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1866,
+   "tokens_out": 170,
+   "seconds": 1.59
+  },
+  {
+   "page": "receipt_lines",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e10\",\"price\":\"e12\",\"date\":\"e5\",\"quantity\":\"e14\",\"order_number\":\"e7\"},{\"type\":\"purchased\",\"product\":\"e23\",\"price\":\"e25\",\"date\":\"e18\",\"quantity\":\"e27\",\"order_number\":\"e20\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1983,
+   "tokens_out": 138,
+   "seconds": 1.34
+  },
+  {
+   "page": "bare_link_cards",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e10\",\"price\":\"e12\",\"date\":\"e6\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e20\",\"price\":\"e22\",\"date\":\"e16\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e8\",\"why\":\"person\"},{\"part\":\"e18\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1907,
+   "tokens_out": 158,
+   "seconds": 1.46
+  },
+  {
+   "page": "ambiguous_prices",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e17\",\"price\":\"e18\",\"date\":\"e15\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[],\"unsure\":[{\"part\":\"e6\",\"about\":\"which_price\"},{\"part\":\"e11\",\"about\":\"which_price\"},{\"part\":\"e12\",\"about\":\"which_price\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1890,
+   "tokens_out": 138,
+   "seconds": 1.42
+  },
+  {
+   "page": "personal_details",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"one_order\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e12\",\"price\":\"e15\",\"date\":\"e5\",\"quantity\":\"e14\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1847,
+   "tokens_out": 89,
+   "seconds": 0.98
+  },
+  {
+   "page": "pr95_recipient",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e15\",\"price\":\"e17\",\"date\":\"e12\",\"quantity\":\"e16\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e4\",\"why\":\"person\"}],\"unsure\":[{\"part\":\"e9\",\"about\":\"product_or_person\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1885,
+   "tokens_out": 123,
+   "seconds": 1.23
+  },
+  {
+   "page": "pr95_unrelated_parts",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e10\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e5\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1832,
+   "tokens_out": 106,
+   "seconds": 1.23
+  },
+  {
+   "page": "sealed_folding_orders",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e5\",\"price\":\"e6\",\"date\":\"e3\",\"quantity\":\"e6\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e8\",\"price\":\"e9\",\"date\":\"e3\",\"quantity\":\"e9\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e11\",\"quantity\":\"e14\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1869,
+   "tokens_out": 173,
+   "seconds": 1.56
+  },
+  {
+   "page": "sealed_wide_rows",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e9\",\"date\":\"e5\",\"quantity\":\"e8\",\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e17\",\"price\":\"e19\",\"date\":\"e15\",\"quantity\":\"e18\",\"order_number\":\"e15\"}],\"set_aside\":[],\"unsure\":[{\"part\":\"e11\",\"about\":\"which_price\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1899,
+   "tokens_out": 304,
+   "seconds": 3.04
+  },
+  {
+   "page": "sealed_sentences",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e5\",\"price\":\"e6\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e12\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e9\",\"why\":\"other\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1864,
+   "tokens_out": 144,
+   "seconds": 1.48
+  },
+  {
+   "page": "sealed_split_prices",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e6\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e29\",\"price\":\"e30\",\"date\":\"e21\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e12\",\"why\":\"person\"},{\"part\":\"e27\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1991,
+   "tokens_out": 158,
+   "seconds": 1.4
+  },
+  {
+   "page": "sealed_marketplace",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e8\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e12\",\"price\":\"e14\",\"date\":\"e10\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e18\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1913,
+   "tokens_out": 146,
+   "seconds": 1.39
+  },
+  {
+   "page": "order_table",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e16\",\"date\":\"e12\",\"quantity\":\"e15\",\"order_number\":\"e13\"},{\"type\":\"purchased\",\"product\":\"e21\",\"price\":\"e23\",\"date\":\"e19\",\"quantity\":\"e22\",\"order_number\":\"e20\"},{\"type\":\"purchased\",\"product\":\"e28\",\"price\":\"e30\",\"date\":\"e26\",\"quantity\":\"e29\",\"order_number\":\"e27\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2089,
+   "tokens_out": 182,
+   "seconds": 1.66
+  },
+  {
+   "page": "shopping_cards",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e8\",\"price\":\"e10\",\"date\":\"e6\",\"quantity\":\"e9\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e17\",\"price\":\"e19\",\"date\":\"e15\",\"quantity\":\"e18\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1901,
+   "tokens_out": 132,
+   "seconds": 1.36
+  },
+  {
+   "page": "nested_orders",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e12\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e20\",\"price\":\"e21\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e30\",\"price\":\"e31\",\"date\":\"e24\",\"quantity\":null,\"order_number\":\"e25\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2019,
+   "tokens_out": 222,
+   "seconds": 1.75
+  },
+  {
+   "page": "repeat_purchases",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e8\",\"date\":\"e4\",\"quantity\":null,\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e10\",\"quantity\":null,\"order_number\":\"e11\"},{\"type\":\"purchased\",\"product\":\"e19\",\"price\":\"e20\",\"date\":\"e16\",\"quantity\":null,\"order_number\":\"e17\"},{\"type\":\"purchased\",\"product\":\"e25\",\"price\":\"e26\",\"date\":\"e22\",\"quantity\":null,\"order_number\":\"e23\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1999,
+   "tokens_out": 222,
+   "seconds": 1.86
+  },
+  {
+   "page": "discounts",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e9\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e16\",\"date\":\"e12\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1868,
+   "tokens_out": 130,
+   "seconds": 1.32
+  },
+  {
+   "page": "recommendations",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e7\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e11\",\"why\":\"suggested\"},{\"part\":\"e16\",\"why\":\"suggested\"},{\"part\":\"e19\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1902,
+   "tokens_out": 138,
+   "seconds": 1.5
+  },
+  {
+   "page": "empty_history",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"empty_history\",\"observations\":[],\"set_aside\":[{\"part\":\"e6\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":\"e2\",\"more\":[]}",
+   "tokens_in": 1757,
+   "tokens_out": 66,
+   "seconds": 0.93
+  },
+  {
+   "page": "empty_in_a_period",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1725,
+   "tokens_out": 50,
+   "seconds": 0.84
+  },
+  {
+   "page": "timeline",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e4\",\"price\":\"e5\",\"date\":\"e2\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e8\",\"price\":\"e9\",\"date\":\"e2\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e12\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1862,
+   "tokens_out": 170,
+   "seconds": 1.61
+  },
+  {
+   "page": "receipt_lines",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e10\",\"price\":\"e12\",\"date\":\"e5\",\"quantity\":\"e14\",\"order_number\":\"e7\"},{\"type\":\"purchased\",\"product\":\"e23\",\"price\":\"e25\",\"date\":\"e18\",\"quantity\":\"e27\",\"order_number\":\"e20\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1984,
+   "tokens_out": 138,
+   "seconds": 1.42
+  },
+  {
+   "page": "bare_link_cards",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e10\",\"price\":\"e12\",\"date\":\"e6\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e20\",\"price\":\"e22\",\"date\":\"e16\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e8\",\"why\":\"person\"},{\"part\":\"e18\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1910,
+   "tokens_out": 158,
+   "seconds": 1.53
+  },
+  {
+   "page": "ambiguous_prices",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e17\",\"price\":\"e18\",\"date\":\"e15\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[],\"unsure\":[{\"part\":\"e6\",\"about\":\"which_price\"},{\"part\":\"e11\",\"about\":\"which_price\"},{\"part\":\"e12\",\"about\":\"which_price\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1895,
+   "tokens_out": 138,
+   "seconds": 1.24
+  },
+  {
+   "page": "personal_details",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"one_order\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e12\",\"price\":\"e15\",\"date\":\"e5\",\"quantity\":\"e14\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1848,
+   "tokens_out": 89,
+   "seconds": 1.02
+  },
+  {
+   "page": "pr95_recipient",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e15\",\"price\":\"e17\",\"date\":\"e12\",\"quantity\":\"e16\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e4\",\"why\":\"person\"}],\"unsure\":[{\"part\":\"e9\",\"about\":\"product_or_person\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1898,
+   "tokens_out": 123,
+   "seconds": 1.32
+  },
+  {
+   "page": "pr95_unrelated_parts",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e10\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e5\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1835,
+   "tokens_out": 106,
+   "seconds": 1.15
+  },
+  {
+   "page": "sealed_folding_orders",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e5\",\"price\":\"e6\",\"date\":\"e3\",\"quantity\":\"e6\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e8\",\"price\":\"e9\",\"date\":\"e3\",\"quantity\":\"e9\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e11\",\"quantity\":\"e14\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1875,
+   "tokens_out": 173,
+   "seconds": 1.5
+  },
+  {
+   "page": "sealed_wide_rows",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e9\",\"date\":\"e5\",\"quantity\":\"e8\",\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e13\",\"date\":\"e5\",\"quantity\":\"e12\",\"order_number\":\"e5\"},{\"type\":\"purchased\",\"product\":\"e17\",\"price\":\"e19\",\"date\":\"e15\",\"quantity\":\"e18\",\"order_number\":\"e15\"}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1897,
+   "tokens_out": 182,
+   "seconds": 1.55
+  },
+  {
+   "page": "sealed_sentences",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e5\",\"price\":\"e6\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e14\",\"date\":\"e12\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e9\",\"why\":\"other\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1860,
+   "tokens_out": 144,
+   "seconds": 1.39
+  },
+  {
+   "page": "sealed_split_prices",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e6\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e29\",\"price\":\"e30\",\"date\":\"e21\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e12\",\"why\":\"person\"},{\"part\":\"e27\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2002,
+   "tokens_out": 158,
+   "seconds": 1.37
+  },
+  {
+   "page": "sealed_marketplace",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e8\",\"date\":\"e4\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e12\",\"price\":\"e14\",\"date\":\"e10\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e18\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1920,
+   "tokens_out": 146,
+   "seconds": 1.37
+  }
+ ]
+}
