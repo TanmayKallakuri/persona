@@ -1,0 +1,24 @@
+Home Categories Contact Jane Doe
+Invoice
+General Information
+Invoice Number INV-2026000041
+Invoice Date 2026-11-03 14:22:10
+Total $ 52.11
+Billing Address
+Street Test street 98
+Postal code 1122AB
+City Vienna
+State Vienna
+Country Austria
+Payment Information
+Payment Method Bank Transfer
+Account Name Jane Doe
+Products
+Quantity	Product	Unit Price	Total
+1	Combination Pliers	$ 14.15	$ 14.15
+2	Claw Hammer with Shock Reduction Grip	$ 13.41	$ 26.82
+1	Thor Hammer	$ 11.14	$ 11.14
+
+This is a DEMO application. Printed on 2026-12-10.
+
+Privacy Policy
