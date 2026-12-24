@@ -62,10 +62,10 @@ Simulated, at four characters to a token and the listed price of Claude Opus 5.6
 Precision, recall, abstaining, tokens, latency, cost and how steady the answers are. One command measures them, on the made-up pages only, so no personal data is involved:
 
 ```
-python scripts/compare_readers.py --model claude-opus-5-6 --spend 2 --repeat 3 --pages
+python scripts/compare_readers.py --model claude-opus-5-6 --spend 1 --pages --save out/reader-run.json
 ```
 
-It needs a founder's word because it costs money. `--spend` caps the run, and the run counts on the day's total. An open-weight model needs only an entry in `models.toml` and a provider in `persona/models.py`; the prompt, the schema and the marking stay the same.
+It needs a founder's word because it costs money, and `ANTHROPIC_API_KEY` in `.env` and no other setting. `--spend` caps the run, and the run counts on the day's total. It stops when the first call fails. `--save` keeps the replies, so the checks can be worked on without paying again. One read of each page does not show how steady the answers are: `--repeat 3` does. An open-weight model needs only an entry in `models.toml` and a provider in `persona/models.py`; the prompt, the schema and the marking stay the same.
 
 Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of what the checks let through.
 

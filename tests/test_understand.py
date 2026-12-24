@@ -10,6 +10,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from persona.gateway import ModelCallTimeout
 from persona.history import purchases_from_reply, read_listing
@@ -337,6 +338,18 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(self.script.real_guard(5.0, 1.0, path).cap_usd, 3.0)
             self.assertEqual(self.script.real_guard(5.0, 9.0, path).cap_usd, 5.0)  # never over the day's cap
             self.assertEqual(self.script.real_guard(5.0, 1.0, path).total_today(), 2.0)
+
+
+    def test_the_trial_asks_for_a_providers_key_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(self.script, "ENV_PATH", Path(folder) / ".env"):
+            with mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "made-up", "DAILY_CAP_USD": "3"}, clear=True):
+                config = self.script.trial_config()
+                self.assertEqual((config.anthropic_api_key, config.daily_cap_usd, config.kernel_api_key), ("made-up", 3.0, ""))
+                self.assertNotIn("made-up", repr(config))
+            with mock.patch.dict("os.environ", {}, clear=True), contextlib.redirect_stderr(io.StringIO()) as said:
+                # With no key the run ends before a browser is started or a call is made.
+                self.assertEqual(self.script.main(["--model", "claude-opus-5-6", "--spend", "1"]), 1)
+                self.assertIn("ANTHROPIC_API_KEY is not set", said.getvalue())
 
 
 class LayoutsTest(unittest.TestCase):

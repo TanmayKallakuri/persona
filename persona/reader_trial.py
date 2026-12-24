@@ -187,6 +187,8 @@ class Result:
     cost_usd: float = 0.0
     seconds: float = 0.0
     failed: bool = False
+    code: str | None = None  # why the call failed
+    replies: list[str] = field(default_factory=list)  # a made-up page's replies hold nobody's data
 
     def right(self) -> int:
         """How many purchases of the answers came out, each with its price, day and quantity."""
@@ -210,10 +212,12 @@ class Result:
         return sum(e["payload"]["name"] in words and e["payload"]["price"] in words for e in self.events)
 
 
-def _recorded(caller: ModelCaller, sent: list[str]) -> ModelCaller:
+def _recorded(caller: ModelCaller, sent: list[str], got: list[str]) -> ModelCaller:
     def call(model_id, messages, schema, schema_name):
         sent.append("\n".join(message["content"] for message in messages))
-        return caller(model_id, messages, schema, schema_name)
+        reply = caller(model_id, messages, schema, schema_name)
+        got.append(reply.choices[0].message.content)
+        return reply
 
     return call
 
@@ -241,9 +245,10 @@ def read_layout(
     no caller the model is simulated."""
     started = time.monotonic()
     sent: list[str] = []
+    got: list[str] = []
     if reader == "rules":
         text = evaluate(layout.html(), READ_HISTORY_JS)
-        call = read_history(guard, model, _recorded(caller or _copies, sent), ADDRESS, text, AS_OF)
+        call = read_history(guard, model, _recorded(caller or _copies, sent, got), ADDRESS, text, AS_OF)
         events = call.extraction.events if call.code is None else []
         status = "empty" if call.found.get("history") == "empty" else "found" if events else "not_read"
         result = Result(layout, status, events, claims=call.found.get("items_found"), failed=call.asked and call.code is not None)
@@ -255,12 +260,13 @@ def read_layout(
             def answers(_id, messages, _schema, _name):
                 return _reply(json.dumps(SIMULATED[simulated](page, layout)), about_tokens, messages)
 
-            reading = understand(guard, model, _recorded(caller or answers, sent), ADDRESS, page, AS_OF, names=names, made_up=True)
+            reading = understand(guard, model, _recorded(caller or answers, sent, got), ADDRESS, page, AS_OF, names=names, made_up=True)
             call = reading.call
         status = reading.status if reading.status in (FOUND, EMPTY) else "not_read"
         result = Result(layout, status, reading.events, claims=reading.claims, refused=reading.refused, failed=reading.status == "model_failed")
-    result.sent, result.seconds = "\n".join(sent), time.monotonic() - started
+    result.sent, result.seconds, result.replies = "\n".join(sent), time.monotonic() - started, got
     if call is not None:
+        result.code = call.code
         result.tokens_in, result.tokens_out, result.cost_usd = call.tokens_in, call.tokens_out, call.cost_usd
     return result
 

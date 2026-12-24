@@ -7,10 +7,17 @@ model that claims everything cannot get stored. They do not say how well any mod
 The whole file is skipped when no local Chrome is found.
 """
 
+import contextlib
+import importlib.util
+import io
 import json
 import tempfile
+import threading
 import unittest
+from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from playwright.sync_api import sync_playwright
 
@@ -109,6 +116,65 @@ class TrialTest(TrialCase):
             shared = {(e["payload"]["name"], e["occurred_at"]) for e in theirs.events} & {(e["payload"]["name"], e["occurred_at"]) for e in mine.events}
             keys = [{e["item_ref"] for e in one.events if (e["payload"]["name"], e["occurred_at"]) in shared} for one in (theirs, mine)]
             self.assertEqual(*keys, theirs.layout.name)
+
+
+class RealRunTest(unittest.TestCase):
+    """The script's run with a real model, with a made-up caller in the model's place."""
+
+    def run_script(self, caller, spend: str = "1") -> tuple[int, str, int, dict]:
+        path = Path(__file__).resolve().parent.parent / "scripts" / "compare_readers.py"
+        spec = importlib.util.spec_from_file_location("compare_readers", path)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        saved, asked, out = Path(folder.name) / "run" / "replies.json", [], io.StringIO()
+
+        def counted(*arguments):
+            asked.append(arguments)
+            return caller(*arguments)
+
+        environ = {"PERSONA_SPEND_FILE": str(Path(folder.name) / "spend.json"), "ANTHROPIC_API_KEY": "made-up"}
+        ended: list[int] = []
+        with (
+            mock.patch.dict("os.environ", environ), mock.patch.object(script, "caller_for", lambda provider, config: counted),
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(out),
+        ):  # fmt: skip
+            # In a thread of its own: this module holds a Playwright of its own.
+            thread = threading.Thread(target=lambda: ended.append(script.main(["--model", "claude-opus-5-6", "--spend", spend, "--save", str(saved)])))
+            thread.start()
+            thread.join()
+        return ended[0], out.getvalue(), len(asked), json.loads(saved.read_text()) if saved.exists() else {}
+
+    @staticmethod
+    def nothing(_id, _messages, _schema, name):
+        empty = {"page_type": "other", "observations": [], "set_aside": [], "unsure": [], "empty_statement": None, "more": []}
+        content = json.dumps(empty if name == "page_understanding" else {"items": []})
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))], usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=100)
+        )
+
+    def test_one_repeat_reads_each_page_once_and_keeps_the_replies(self):
+        code, said, asked, saved = self.run_script(self.nothing)
+        pages = len(trial.load_layouts())
+        by_reader = Counter(one["reader"].split(" [")[0] for one in saved["replies"] if one["replies"])
+        self.assertEqual((code, by_reader["model, names hidden"], by_reader["model, names shown"]), (0, pages, pages))
+        self.assertLessEqual(by_reader["rules"], pages)
+        self.assertEqual(asked, sum(by_reader.values()))
+        self.assertIn(f"Spent: ${asked * 0.006:.4f} in {asked} answered calls", said)
+        self.assertNotIn("made-up", said.replace("made-up pages", ""))
+
+    def test_the_run_stops_at_its_limit_and_when_the_first_call_fails(self):
+        code, said, asked, saved = self.run_script(self.nothing, spend="0.05")
+        self.assertEqual((code, asked, len([one for one in saved["replies"] if one["replies"]])), (1, 9, 9))  # $0.006 each
+        self.assertIn("The limit of this run is reached", said)
+
+        def refused(*_):
+            raise RuntimeError("made-up refusal")
+
+        code, said, asked, _ = self.run_script(refused)
+        self.assertEqual((code, asked), (1, 1))
+        self.assertIn("The first call failed", said)
 
 
 class ReviewedPagesTest(TrialCase):
