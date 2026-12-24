@@ -1,6 +1,9 @@
 """EXPERIMENTAL reader: the contract with a model and the checks on its answer. No browser, no
 model, no network and no real account: every page, name and reply is made up."""
 
+import contextlib
+import importlib.util
+import io
 import json
 import tempfile
 import unittest
@@ -300,6 +303,29 @@ class UnderstandTest(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertFalse("persona.understand" in text or "persona.observe" in text or "reader_trial" in text, path.name)
         self.assertEqual(load_models(environ={}).model_for("account_reader").id, "rule:reader_walk")
+
+
+class ScriptTest(unittest.TestCase):
+    """scripts/compare_readers.py: no real call without a person's word and a limit."""
+
+    def setUp(self):
+        path = Path(__file__).resolve().parent.parent / "scripts" / "compare_readers.py"
+        spec = importlib.util.spec_from_file_location("compare_readers", path)
+        self.script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.script)
+
+    def test_a_model_and_a_limit_go_together(self):
+        for arguments in (["--model", "claude-opus-5-6"], ["--spend", "1"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.script.main(arguments)
+
+    def test_real_calls_count_on_the_days_total_and_stop_at_the_runs_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "spend.json"
+            SpendGuard(cap_usd=5.0, path=path).record(Model("m", "tinfoil", 1_000_000.0, 0.0), 2, 0)  # $2 today already
+            self.assertEqual(self.script.real_guard(5.0, 1.0, path).cap_usd, 3.0)
+            self.assertEqual(self.script.real_guard(5.0, 9.0, path).cap_usd, 5.0)  # never over the day's cap
+            self.assertEqual(self.script.real_guard(5.0, 1.0, path).total_today(), 2.0)
 
 
 class LayoutsTest(unittest.TestCase):

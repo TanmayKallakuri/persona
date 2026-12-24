@@ -80,7 +80,7 @@ def _day(page: Page, at: int) -> str | None:
 
 
 def _value(price: str) -> str:
-    return re.sub(r"[^\d.]", "", price)
+    return re.sub(r"[^\d.]", "", price).strip(".")
 
 
 def _reply(text: str, tokens: Callable[[str], int], messages: list) -> SimpleNamespace:

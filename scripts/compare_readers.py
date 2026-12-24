@@ -8,8 +8,10 @@ The first two call no model, need no key and cost nothing: the model's part is s
 (persona/reader_trial.py), and every line says so. They show what the code around a model
 does. They say nothing about any model.
 
-With --model real calls are made, on the made-up pages only, through the spend guard. It
-needs --spend, the most dollars this run may cost. A person decides on that, each time.
+With --model real calls are made, on the made-up pages only, through the day's spend guard.
+It needs --spend, the most dollars this run may cost. A person decides on that, each time.
+The pages are shown with their names hidden and with their names shown, whatever provider the
+model is on: nothing on them is anyone's.
 
 A local headless Chrome sets the pages. Nothing is stored and no user's data is read. It
 prints counts, never a page's text or a reply.
@@ -25,7 +27,7 @@ from pathlib import Path
 from persona import reader_trial as trial
 from persona.extract import ROLE
 from persona.models import ModelsError, load_models
-from persona.spend import SpendCapReached, SpendGuard
+from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 
 def line(name: str, score: trial.Score, again: int, simulated: bool) -> tuple:
@@ -55,6 +57,12 @@ def table(title: str, rows: list[tuple]) -> None:
         print("  " + "  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
+def real_guard(daily_cap_usd: float, spend: float, path: Path | None = None) -> SpendGuard:
+    """The day's own guard and total, stopped when this run has cost what it may."""
+    day = SpendGuard(cap_usd=daily_cap_usd, path=path)
+    return SpendGuard(cap_usd=min(daily_cap_usd, day.total_today() + spend), path=day.path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--pages", action="store_true", help="one line for each page and reader too")
@@ -71,14 +79,16 @@ def main(argv: list[str] | None = None) -> int:
     except ModelsError as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1
-    model, caller = models.model_for(ROLE), None
+    model, caller, guard = models.model_for(ROLE), None, None
     if args.model is not None:
         from persona.config import ConfigError, load_config
         from persona.gateway import caller_for
 
         try:
-            caller = caller_for(models.provider_for(ROLE), load_config())
-        except (ConfigError, ModelsError) as error:
+            config = load_config()
+            caller, guard = caller_for(models.provider_for(ROLE), config), real_guard(config.daily_cap_usd, args.spend)
+            before = guard.total_today()
+        except (ConfigError, ModelsError, SpendFileError) as error:
             print(f"Error: {error}", file=sys.stderr)
             return 1
 
@@ -86,9 +96,8 @@ def main(argv: list[str] | None = None) -> int:
 
     layouts = trial.load_layouts()
     with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
-        # Simulated calls never touch the day's total. Real ones have the run's cap and are
-        # added to a total of their own.
-        guard = SpendGuard(cap_usd=args.spend or 1_000.0, path=Path(folder) / "spend.json")
+        # A simulated call costs nothing and never touches the day's total.
+        guard = guard or SpendGuard(cap_usd=1_000.0, path=Path(folder) / "spend.json")
         browser = playwright.chromium.launch(headless=True, channel="chrome")
 
         def evaluate(html: str, script: str) -> str:
@@ -140,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     if caller is None:
         print("\nSimulated: no model was called. ~ is a guess of four characters to a token at the listed prices, without thinking.")
     else:
-        print(f"\nSpent: ${guard.total_today():.4f}")
+        print(f"\nSpent: ${guard.total_today() - before:.4f}")
     return 0
 
 

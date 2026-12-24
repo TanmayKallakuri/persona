@@ -70,20 +70,33 @@ class TrialCase(unittest.TestCase):
 
 
 class TrialTest(TrialCase):
-    def test_with_names_hidden_nothing_private_is_sent_and_nothing_unbought_is_stored(self):
+    # A wish that the page dates, prices and links to a product: only its words, "you added",
+    # say that it was not bought. No check on parts can know that. A model has to read it.
+    NEEDS_READING = {"sealed_sentences": 1}
+
+    def test_with_names_hidden_nothing_private_is_sent_or_stored(self):
         for simulated in ("best", "worst"):
             for one in self.run_all("model", simulated):
-                self.assertEqual((one.leaks(), one.false()), (0, 0), f"{one.layout.name}, {simulated}")
+                false = self.NEEDS_READING.get(one.layout.name, 0) if simulated == "worst" else 0
+                self.assertEqual((one.leaks(), one.false()), (0, false), f"{one.layout.name}, {simulated}")
                 for private in one.layout.private:
                     self.assertFalse(private in json.dumps(one.events), one.layout.name)
 
     def test_a_right_answer_is_kept_whole_and_a_second_read_adds_nothing(self):
         # What the outline and the checks let through when the model is never wrong.
         first, second = (self.run_all("model", "best", names=True) for _ in range(2))
-        score = trial.score(first)
-        self.assertEqual((score.right, score.made, score.false, score.borne_out), (score.expected, score.expected, 0, score.expected))
         self.assertEqual(trial.added_by_a_second_read(first, second), 0)
-        self.assertEqual([one.status for one in first], [one.layout.status for one in first])
+        known = [one for one in first if one.layout.split != "sealed"]
+        score = trial.score(known)
+        self.assertEqual((score.right, score.made, score.false, score.borne_out), (score.expected, score.expected, 0, score.expected))
+        self.assertEqual([one.status for one in known], [one.layout.status for one in known])
+        # The pages written after the code was frozen, as they were scored then. What is missing
+        # is refused by the checks: a price written with its count, and rows under a wide row.
+        sealed = {one.layout.name: (one.right(), len(one.layout.purchases), len(one.events)) for one in first if one.layout.split == "sealed"}
+        self.assertEqual(sealed, {
+            "sealed_folding_orders": (0, 3, 0), "sealed_wide_rows": (0, 3, 0), "sealed_sentences": (2, 2, 2),
+            "sealed_split_prices": (2, 2, 2), "sealed_marketplace": (2, 2, 2),
+        })  # fmt: skip
 
     def test_no_reader_calls_a_page_empty_that_does_not_say_so(self):
         for reader, simulated in (("rules", "best"), ("plain", "best"), ("model", "best"), ("model", "worst")):
