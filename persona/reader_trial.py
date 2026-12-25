@@ -380,9 +380,9 @@ def before_checks(page: Page, layout: Layout, reply: str) -> tuple[int, int]:
         return 0, 0
 
 
-def replayed(path: Path, reader: str, page: str) -> ModelCaller:
+def replayed(folder: Path, reader: str, page: str) -> ModelCaller:
     """A caller that gives a saved reply again: the checks can be worked on without paying."""
-    saved = {(one["reader"], one["page"]): one for one in json.loads(path.read_bytes().decode("utf-8"))["replies"]}
+    saved = {(one["reader"], one["page"]): one for one in json.loads((folder / "replies.json").read_bytes().decode("utf-8"))["replies"]}
 
     def call(_id, _messages, _schema, _name):
         one = saved[reader, page]
@@ -392,9 +392,6 @@ def replayed(path: Path, reader: str, page: str) -> ModelCaller:
         )
 
     return call
-
-
-REPLIES = LAYOUTS / "replies.json"
 
 
 @dataclass

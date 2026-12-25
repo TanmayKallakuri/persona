@@ -124,11 +124,11 @@ class RealRepliesTest(TrialCase):
     """What Claude Opus 5.6 really answered to these pages, once, on 24 December 2026, through
     the code as it is now. A change to the checks shows here, at no cost."""
 
-    def replay(self, names: bool) -> list[trial.Result]:
+    def replay(self, names: bool, folder: Path = trial.LAYOUTS) -> list[trial.Result]:
         reader = f"model, names {'shown' if names else 'hidden'}"
         return [
-            trial.read_layout("model", one, evaluate, self.guard, self.model, trial.replayed(trial.REPLIES, reader, one.name), names=names)
-            for one in self.layouts
+            trial.read_layout("model", one, evaluate, self.guard, self.model, trial.replayed(folder, reader, one.name), names=names)
+            for one in trial.load_layouts(folder)
         ]
 
     def test_the_real_replies_give_what_was_reported(self):
@@ -136,6 +136,16 @@ class RealRepliesTest(TrialCase):
             total = trial.score(self.replay(names))
             self.assertEqual((total.said, total.said_right, total.right, total.made, total.false, total.expected), (said, right, kept, kept, 0, 38))
         self.assertEqual(trial.score(self.replay(False)).leaks, 0)
+
+    def test_the_pages_of_someone_else_give_what_was_reported(self):
+        """Every purchase was understood in both views. What is missing is refused by the checks."""
+        for names, kept, leaks, refused in ((False, 0, 0, {"name_was_hidden": 21}), (True, 12, 3, {"not_an_items_price": 9})):
+            results = self.replay(names, trial.OTHERS)
+            total = trial.score(results)
+            self.assertEqual((total.said, total.said_right, total.right, total.made, total.false, total.expected), (21, 21, kept, kept, 0, 21))
+            self.assertEqual((total.leaks, sum((Counter(one.refused) for one in results), Counter())), (leaks, refused))
+        rules = trial.score([trial.read_layout("rules", one, evaluate, self.guard, self.model) for one in trial.load_layouts(trial.OTHERS)])
+        self.assertEqual((rules.right, rules.made, rules.leaks), (0, 0, 0))
 
 
 class RealRunTest(unittest.TestCase):
@@ -205,13 +215,11 @@ class OtherFolderTest(unittest.TestCase):
         ended = subprocess.run([sys.executable, str(path), *arguments], capture_output=True, text=True, cwd=path.parent.parent)
         return ended.returncode, ended.stdout + ended.stderr
 
-    def test_the_folder_of_others_is_checked_and_not_scored_while_it_is_empty(self):
-        if trial.load_layouts(trial.OTHERS):
-            self.skipTest("pages have been handed in")
-        self.assertEqual(self.run_script("--folder", "others", "--check"), (0, "0 pages, and all fits.\n"))
-        code, said = self.run_script("--folder", "others")
-        self.assertEqual(code, 1)
-        self.assertIn("There is no page in", said)
+    def test_the_folder_of_others_is_checked_and_its_replies_replayed(self):
+        self.assertEqual(self.run_script("--folder", "others", "--check"), (0, "10 pages, and all fits.\n"))
+        code, said = self.run_script("--folder", "others", "--replay")
+        self.assertEqual(code, 0, said)
+        self.assertIn("no model was called now", said)
 
 
 class ReviewedPagesTest(TrialCase):

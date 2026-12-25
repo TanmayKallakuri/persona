@@ -2,7 +2,9 @@
 
 Not in the pipeline. `persona/reading.py` still uses the rules reader (`persona/history.py`), which stays as the baseline.
 
-**One model has read these pages, once.** Claude Opus 5.6 read the 20 made-up pages on 24 December 2026. No other model, no real page and no real account has been tried.
+**One model has read made-up pages, once each.** Claude Opus 5.6 read 20 pages by the author of the readers and 10 by someone else, on 24 December 2026. No other model, no real page and no real account has been tried.
+
+**The short of it:** on the pages by someone else the reader in use finds none of 21 purchases. Claude understands all 21, also with every name hidden. The checks behind it then refuse all 21 with names hidden, and 9 with names shown.
 
 ## How it works
 
@@ -24,7 +26,27 @@ A page ends as `found`, `empty`, `unsupported_layout`, `insufficient_evidence`, 
 | A product the page does not mark | cannot be kept: nobody could tell it from a person | can be kept |
 | Allowed for | any provider | a private provider only. `understand()` hides the names from any other, whatever it is asked, except on made-up pages |
 
-## Results: Claude Opus 5.6, one read of each page
+## Results on 10 pages by someone else
+
+Written with Codex from the brief in `tests/fixtures/pages_from_others`, which asks its reader not to look at the readers' code. Whether Codex had seen it is not known here. The pages were committed as they came (`f03e2e3`) and scored once, with the readers as they were. 21 purchases. 20 calls, all answered, **$0.24**.
+
+| Reader | Understood, before the checks | Stored | False purchases | Private texts sent | Page status right | Cost a page | Model's time, median (longest) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| rules (in use) | - | **0 of 21** | 0 | 0 | 2 of 10 | nothing: it called no model | - |
+| new reader, names hidden | **21 of 21**, none wrong | **0 of 21** | 0 | 0 | 2 of 10 | $0.013 | 1.9 s (4.3) |
+| new reader, names shown | **21 of 21**, none wrong | **12 of 21** | 0 | 3 | 7 of 10 | $0.011 | 1.6 s (1.8) |
+
+- **The checks are the whole of the loss.** Names hidden: 21 times `name_was_hidden`, because no page marks its products in a way the reader knows. Names shown: 9 times `not_an_items_price`, because the price stands with its count (`2 × $7.50`, `1 at $94.00`).
+- **No answer could have done much better.** Every right way to point at each purchase was tried on the checks: at most 0 of 21 pass with names hidden, and 13 with names shown.
+- **What was not bought stayed out.** Suggestions, a cancelled order and the three people on the pages were set aside or left alone in both views, and the page nobody can read was left unread.
+- **The three private texts** went out with names shown, which is every one on these pages. That view stays for private providers only.
+- **How far it goes:** 21 of 21 still leaves room for a true rate near 87%. The pages are small and clean, and one read does not show how steady the answers are.
+
+Once a check is changed because of these pages, they are no longer a fair test of it. The change then needs new pages by someone else.
+
+## Results on 20 pages by the author
+
+One read of each page by Claude Opus 5.6.
 
 20 made-up pages with 38 purchases. The answers were written by hand from the pages. 50 calls, all answered, **$0.47**.
 
@@ -52,23 +74,23 @@ The **sealed** pages were written after the reader's code was committed (`233aa0
 
 One read of 20 small pages by one model. It does not show how steady the answers are. The same author wrote the pages, the answers and the readers, so a person should check `tests/fixtures/layouts/answers.json`. 38 of 39 right still leaves room for a true precision near 87%. Real pages are far larger and messier.
 
-### Next: pages by someone else, before any check is changed
+### Next: the checks
 
-`tests/fixtures/pages_from_others` waits for about 10 pages by a person who has not seen the readers. Its README is the brief to hand them. The reader stays as it was scored: a test holds the marks of `observe.py` and `understand.py`, and fails when either changes. The order is: the pages come in and are committed, they are scored once, the result is written down here, and only then is a check touched.
+A person decides on this first. Today a claim is refused unless the page confirms it. The proposal is to refuse it when the page speaks against it:
 
-```
-python scripts/compare_readers.py --folder others --check          # does what was handed in fit: free
-modal run deploy/reader_trial.py --folder others --spend 0.5       # the score: a founder's word
-```
+1. **A price with its count.** Take the amount for one from `2 × $7.50` when the sum bears it out or the page says `each`. Refuse it when it could be either.
+2. **A name nothing marks.** With names hidden, keep what the model calls the product when it stands with its own price and date, and nothing marks it as a person, a suggestion or a cancelled order. This is the larger step: the check no longer proves that the text is a product, it trusts the model where the page is silent. A person's name could then be stored if the model is wrong. In the 59 claims it made with names hidden it never took a person for a product.
+
+What is sent to a model stays as it is. Every saved reply can be put through the new checks for free. Then new pages by someone else, with more people, sellers and gifts on them, are scored once.
 
 ### Cost
 
-About 1,900 tokens in and 150 out a page, most of it the prompt and the schema. That is 2.6 times what had been guessed without a call. A dream of 30 such pages would cost about **$0.32**. An outline is cut at 30,000 characters, so the longest page adds about $0.03. The prompt and the schema are the same for every page and are not cached yet.
+About 1,900 tokens in and 150 to 250 out a page, most of it the prompt and the schema. That is 2.6 times what had been guessed without a call. A dream of 30 such pages would cost about **$0.32**. An outline is cut at 30,000 characters, so the longest page adds about $0.03. The prompt and the schema are the same for every page and are not cached yet.
 
 ## Running it again
 
 ```
-python scripts/compare_readers.py --replay            # the real replies through the code of today: free
+python scripts/compare_readers.py --replay            # the real replies through the code of today: free (also with --folder others)
 python scripts/compare_readers.py                     # simulated models: free
 modal run deploy/reader_trial.py                      # is the key there, and the simulated trial: no model called
 modal run deploy/reader_trial.py --spend 1            # real calls, at most $1: a founder's word each time
@@ -78,7 +100,7 @@ modal run deploy/reader_trial.py --spend 1            # real calls, at most $1: 
 
 Simulated models are still of use for the code around a model. **best** points at the answers and shows what the checks let through at most: 66% with names hidden, 84% shown, which is exactly what Claude reached. **worst** claims every text as a purchase and shows what the checks alone do not stop: 1 false purchase with names hidden, 3 with names shown.
 
-Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of what the checks let through. This read meets each of them once. Two more are missing.
+Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of what the checks let through. The pages by the author met each of them once. The pages by someone else do not: there the checks let nothing through with names hidden, so that has to change first.
 
 ## What a founder has to decide first
 
@@ -109,7 +131,7 @@ Nothing here has been run. Each step needs a founder's word, and the next one st
 ## What can be carried to another model
 
 - The prompt and the schema: `SYSTEM_MESSAGE` and `SCHEMA` in `persona/understand.py`.
-- The pages and answers: `tests/fixtures/layouts`.
+- The pages and answers: `tests/fixtures/layouts` and `tests/fixtures/pages_from_others`.
 - Why answers fail: the refusal reasons, counted for each page with `--pages`.
 - The marking: `persona/reader_trial.py`.
 

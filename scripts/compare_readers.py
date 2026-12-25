@@ -9,7 +9,7 @@
 The first two call no model, need no key and cost nothing: the model's part is simulated
 (persona/reader_trial.py), and every line says so. They show what the code around a model
 does. They say nothing about any model. --replay is free too: it puts the replies a model
-once gave to these pages (tests/fixtures/layouts/replies.json) through the code as it is now.
+once gave to these pages (replies.json beside them) through the code as it is now.
 
 With --model real calls are made, on the made-up pages only, through the day's spend guard.
 It needs --spend, the most dollars this run may cost. A person decides on that, each time.
@@ -128,8 +128,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--model and --spend go together: real calls cost money")
     if args.replay and args.model:
         parser.error("--replay calls no model")
-    if args.replay and args.folder != "own":
-        parser.error("--replay has replies to the own pages only")
     folder = trial.FOLDERS[args.folder]
     wrong = trial.problems(folder)
     for one in wrong:
@@ -201,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
             for _ in range(times):
                 reads.append([])
                 for one in layouts:
-                    answers = trial.replayed(trial.REPLIES, plain_name, one.name) if args.replay else caller
+                    answers = trial.replayed(trial.FOLDERS[args.folder], plain_name, one.name) if args.replay else caller
                     result = trial.read_layout(reader, one, evaluate, guard, model, answers, kind or "best", names)
                     reads[-1].append(result)
                     if real:
