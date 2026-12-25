@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from persona import gateway
 from persona.config import Config
 from persona.gateway import ModelCallTimeout
 from persona.history import _order_key, purchases_from_reply, read_listing
@@ -728,6 +729,64 @@ class ScriptTest(unittest.TestCase):
                 # With no key the run ends before a browser is started or a call is made.
                 self.assertEqual(self.script.main(["--model", "claude-opus-5-6", "--spend", "1"]), 1)
                 self.assertIn("ANTHROPIC_API_KEY is not set", said.getvalue())
+
+    def ask_deepseek(self, root: str, *arguments: str, thought: int = 0, fails: bool = False, **environ: str) -> tuple[int, list[dict], str]:
+        """The script with DeepSeek named, and Tinfoil's client and the browser made up. Gives how
+        it ended, what was sent and what was printed."""
+        sent, out = [], io.StringIO()
+
+        def create(**request):
+            sent.append(request)
+            if fails:
+                raise RuntimeError("made-up refusal")
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=reply()))],
+                usage=SimpleNamespace(prompt_tokens=1_900, completion_tokens=200 + thought),
+            )
+
+        client = SimpleNamespace(client=SimpleNamespace(), chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        browser = mock.MagicMock()
+        started = browser.return_value.__enter__.return_value.chromium.launch.return_value
+        nodes = [{"role": "page", "parent": -1}, {"role": "text", "parent": 0, "text": "Lamp"}]
+        started.new_context.return_value.new_page.return_value.evaluate.return_value = {
+            "text": json.dumps({"nodes": nodes, "cut": False, "sign_in": False, "busy": False})
+        }
+        with (
+            mock.patch("tinfoil.TinfoilAI", return_value=client), mock.patch("playwright.sync_api.sync_playwright", browser),
+            mock.patch.object(gateway, "TINFOIL_LIMITS", {}), mock.patch.object(gateway, "ANTHROPIC_MAX_TOKENS", 16_000),
+            mock.patch.object(self.script.trial, "REPO_ROOT", Path(root)), mock.patch.object(self.script, "ENV_PATH", Path(root) / ".env"),
+            mock.patch.dict("os.environ", {"PERSONA_SPEND_FILE": str(Path(root) / "spend.json"), **environ}, clear=True),
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(out),
+        ):  # fmt: skip
+            try:
+                ended = self.script.main(["--model", "deepseek-v4-1-flash", *arguments])
+            except SystemExit as stopped:
+                ended = stopped.code
+        return ended, sent, out.getvalue()
+
+    def test_deepseek_is_held_to_a_length_and_reads_a_folder_once(self):
+        key = {"TINFOIL_API_KEY": "made-up"}
+        with tempfile.TemporaryDirectory() as root:
+            for arguments, environ in (
+                (("--spend", "0.51"), key), (("--spend", "0.21", "--folder", "others"), key), (("--spend", "0.5", "--repeat", "2"), key),
+                (("--spend", "0.5"), {}), (("--spend", "0.5"), {**key, "DAILY_CAP_USD": "0.6"}),
+            ):  # fmt: skip
+                ended, sent, _ = self.ask_deepseek(root, *arguments, **environ)
+                self.assertTrue(ended and not sent and not (Path(root) / "out").exists(), arguments)
+            ended, sent, said = self.ask_deepseek(root, "--spend", "0.5", **key)
+            self.assertEqual((ended, len(sent)), (0, 2 * len(load_layouts())), said)
+            for request in sent:
+                self.assertEqual((request["model"], request["max_tokens"], request["reasoning_effort"]), ("deepseek-v4-1-flash", 4_000, "low"))
+            self.assertEqual(self.ask_deepseek(root, "--spend", "0.5", **key)[:2], (2, []))  # not a second time
+            # A first call that failed may have been charged, so it was the folder's one run.
+            for wanted in ((1, 1), (2, 0)):
+                ended, sent, _ = self.ask_deepseek(root, "--spend", "0.2", "--folder", "others", fails=True, **key)
+                self.assertEqual((ended, len(sent)), wanted)
+            (Path(root) / "out" / "deepseek-v4-1-flash-others.json").unlink()
+            # A reply longer than was asked for: the limit is not kept, so nothing more is sent.
+            ended, sent, _ = self.ask_deepseek(root, "--spend", "0.2", "--folder", "others", thought=9_000, **key)
+            self.assertEqual((ended, len(sent)), (1, 1))
+        self.assertEqual(gateway.TINFOIL_LIMITS, {})  # what the pipeline's own calls are given
 
 
 class PagesFromOthersTest(unittest.TestCase):

@@ -4,6 +4,7 @@
     python scripts/compare_readers.py [--folder own|others] --wrong
     python scripts/compare_readers.py [--folder own|others] --check
     python scripts/compare_readers.py --model <id from models.toml> --spend 1.00 --pages --save out/reader-run.json
+    python scripts/compare_readers.py [--folder own|others] --model deepseek-v4-1-flash --spend 0.50 --pages
 
 The first three call no model, need no key and cost nothing. The first puts the replies a model
 once gave to these pages (replies.json beside them) through the code as it is now. --wrong
@@ -22,6 +23,10 @@ is let onto the network.
 A real run needs the key of that model's provider and no other setting, from .env or the
 environment. When the first call fails the run stops there. --save keeps the model's replies
 to the made-up pages in a file, so that they can be looked at again without paying again.
+
+DeepSeek is no model of models.toml. It can be asked here only, once for each folder and for no
+more than TRIAL_MOST_USD says. Its replies go to out/, and the file there keeps a folder from
+being read a second time, also when the run was cut short.
 
 A local headless Chrome sets the pages. No event is stored and no user's data is read. It
 prints counts, never a page's text or a reply.
@@ -43,7 +48,7 @@ from persona.config import DEFAULT_DAILY_CAP_USD, ENV_PATH, Config, ConfigError,
 from persona.extract import ROLE
 from persona import gateway
 from persona.gateway import caller_for
-from persona.models import ModelsError, load_models
+from persona.models import Model, ModelsError, load_models
 from persona.observe import OBSERVE_JS, read_page
 from persona.spend import SpendFileError, SpendGuard
 
@@ -97,16 +102,33 @@ def trial_config() -> Config:
 REPLY_TOKENS = 4_000
 # The providers whose caller holds a reply to a length. Without one a run has no sure limit.
 HELD_TO_A_LENGTH = ("anthropic",)
+# For this trial alone, on a founder's word of 25 December 2026 (an exception to rule 21): no
+# role can name it. The prices are those of tinfoil.sh/pricing on that day. main() asks for
+# replies of REPLY_TOKENS at most, thinking included, and the budget ends the run at a longer one.
+TRIAL_MODEL = Model("deepseek-v4-1-flash", "tinfoil", 0.60, 1.45)
+TRIAL_MOST_USD = {"own": 0.50, "others": 0.20}
 
 
 def real_run(config: Config, spend: float, model, path: Path | None = None) -> tuple[SpendGuard, trial.Budget]:
     """The day's own guard and total, and a budget that neither this run's limit nor the day's
     cap can be passed with."""
-    if model.provider not in HELD_TO_A_LENGTH:
+    if model.provider not in HELD_TO_A_LENGTH and model != TRIAL_MODEL:
         raise ModelsError(f"The provider {model.provider!r} holds no reply to a length, so a run on it has no sure limit.")
     day = SpendGuard(cap_usd=config.daily_cap_usd, path=path)
     left = max(0.0, config.daily_cap_usd - day.total_today())
     return day, trial.Budget(min(spend, left), model, REPLY_TOKENS)
+
+
+def once(caller, path: Path):
+    """The caller, leaving a file at path before a call goes out: a run that was cut short may
+    have been charged, so it counts as the one run."""
+
+    def call(*asked):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        return caller(*asked)
+
+    return call
 
 
 def save(path: Path | None, model_id: str, replies: list[dict]) -> int:
@@ -133,6 +155,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--model and --spend go together: real calls cost money")
     if args.wrong and args.model:
         parser.error("--wrong calls no model")
+    on_trial = args.model == TRIAL_MODEL.id
+    if on_trial:
+        args.save = trial.REPO_ROOT / "out" / f"{TRIAL_MODEL.id}-{args.folder}.json"
+        if args.repeat != 1 or not 0 < args.spend <= TRIAL_MOST_USD[args.folder]:
+            parser.error(f"{TRIAL_MODEL.id} reads this folder once, for ${TRIAL_MOST_USD[args.folder]:.2f} at most")
+        if args.save.exists():
+            parser.error(f"{TRIAL_MODEL.id} has read this folder: {args.save}. Nothing was sent.")
     folder = trial.FOLDERS[args.folder]
     wrong = trial.problems(folder)
     for one in wrong:
@@ -148,19 +177,27 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"The reader: {trial.version()}")
 
-    environ = {} if args.model is None else {"PERSONA_MODEL_EXTRACTOR": args.model}
+    environ = {} if args.model is None or on_trial else {"PERSONA_MODEL_EXTRACTOR": args.model}
     try:
         models = load_models(environ=environ)
     except ModelsError as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1
-    model, caller, guard, budget = models.model_for(ROLE), None, None, None
+    model, caller, guard, budget = TRIAL_MODEL if on_trial else models.model_for(ROLE), None, None, None
     if args.model is not None:
         try:
             config = trial_config()
-            caller = caller_for(models.provider_for(ROLE), config)
+            if on_trial and not config.tinfoil_api_key:
+                raise ConfigError("TINFOIL_API_KEY is not set.")
+            caller = caller_for(models.providers[model.provider], config)
             guard, budget = real_run(config, args.spend, model)
+            # The day's total holds no call that brought no reply, so there has to be room for both folders.
+            if on_trial and config.daily_cap_usd - guard.total_today() < sum(TRIAL_MOST_USD.values()):
+                raise ConfigError("The day's cap leaves less than this trial may cost. Nothing was sent.")
             gateway.ANTHROPIC_MAX_TOKENS = REPLY_TOKENS  # in this process only
+            if on_trial:  # as Claude was asked: the same length and effort. In this process only
+                gateway.TINFOIL_LIMITS = {"max_tokens": REPLY_TOKENS, "reasoning_effort": gateway.ANTHROPIC_EFFORT}
+                caller = once(caller, args.save)
             caller = budget.caller(caller)
             print(f"Spent today before this run: ${guard.total_today():.4f} of ${config.daily_cap_usd:.2f}. This run may cost ${budget.limit_usd:.2f}.")
         except (ConfigError, ModelsError, SpendFileError) as error:
@@ -205,8 +242,7 @@ def main(argv: list[str] | None = None) -> int:
                     "model_seconds": round(result.model_seconds, 2), "expected": len(one.purchases), "made": len(result.events),
                     "right": result.right(), "stored_wrong": dict(result.mistakes()), "private_sent": result.leaks(), "refused": dict(result.refused),
                 })  # fmt: skip
-                first = [reply for reply in replies if reply["replies"] or reply["code"]]
-                if len(first) == 1 and first[0]["code"] == "extract_call_failed":
+                if budget.calls == 1 and not budget.refused and result.code == "extract_call_failed":
                     print("The first call failed, so the run stopped there. Nothing more was sent.", file=sys.stderr)
                     return 1
                 if budget.refused:
