@@ -42,6 +42,11 @@ class ModelCallTimeout(Exception):
 ModelCaller = Callable[[str, list, dict | None, str], Any]
 
 
+# What a Tinfoil call is given beyond its messages. Nothing, in the pipeline: only the reader's
+# trial (scripts/compare_readers.py) puts a reply limit here, in its own process.
+TINFOIL_LIMITS: dict[str, Any] = {}
+
+
 def tinfoil_caller(api_key: str) -> ModelCaller:
     """A caller backed by Tinfoil's verified client. Creating it checks the enclave."""
     import openai
@@ -53,7 +58,7 @@ def tinfoil_caller(api_key: str) -> ModelCaller:
     client.client.max_retries = 0
 
     def call(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
-        extra: dict[str, Any] = {}
+        extra: dict[str, Any] = dict(TINFOIL_LIMITS)
         if schema is not None:
             extra["response_format"] = {
                 "type": "json_schema",
