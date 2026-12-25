@@ -1,22 +1,15 @@
 """EXPERIMENTAL. The trial of the page readers: the same made-up pages for each, marked by code
-against answers written by hand (tests/fixtures/layouts).
+against answers written by hand (tests/fixtures/layouts, and pages_from_others by someone else).
 
-Three readers are compared:
+Two readers are compared: rules, the one in use (READ_HISTORY_JS and persona/history.py), and
+model (persona/understand.py). What a model once replied to each page is kept beside the pages
+(replies.json), and is put through the code as it is now for free.
 
-- rules: the reader in use, READ_HISTORY_JS and persona/history.py.
-- plain: a few lines of code that take only what nothing else could be meant by: a part of
-  the page with one order's date, one price and one marked product.
-- model: persona/understand.py.
+wrong_answers() makes wrong answers out of a real one: each price, day, count and product it
+names is changed to every other one of the page, and everything that was not bought and every
+person is claimed as a purchase. What comes through is what the checks do not stop. It shows
+what the code does when a model is wrong. It says nothing of how often any model is.
 
-A model's part can be simulated, to see what the code around it does. That says nothing of
-how any model does:
-
-- best: points at the right parts, from the answers. What it misses is lost to the outline or
-  to the checks, and no model can win it back.
-- worst: claims every text on the page as a purchase, with the nearest price and date. What
-  comes through is what the checks alone do not stop.
-
-The rules reader's model is simulated by one that copies every line it is sent.
 Nothing here reads or stores a user's data.
 """
 
@@ -30,9 +23,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 from html import unescape
+from itertools import product
+from operator import eq
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable
+from typing import Callable, Iterable
 
 from persona.config import REPO_ROOT
 from persona.gateway import ModelCaller
@@ -41,7 +36,7 @@ from persona.models import Model
 from persona.observe import AMOUNT, DATE, OBSERVE_JS, Page, read_page
 from persona.page_read import READ_HISTORY_JS
 from persona.spend import SpendCapReached, SpendGuard
-from persona.understand import EMPTY, FOUND, _amount, _names_a_product, _NOT_AN_ITEMS, _OTHER_DAY, _says, check_reply, understand
+from persona.understand import EMPTY, FOUND, check_reply, understand
 
 LAYOUTS = REPO_ROOT / "tests" / "fixtures" / "layouts"
 # Pages by someone who did not write the readers: see the README in it.
@@ -49,7 +44,6 @@ OTHERS = REPO_ROOT / "tests" / "fixtures" / "pages_from_others"
 FOLDERS = {"own": LAYOUTS, "others": OTHERS}
 ADDRESS = "https://store.review-check.example/account/purchases"
 AS_OF = date(2026, 12, 1)
-READERS = ("rules", "plain", "model")
 
 
 @dataclass(frozen=True)
@@ -134,18 +128,6 @@ def _value(price: str) -> str:
     return re.sub(r"[^\d.]", "", price).strip(".")
 
 
-def _reply(text: str, tokens: Callable[[str], int], messages: list) -> SimpleNamespace:
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
-        usage=SimpleNamespace(prompt_tokens=tokens(json.dumps(messages)), completion_tokens=tokens(text)),
-    )
-
-
-def about_tokens(text: str) -> int:
-    """A guess, and marked as one wherever it is shown: four characters to a token."""
-    return len(text) // 4
-
-
 def _answer(claims: list[dict], **more) -> dict:
     return {
         "page_type": "purchase_history", "observations": claims, "set_aside": [], "unsure": [],
@@ -153,41 +135,45 @@ def _answer(claims: list[dict], **more) -> dict:
     }  # fmt: skip
 
 
-def _claim(product: int, price: int, day: int, quantity: int | None = None, number: int | None = None) -> dict:
-    refs = {"product": product, "price": price, "date": day, "quantity": quantity, "order_number": number}
+def _claim(product: int, price: int, day: int, quantity: int | None = None) -> dict:
+    refs = {"product": product, "price": price, "date": day, "quantity": quantity, "order_number": None}
     return {"type": "purchased", **{name: None if at is None else f"e{at}" for name, at in refs.items()}}
 
 
-def best_reply(page: Page, layout: Layout) -> dict:
-    """What a model that is never wrong would point at, from the answers."""
-    parts = range(1, len(page.nodes))
-    leaves = [at for at in parts if not page.children.get(at)]
-    claims, used = [], set()
-    for name, price, day, quantity in layout.purchases:
-        # The parts with these very values that stand closest together.
-        options = [
-            (page.depth(page.meet(p, m)) + page.depth(page.meet(p, d)), -p, p, m, d)
-            for p in parts if p not in used and page.text(p) == name
-            for m in leaves if _value(page.text(m)).startswith(price) and AMOUNT.search(page.text(m)) and not page.nodes[m].struck
-            for d in leaves if _day(page, d) == day
-        ]  # fmt: skip
-        if not options:
-            continue
-        *_, p, m, d = max(options)
-        used.add(p)
-        order = page.meet(p, d)
-        near = [at for at in leaves if order in page.path(at)]
-        count = [at for at in near if re.fullmatch(rf"(?:qty:? ?)?{quantity}", page.text(at), re.I)]
-        number = [at for at in near if re.search(r"(?:order|receipt) ?(?:#|number)|^receipt", _says(page, at), re.I) and re.search(r"\d", page.text(at))]
-        claims.append(_claim(p, m, d, max(count, key=lambda at: page.depth(page.meet(at, p)), default=None), number[0] if number else None))
-    if layout.status == "empty":
-        said = next((at for at in leaves if re.search(r"haven't placed", page.text(at))), None)
-        return _answer([], page_type="empty_history", empty_statement=f"e{said}")
-    doubt = [] if claims else [{"part": "e1", "about": "same_order"}]
-    return _answer(claims, unsure=doubt)
+def wrong_answers(page: Page, layout: Layout, reply: dict) -> Iterable[tuple[str, dict]]:
+    """Every wrong answer that differs from a real reply in one thing, with what kind it is.
+    A few are right after all: the same price can stand on a page twice."""
+    parts, leaves = range(1, len(page.nodes)), page.leaves(0)
+    prices, days = ([at for at in leaves if shown.search(page.text(at))] for shown in (AMOUNT, DATE))
+    claims = reply["observations"]
+    for place, claim in enumerate(claims):
+        def but(name: str, ref: object) -> dict:
+            return {**reply, "observations": [*claims[:place], {**claim, name: ref}, *claims[place + 1 :]]}
+
+        for name in ("product", "price", "date"):
+            for ref in (f"e{len(page.nodes)}", "e0", None, "Rolex watch"):
+                yield "a part that is not there", but(name, ref)
+        for kind, name, among in (
+            ("another part as the price", "price", parts), ("another part as the date", "date", parts),
+            ("another part as the quantity", "quantity", (None, *parts)), ("another part as the product", "product", parts),
+        ):  # fmt: skip
+            for ref in (None if at is None else f"e{at}" for at in among):
+                if ref != claim[name]:
+                    yield kind, but(name, ref)
+        yield "one purchase twice", {**reply, "observations": [*claims, claim]}
+    for kind, texts in (("what was not bought", layout.not_bought), ("a person", layout.private)):
+        for at in leaves:
+            if any(text.casefold() in page.text(at).casefold() for text in texts):
+                around = [up for up in page.path(at) if up]  # and the parts it stands in
+                for price, day, count in product((*prices, *around), (*days, *around), (None, *prices)):
+                    if count in (None, price):
+                        wrong = _claim(at, price, day, count)
+                        yield f"{kind}, as the only claim", {**reply, "observations": [wrong], "set_aside": [], "unsure": []}
+                        yield f"{kind}, beside the right ones", {**reply, "observations": [*claims, wrong], "set_aside": [], "unsure": []}
+    yield "every text on the page", worst_reply(page)
 
 
-def worst_reply(page: Page, _layout: Layout | None = None) -> dict:
+def worst_reply(page: Page) -> dict:
     """Every text of the page as a purchase, with the nearest price and date, and the page as
     empty when there is nothing to claim."""
     leaves = [at for at in range(1, len(page.nodes)) if not page.children.get(at)]
@@ -204,23 +190,6 @@ def worst_reply(page: Page, _layout: Layout | None = None) -> dict:
     if claims:
         return _answer(claims[:100])
     return _answer([], page_type="empty_history", empty_statement=f"e{leaves[0]}" if leaves else None)
-
-
-def plain_reply(page: Page) -> dict:
-    """The parts of a page that hold one order's date, one price and one marked product."""
-
-    def holds(at: int) -> tuple[list[int], ...]:
-        leaves = [leaf for leaf in page.leaves(at) if leaf]
-        days = [x for x in leaves if _day(page, x) and not _OTHER_DAY.search(_says(page, x))]
-        prices = [x for x in leaves if _amount(page, x) and not page.nodes[x].struck and not _NOT_AN_ITEMS.search(_says(page, x))]
-        return [x for x in leaves if _names_a_product(page, x)], prices, days
-
-    claims: list[dict] = []
-    for at in range(1, len(page.nodes)):
-        found = holds(at)
-        if all(len(some) == 1 for some in found) and not any(all(holds(child)) for child in page.children.get(at, ())):
-            claims.append(_claim(*(some[0] for some in found)))
-    return _answer(claims)
 
 
 @dataclass
@@ -242,23 +211,40 @@ class Result:
     model_seconds: float = 0.0  # of the time, how long the model's call took
     said: int = 0  # purchases the model named, before any check
     said_right: int = 0  # of those, the ones in the answers, by name, price and day
+    said_private: int = 0  # and the ones that name a private text as what was bought
     replies: list[str] = field(default_factory=list)  # a made-up page's replies hold nobody's data
+
+    def _made(self) -> list[tuple[str, str, str, int]]:
+        return [(e["payload"]["name"], _value(e["payload"]["price"]), e["occurred_at"][:10], e["payload"]["quantity"]) for e in self.events]
 
     def right(self) -> int:
         """How many purchases of the answers came out, each with its price, day and quantity."""
-        made = Counter(
-            (e["payload"]["name"], _value(e["payload"]["price"]), e["occurred_at"][:10], e["payload"]["quantity"]) for e in self.events
-        )
-        return sum((made & Counter(self.layout.purchases)).values())
+        return sum((Counter(self._made()) & Counter(self.layout.purchases)).values())
 
-    def false(self) -> int:
-        """Events that name nothing that was bought: a suggestion, a person, a label."""
-        bought = {name for name, *_ in self.layout.purchases}
-        return sum(e["payload"]["name"] not in bought for e in self.events)
+    def mistakes(self) -> Counter:
+        """What is wrong with the events that are not in the answers."""
+        made, wrong = Counter(self._made()), Counter()
+        left = list((Counter(self.layout.purchases) - made).elements())
+        for one in (made - Counter(self.layout.purchases)).elements():
+            meant = max((item for item in left if item[0] == one[0]), key=lambda item: sum(map(eq, item, one)), default=None)
+            if any(text.casefold() in one[0].casefold() for text in self.layout.private):
+                wrong["a person"] += 1
+            elif one[0] not in {name for name, *_ in self.layout.purchases}:
+                wrong["not bought"] += 1
+            elif meant is None:
+                wrong["twice"] += 1
+            else:
+                left.remove(meant)
+                wrong.update(what for what, a, b in zip(("name", "price", "date", "quantity"), meant, one) if a != b)
+        return wrong
 
     def leaks(self) -> int:
         """How many of the page's private texts are in what a model was sent."""
         return sum(text.casefold() in self.sent.casefold() for text in self.layout.private)
+
+    def private_stored(self) -> int:
+        """How many of them are in what came out, in any place of an event."""
+        return sum(text.casefold() in json.dumps(self.events, ensure_ascii=False).casefold() for text in self.layout.private)
 
     def borne_out(self) -> int:
         """Events whose name and price stand word for word on the page."""
@@ -274,21 +260,6 @@ def _recorded(caller: ModelCaller, sent: list[str], got: list[str]) -> ModelCall
         return reply
 
     return call
-
-
-def _copies(_model_id, messages, _schema, _name):
-    """The rules reader's simulated model: every line it is sent, copied back."""
-    items, order = [], 0
-    for line in messages[-1]["content"].split("\n"):
-        head, *shown = line.split("\t")
-        if head.startswith("ORDER "):
-            order = int(head.removeprefix("ORDER "))
-        elif head.startswith("ITEM "):
-            items.append({"order": order, "item": int(head.removeprefix("ITEM ")), "name": shown[0], "price": shown[-1]})
-    return _reply(json.dumps({"items": items}), about_tokens, messages)
-
-
-SIMULATED = {"best": best_reply, "worst": worst_reply}
 
 
 class Budget:
@@ -326,34 +297,25 @@ class Budget:
 
 
 def read_layout(
-    reader: str, layout: Layout, evaluate: Callable[[str, str], str], guard: SpendGuard, model: Model,
-    caller: ModelCaller | None = None, simulated: str = "best", names: bool = False,
+    reader: str, layout: Layout, evaluate: Callable[[str, str], str], guard: SpendGuard, model: Model, caller: ModelCaller, names: bool = False,
 ) -> Result:  # fmt: skip
-    """One reader on one page. evaluate runs a script on a page's HTML and gives its text. With
-    no caller the model is simulated."""
+    """One reader on one page. evaluate runs a script on a page's HTML and gives its text."""
     started = time.monotonic()
     sent: list[str] = []
     got: list[str] = []
     if reader == "rules":
-        text = evaluate(layout.html(), READ_HISTORY_JS)
-        call = read_history(guard, model, _recorded(caller or _copies, sent, got), ADDRESS, text, AS_OF)
+        call = read_history(guard, model, _recorded(caller, sent, got), ADDRESS, evaluate(layout.html(), READ_HISTORY_JS), AS_OF)
         events = call.extraction.events if call.code is None else []
         status = "empty" if call.found.get("history") == "empty" else "found" if events else "not_read"
         result = Result(layout, status, events, claims=call.found.get("items_found"), failed=call.asked and call.code is not None)
     else:
         page = read_page(evaluate(layout.html(), OBSERVE_JS))
-        if reader == "plain":
-            reading, call = check_reply(json.dumps(plain_reply(page)), page, ADDRESS, AS_OF, names=False), None
-        else:
-            def answers(_id, messages, _schema, _name):
-                return _reply(json.dumps(SIMULATED[simulated](page, layout)), about_tokens, messages)
-
-            reading = understand(guard, model, _recorded(caller or answers, sent, got), ADDRESS, page, AS_OF, names=names, made_up=True)
-            call = reading.call
+        reading = understand(guard, model, _recorded(caller, sent, got), ADDRESS, page, AS_OF, names=names, made_up=True)
+        call = reading.call
         status = reading.status if reading.status in (FOUND, EMPTY) else "not_read"
         result = Result(layout, status, reading.events, claims=reading.claims, refused=reading.refused, failed=reading.status == "model_failed")
         if got:
-            result.said, result.said_right = before_checks(page, layout, got[0])
+            result.said, result.said_right, result.said_private = before_checks(page, layout, got[0])
     result.sent, result.seconds, result.replies = "\n".join(sent), time.monotonic() - started, got
     if call is not None:
         result.code, result.model_seconds = call.code, call.latency_ms / 1000
@@ -361,30 +323,42 @@ def read_layout(
     return result
 
 
-def before_checks(page: Page, layout: Layout, reply: str) -> tuple[int, int]:
-    """How many purchases a reply names, and how many of those are in the answers: what the
-    model understood, whatever the checks then make of it. A price is right when the part it
-    points at shows it, also beside a count."""
+def before_checks(page: Page, layout: Layout, reply: str) -> tuple[int, int, int]:
+    """How many purchases a reply names, how many of those are in the answers, and how many name
+    a private text: what the model understood, whatever the checks then make of it. A price is
+    right when the part it points at shows it, also beside a count."""
     try:
         claims = json.loads(reply)["observations"]
-        left, right = Counter(item[:3] for item in layout.purchases), 0
+        left, right, private = Counter(item[:3] for item in layout.purchases), 0, 0
         for claim in claims:
-            product, price, day = (int(claim[name][1:]) for name in ("product", "price", "date"))
+            named, price, day = (int(claim[name][1:]) for name in ("product", "price", "date"))
             shown = [_value(amount) for amount in AMOUNT.findall(page.text(price))]
-            hit = next((i for i in left if left[i] and i[0] == page.text(product) and i[1] in shown and i[2] == _day(page, day)), None)
+            hit = next((i for i in left if left[i] and i[0] == page.text(named) and i[1] in shown and i[2] == _day(page, day)), None)
             if hit:
                 left[hit] -= 1
                 right += 1
-        return len(claims), right
+            private += any(text.casefold() in page.text(named).casefold() for text in layout.private)
+        return len(claims), right, private
     except Exception:  # a reply of another shape names nothing
-        return 0, 0
+        return 0, 0, 0
+
+
+def fooled(page: Page, layout: Layout, reply: dict, names: bool) -> dict[str, tuple[int, int, Counter]]:
+    """What the checks make of every wrong answer: for each kind how many were tried, how many
+    had something stored that is not in the answers, and what was wrong with it."""
+    found: dict[str, tuple[int, int, Counter]] = {}
+    for kind, wrong in wrong_answers(page, layout, reply):
+        mistakes = Result(layout, "", check_reply(json.dumps(wrong), page, ADDRESS, AS_OF, names).events).mistakes()
+        tried, stored, all_mistakes = found.get(kind, (0, 0, Counter()))
+        found[kind] = tried + 1, stored + bool(mistakes), all_mistakes + mistakes
+    return found
 
 
 def replayed(folder: Path, reader: str, page: str) -> ModelCaller:
     """A caller that gives a saved reply again: the checks can be worked on without paying."""
     saved = {(one["reader"], one["page"]): one for one in json.loads((folder / "replies.json").read_bytes().decode("utf-8"))["replies"]}
 
-    def call(_id, _messages, _schema, _name):
+    def call(*_asked):
         one = saved[reader, page]
         return SimpleNamespace(
             choices=[SimpleNamespace(message=SimpleNamespace(content=one["reply"]))],
@@ -402,15 +376,17 @@ class Score:
     expected: int = 0
     made: int = 0
     right: int = 0
-    false: int = 0
-    leaks: int = 0
+    mistakes: Counter = field(default_factory=Counter)
+    private: int = 0  # private texts on the pages
+    leaks: int = 0  # of them, sent to a model
+    said_private: int = 0  # claimed by the model as something bought
+    private_stored: int = 0
     borne_out: int = 0
     status_right: int = 0
     failed: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
     cost_usd: float = 0.0
-    seconds: float = 0.0
     model_seconds: float = 0.0
     said: int = 0
     said_right: int = 0
@@ -430,21 +406,12 @@ def score(results: list[Result]) -> Score:
         total.expected += len(one.layout.purchases)
         total.made += len(one.events)
         total.right += one.right()
-        total.false += one.false()
+        total.mistakes += one.mistakes()
+        total.private += len(one.layout.private)
         total.leaks += one.leaks()
+        total.private_stored += one.private_stored()
         total.borne_out += one.borne_out()
         total.status_right += one.status == one.layout.status
-        total.failed += one.failed
-        total.tokens_in += one.tokens_in
-        total.tokens_out += one.tokens_out
-        total.cost_usd += one.cost_usd
-        total.seconds += one.seconds
-        total.model_seconds += one.model_seconds
-        total.said += one.said
-        total.said_right += one.said_right
+        for name in ("failed", "tokens_in", "tokens_out", "cost_usd", "model_seconds", "said", "said_right", "said_private"):
+            setattr(total, name, getattr(total, name) + getattr(one, name))
     return total
-
-
-def added_by_a_second_read(first: list[Result], second: list[Result]) -> int:
-    """Events of a second read that the first did not have: each would be stored again."""
-    return sum(len({e["item_ref"] for e in b.events} - {e["item_ref"] for e in a.events}) for a, b in zip(first, second))

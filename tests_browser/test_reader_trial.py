@@ -1,4 +1,4 @@
-"""EXPERIMENTAL reader: made-up pages in a real browser, offline, with a simulated model.
+"""EXPERIMENTAL reader: made-up pages in a real browser, offline, with a model's saved replies.
 
 Run in the main environment: python -m unittest discover -s tests_browser
 
@@ -72,80 +72,74 @@ class TrialCase(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.guard = SpendGuard(cap_usd=1_000.0, path=Path(folder.name) / "spend.json")
         self.model = load_models(environ={}).model_for(ROLE)
-        self.layouts = trial.load_layouts()
 
-    def run_all(self, reader: str, simulated: str = "best", names: bool = False) -> list[trial.Result]:
-        return [trial.read_layout(reader, one, evaluate, self.guard, self.model, None, simulated, names) for one in self.layouts]
-
-
-class TrialTest(TrialCase):
-    # A wish that the page dates, prices and links to a product: only its words, "you added",
-    # say that it was not bought. No check on parts can know that. A model has to read it.
-    NEEDS_READING = {"sealed_sentences": 1}
-
-    def test_with_names_hidden_nothing_private_is_sent_or_stored(self):
-        for simulated in ("best", "worst"):
-            for one in self.run_all("model", simulated):
-                false = self.NEEDS_READING.get(one.layout.name, 0) if simulated == "worst" else 0
-                self.assertEqual((one.leaks(), one.false()), (0, false), f"{one.layout.name}, {simulated}")
-                for private in one.layout.private:
-                    self.assertFalse(private in json.dumps(one.events), one.layout.name)
-
-    def test_a_right_answer_is_kept_whole_and_a_second_read_adds_nothing(self):
-        # What the outline and the checks let through when the model is never wrong.
-        first, second = (self.run_all("model", "best", names=True) for _ in range(2))
-        self.assertEqual(trial.added_by_a_second_read(first, second), 0)
-        known = [one for one in first if one.layout.split != "sealed"]
-        score = trial.score(known)
-        self.assertEqual((score.right, score.made, score.false, score.borne_out), (score.expected, score.expected, 0, score.expected))
-        self.assertEqual([one.status for one in known], [one.layout.status for one in known])
-        # The pages written after the code was frozen, as they were scored then. What is missing
-        # is refused by the checks: a price written with its count, and rows under a wide row.
-        sealed = {one.layout.name: (one.right(), len(one.layout.purchases), len(one.events)) for one in first if one.layout.split == "sealed"}
-        self.assertEqual(sealed, {
-            "sealed_folding_orders": (0, 3, 0), "sealed_wide_rows": (0, 3, 0), "sealed_sentences": (2, 2, 2),
-            "sealed_split_prices": (2, 2, 2), "sealed_marketplace": (2, 2, 2),
-        })  # fmt: skip
-
-    def test_no_reader_calls_a_page_empty_that_does_not_say_so(self):
-        for reader, simulated in (("rules", "best"), ("plain", "best"), ("model", "best"), ("model", "worst")):
-            for one in self.run_all(reader, simulated):
-                self.assertFalse(one.status == "empty" and one.layout.status != "empty", f"{one.layout.name}, {reader}")
-
-    def test_both_readers_store_one_purchase_under_one_key(self):
-        rules, ours = self.run_all("rules"), self.run_all("model", "best", names=True)
-        for theirs, mine in zip(rules, ours):
-            shared = {(e["payload"]["name"], e["occurred_at"]) for e in theirs.events} & {(e["payload"]["name"], e["occurred_at"]) for e in mine.events}
-            keys = [{e["item_ref"] for e in one.events if (e["payload"]["name"], e["occurred_at"]) in shared} for one in (theirs, mine)]
-            self.assertEqual(*keys, theirs.layout.name)
+    def replay(self, folder: Path, names: bool = False, reader: str = "model") -> list[trial.Result]:
+        saved = reader if reader == "rules" else f"model, names {'shown' if names else 'hidden'}"
+        return [
+            trial.read_layout(reader, one, evaluate, self.guard, self.model, trial.replayed(folder, saved, one.name), names)
+            for one in trial.load_layouts(folder)
+        ]
 
 
 class RealRepliesTest(TrialCase):
     """What Claude Opus 5.6 really answered to these pages, once, on 24 December 2026, through
     the code as it is now. A change to the checks shows here, at no cost."""
 
-    def replay(self, names: bool, folder: Path = trial.LAYOUTS) -> list[trial.Result]:
-        reader = f"model, names {'shown' if names else 'hidden'}"
-        return [
-            trial.read_layout("model", one, evaluate, self.guard, self.model, trial.replayed(folder, reader, one.name), names=names)
-            for one in trial.load_layouts(folder)
-        ]
+    # folder, names shown -> purchases named and named right, stored, on the pages; private
+    # texts on the pages and sent; why claims were refused
+    REPORTED = (
+        (trial.LAYOUTS, False, (38, 37, 30, 38), (17, 0), {"product_or_person": 7, "date_in_another_part": 1}),
+        (trial.LAYOUTS, True, (39, 38, 37, 38), (17, 4), {"one_or_all": 1, "date_in_another_part": 1}),
+        (trial.OTHERS, False, (21, 21, 20, 21), (4, 0), {"product_or_person": 1}),
+        (trial.OTHERS, True, (21, 21, 21, 21), (4, 3), {}),
+    )
 
     def test_the_real_replies_give_what_was_reported(self):
-        for names, said, right, kept in ((False, 38, 37, 25), (True, 39, 38, 32)):
-            total = trial.score(self.replay(names))
-            self.assertEqual((total.said, total.said_right, total.right, total.made, total.false, total.expected), (said, right, kept, kept, 0, 38))
-        self.assertEqual(trial.score(self.replay(False)).leaks, 0)
+        for folder, names, purchases, private, refused in self.REPORTED:
+            with self.subTest(folder.name, names=names):
+                results = self.replay(folder, names)
+                total = trial.score(results)
+                self.assertEqual((total.said, total.said_right, total.right, total.expected), purchases)
+                self.assertEqual((total.made, total.borne_out, dict(total.mistakes)), (total.right, total.right, {}))  # nothing else is stored
+                self.assertEqual((total.private, total.leaks, total.said_private, total.private_stored), (*private, 0, 0))
+                self.assertEqual(sum((Counter(one.refused) for one in results), Counter()), refused)
+                for one in results:
+                    self.assertFalse(one.status == "empty" and one.layout.status != "empty", one.layout.name)
 
-    def test_the_pages_of_someone_else_give_what_was_reported(self):
-        """Every purchase was understood in both views. What is missing is refused by the checks."""
-        for names, kept, leaks, refused in ((False, 0, 0, {"name_was_hidden": 21}), (True, 12, 3, {"not_an_items_price": 9})):
-            results = self.replay(names, trial.OTHERS)
-            total = trial.score(results)
-            self.assertEqual((total.said, total.said_right, total.right, total.made, total.false, total.expected), (21, 21, kept, kept, 0, 21))
-            self.assertEqual((total.leaks, sum((Counter(one.refused) for one in results), Counter())), (leaks, refused))
-        rules = trial.score([trial.read_layout("rules", one, evaluate, self.guard, self.model) for one in trial.load_layouts(trial.OTHERS)])
+    def test_the_reader_in_use_finds_nothing_on_the_pages_of_someone_else(self):
+        rules = trial.score(self.replay(trial.OTHERS, reader="rules"))
         self.assertEqual((rules.right, rules.made, rules.leaks), (0, 0, 0))
+
+    def test_a_second_read_adds_nothing_and_both_readers_use_one_key(self):
+        def keys(results):
+            return {(one.layout.name, e["payload"]["name"], e["occurred_at"], e["item_ref"]) for one in results for e in one.events}
+
+        first, second, rules = keys(self.replay(trial.LAYOUTS, True)), keys(self.replay(trial.LAYOUTS)), keys(self.replay(trial.LAYOUTS, reader="rules"))
+        self.assertTrue(second < first and rules < first and rules)
+
+
+class WrongAnswersTest(unittest.TestCase):
+    """Every wrong answer the pages allow, one at a time, made out of the real replies. This is
+    code playing a model that is wrong. It says nothing of how any real model does."""
+
+    def test_what_a_wrong_model_can_get_stored(self):
+        for names in (False, True):
+            stored, wrong, tried = Counter(), Counter(), Counter()
+            for folder in trial.FOLDERS.values():
+                for one in trial.load_layouts(folder):
+                    page = read_page(evaluate(one.html(), OBSERVE_JS))
+                    reply = trial.replayed(folder, f"model, names {'shown' if names else 'hidden'}", one.name)().choices[0].message.content
+                    for kind, (count, bad, mistakes) in trial.fooled(page, one, json.loads(reply), names).items():
+                        tried[kind] += count
+                        stored[kind] += bad
+                        wrong += mistakes
+            self.assertTrue(len(tried) == 11 and sum(tried.values()) > 3_000 and min(tried.values()) >= 30)
+            # No price, day, quantity, repeat, suggestion or cancelled order gets through. What
+            # does is another text of the right line, such as Album download for the album.
+            # A person gets through only where the model could read the name and was wrong.
+            people = {"every text on the page": 1, "a person, as the only claim": 1, "a person, beside the right ones": 1} if names else {}
+            self.assertEqual({kind: n for kind, n in stored.items() if n and kind != "another part as the product"}, people)
+            self.assertEqual(+wrong, Counter({"not bought": 9, "a person": 3} if names else {"not bought": 4}))
 
 
 class RealRunTest(unittest.TestCase):
@@ -217,9 +211,12 @@ class OtherFolderTest(unittest.TestCase):
 
     def test_the_folder_of_others_is_checked_and_its_replies_replayed(self):
         self.assertEqual(self.run_script("--folder", "others", "--check"), (0, "10 pages, and all fits.\n"))
-        code, said = self.run_script("--folder", "others", "--replay")
-        self.assertEqual(code, 0, said)
-        self.assertIn("no model was called now", said)
+        for more, wanted in (("--pages", "No model was called now"), ("--wrong", "They are no model's")):
+            code, said = self.run_script("--folder", "others", more)
+            self.assertEqual(code, 0, said)
+            self.assertIn(wanted, said)
+            for text in (text for one in trial.load_layouts(trial.OTHERS) for text in (*one.private, *one.not_bought)):
+                self.assertNotIn(text, said)
 
 
 class ReviewedPagesTest(TrialCase):
@@ -235,12 +232,19 @@ class ReviewedPagesTest(TrialCase):
     def test_a_persons_text_is_not_sent_and_not_stored(self):
         for item in (
             f'<a aria-label="Recipient" href="/recipient/123">{self.MARKER}</a><p>$20.00</p>', f'<a href="/customer/123">{self.MARKER}</a><p>$20.00</p>',
-            f'<a href="/x/123">{self.MARKER}</a><p>$20.00</p>', f"<p>{self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>",
-            f"<h3>{self.MARKER}</h3><p>Qty: 1</p><p>$20.00</p>", f'<a aria-label="Recipient" href="/product/123">{self.MARKER}</a><p>$20.00</p>',
+            f'<a href="/x/123">{self.MARKER}</a><p>$20.00</p>', f"<p>{self.MARKER}</p><p>$20.00</p>", f"<h3>{self.MARKER}</h3><p>$20.00</p>",
+            f'<a aria-label="Recipient" href="/product/123">{self.MARKER}</a><p>$20.00</p>',
+            f'<p>Deliver to {self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>', f"<p>Seller</p><p>{self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>",
             f'<h3>{self.MARKER}</h3><a href="/product/desk">Desk lamp</a><p>$20.00</p>',
         ):  # fmt: skip
             reading, sent = self.worst(f"<article>{self.PLACED}<div>{item}</div></article>", names=False)
             self.assertFalse(self.MARKER in sent or self.MARKER in json.dumps(reading.events), item[:30])
+        # Two of the pages of pull request 95 put "Qty: 1" beside a name that nothing marks. The
+        # name is still not sent. A model that claims it gets it stored: test_understand.py,
+        # test_what_no_check_can_know_is_written_down_here.
+        for item in (f"<p>{self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>", f"<h3>{self.MARKER}</h3><p>Qty: 1</p><p>$20.00</p>"):
+            reading, sent = self.worst(f"<article>{self.PLACED}<div>{item}</div></article>", names=False)
+            self.assertEqual((self.MARKER in sent, len(reading.events)), (False, 1))
 
     def test_a_date_and_an_item_of_two_parts_are_not_joined_whatever_the_model_says(self):
         product = '<a href="/product/desk">Desk lamp</a><p>$20.00</p>'

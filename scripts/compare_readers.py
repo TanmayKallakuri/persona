@@ -1,25 +1,25 @@
 """EXPERIMENTAL. The page readers side by side on made-up account pages.
 
-    python scripts/compare_readers.py
-    python scripts/compare_readers.py --pages
-    python scripts/compare_readers.py --replay
-    python scripts/compare_readers.py --folder others --check
+    python scripts/compare_readers.py [--folder own|others] [--pages]
+    python scripts/compare_readers.py [--folder own|others] --wrong
+    python scripts/compare_readers.py [--folder own|others] --check
     python scripts/compare_readers.py --model <id from models.toml> --spend 1.00 --pages --save out/reader-run.json
 
-The first two call no model, need no key and cost nothing: the model's part is simulated
-(persona/reader_trial.py), and every line says so. They show what the code around a model
-does. They say nothing about any model. --replay is free too: it puts the replies a model
-once gave to these pages (replies.json beside them) through the code as it is now.
+The first three call no model, need no key and cost nothing. The first puts the replies a model
+once gave to these pages (replies.json beside them) through the code as it is now. --wrong
+changes each of those replies in every way the page allows, claims what was not bought and
+every person as a purchase, and counts what the checks let through (persona/reader_trial.py).
+--check only says what does not fit in a folder of pages.
 
 With --model real calls are made, on the made-up pages only, through the day's spend guard.
 It needs --spend, the most dollars this run may cost. A person decides on that, each time.
 The pages are shown with their names hidden and with their names shown, whatever provider the
 model is on: nothing on them is anyone's.
 
---folder others takes the pages someone else wrote (tests/fixtures/pages_from_others). With
---check it only says what does not fit in them. No page is let onto the network.
+--folder others takes the pages someone else wrote (tests/fixtures/pages_from_others). No page
+is let onto the network.
 
-It needs the key of that model's provider and no other setting, from .env or the
+A real run needs the key of that model's provider and no other setting, from .env or the
 environment. When the first call fails the run stops there. --save keeps the model's replies
 to the made-up pages in a file, so that they can be looked at again without paying again.
 
@@ -35,6 +35,7 @@ import math
 import os
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from persona import reader_trial as trial
@@ -43,27 +44,31 @@ from persona.extract import ROLE
 from persona import gateway
 from persona.gateway import caller_for
 from persona.models import ModelsError, load_models
+from persona.observe import OBSERVE_JS, read_page
 from persona.spend import SpendFileError, SpendGuard
 
 
-def line(name: str, score: trial.Score, again: int | str, simulated: bool) -> tuple:
+def line(name: str, score: trial.Score) -> tuple:
     def share(value: float | None) -> str:
         return "-" if value is None else f"{value:.0%}"
 
-    about = "~" if simulated else ""
     return (
         name, f"{score.said_right}/{score.said}" if score.said else "-",
-        share(score.precision), f"{share(score.recall)} ({score.right}/{score.expected})", score.false, score.leaks,
-        f"{score.borne_out}/{score.made}", again, f"{score.status_right}/{score.pages}",
-        f"{about}{score.tokens_in // score.pages}+{score.tokens_out // score.pages}" if score.tokens_in else "0",
-        f"{about}${score.cost_usd / score.pages:.4f}", f"{score.seconds / score.pages:.1f} s ({score.model_seconds / score.pages:.1f})", score.failed,
+        share(score.precision), f"{share(score.recall)} ({score.right}/{score.expected})", listed(score.mistakes),
+        f"{score.private}/{score.leaks}/{score.said_private}/{score.private_stored}", f"{score.borne_out}/{score.made}", f"{score.status_right}/{score.pages}",
+        f"{score.tokens_in // score.pages}+{score.tokens_out // score.pages}", f"${score.cost_usd / score.pages:.4f}",
+        f"{score.model_seconds / score.pages:.1f} s", score.failed,
     )  # fmt: skip
 
 
 HEAD = (
-    "reader", "right before checks", "precision", "recall", "false", "private sent", "borne out", "added by 2nd read", "status right",
-    "tokens a page", "cost a page", "time a page (model)", "failed calls",
+    "reader", "right before checks", "precision", "recall", "stored wrong", "private on page/sent/claimed/stored", "borne out", "status right",
+    "tokens a page", "cost a page", "model's time a page", "failed calls",
 )  # fmt: skip
+
+
+def listed(counts) -> str:
+    return ", ".join(f"{what} {n}" for what, n in sorted(counts.items())) or "0"
 
 
 def table(title: str, rows: list[tuple]) -> None:
@@ -119,15 +124,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="make real calls to this model of models.toml")
     parser.add_argument("--spend", type=float, help="with --model: the most dollars this run may cost")
     parser.add_argument("--repeat", type=int, default=1, help="with --model: how often each page is read")
-    parser.add_argument("--replay", action="store_true", help="the replies a model once gave, through the code of today")
+    parser.add_argument("--wrong", action="store_true", help="what the checks let through of every wrong answer")
     parser.add_argument("--folder", choices=sorted(trial.FOLDERS), default="own", help="whose pages")
     parser.add_argument("--check", action="store_true", help="only say what does not fit in the folder")
     parser.add_argument("--save", type=Path, help="with --model: a file for the model's replies")
     args = parser.parse_args(argv)
     if (args.model is None) != (args.spend is None):
         parser.error("--model and --spend go together: real calls cost money")
-    if args.replay and args.model:
-        parser.error("--replay calls no model")
+    if args.wrong and args.model:
+        parser.error("--wrong calls no model")
     folder = trial.FOLDERS[args.folder]
     wrong = trial.problems(folder)
     for one in wrong:
@@ -137,6 +142,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if wrong else 0
     if not trial.load_layouts(folder):
         print(f"There is no page in {folder.relative_to(trial.REPO_ROOT)} yet. Its README.md says how to add one.")
+        return 1
+    if args.model is None and not (folder / "replies.json").exists():
+        print("No model has read these pages yet, so there is nothing to put through the code.")
         return 1
     print(f"The reader: {trial.version()}")
 
@@ -161,14 +169,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from playwright.sync_api import sync_playwright
 
-    # A real run reads each page as often as was asked. A simulated one reads twice, to see
-    # whether a second read adds anything.
-    times = 2 if caller is None else max(1, args.repeat)
     replies: list[dict] = []
     layouts = trial.load_layouts(folder)
-    with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
-        # A simulated call costs nothing and never touches the day's total.
-        guard = guard or SpendGuard(cap_usd=1_000.0, path=Path(folder) / "spend.json")
+    with tempfile.TemporaryDirectory() as scratch, sync_playwright() as playwright:
+        # A replayed call costs nothing and never touches the day's total.
+        guard = guard or SpendGuard(cap_usd=1_000.0, path=Path(scratch) / "spend.json")
         # The Chrome of this machine, or on a host without one the browser Playwright brings.
         browser = playwright.chromium.launch(headless=True, channel=os.environ.get("PERSONA_TRIAL_BROWSER", "chrome") or None)
 
@@ -182,67 +187,58 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 context.close()
 
-        runs = [("rules", "best", False), ("plain", "best", False)]
-        if caller is None and not args.replay:
-            runs += [("model", kind, names) for kind in trial.SIMULATED for names in (False, True)]
-        else:
-            runs += [("model", "", False), ("model", "", True)]
-        splits = {"held_out": "held out from work on the prompt", "sealed": "written after the code was frozen, and scored as it was"}
-        rows, parts, each = [HEAD], {split: [HEAD] for split in splits}, []
-        for reader, kind, names in runs:
-            name = reader if reader != "model" else f"model, names {'shown' if names else 'hidden'}"
-            real = caller is not None and reader != "plain"
-            plain_name = name
-            if reader != "plain":
-                name += f" [{'REAL ' + model.id if real else 'replayed' if args.replay else 'simulated ' + (kind if reader == 'model' else 'copy')}]"
-            reads: list[list[trial.Result]] = []
-            for _ in range(times):
-                reads.append([])
-                for one in layouts:
-                    answers = trial.replayed(trial.FOLDERS[args.folder], plain_name, one.name) if args.replay else caller
-                    result = trial.read_layout(reader, one, evaluate, guard, model, answers, kind or "best", names)
-                    reads[-1].append(result)
-                    if real:
-                        replies.append({
-                            "page": one.name, "reader": name, "status": result.status, "code": result.code, "replies": result.replies,
-                            "tokens_in": result.tokens_in, "tokens_out": result.tokens_out, "cost_usd": round(result.cost_usd, 6),
-                            "model_seconds": round(result.model_seconds, 2), "expected": len(one.purchases), "made": len(result.events),
-                            "right": result.right(), "false": result.false(), "private_sent": result.leaks(), "refused": dict(result.refused),
-                        })  # fmt: skip
-                        first = [reply for reply in replies if reply["replies"] or reply["code"]]
-                        if len(first) == 1 and first[0]["code"] == "extract_call_failed":
-                            print("The first call failed, so the run stopped there. Nothing more was sent.", file=sys.stderr)
-                            return 1
-                        if budget.refused:
-                            print(f"The next call might not fit in the limit. Stopped at {name}, {one.name}: ${budget.used_usd:.4f} at most in {budget.calls} calls.")
-                            return save(args.save, model.id, replies) or 1
-            all_reads = [result for read in (reads if real else reads[:1]) for result in read]
-            again = trial.added_by_a_second_read(*reads[:2]) if len(reads) > 1 else "-"
-            rows.append(line(name, trial.score(all_reads), again, not real))
-            for split, part in parts.items():
-                if some := [r for r in all_reads if r.layout.split == split]:
-                    part.append(line(name, trial.score(some), 0, not real))
+        if args.wrong:
+            wrong_answers(folder, layouts, evaluate)
+            browser.close()
+            return 0
+        rows, each = [HEAD], []
+        for reader, name, names in (("rules", "rules", False), ("model", "model, names hidden", False), ("model", "model, names shown", True)):
+            results = []
+            for one in [one for _ in range(max(1, args.repeat) if caller else 1) for one in layouts]:
+                result = trial.read_layout(reader, one, evaluate, guard, model, caller or trial.replayed(folder, name, one.name), names)
+                results.append(result)
+                if caller is None:
+                    continue
+                replies.append({
+                    "page": one.name, "reader": name, "status": result.status, "code": result.code, "replies": result.replies,
+                    "tokens_in": result.tokens_in, "tokens_out": result.tokens_out, "cost_usd": round(result.cost_usd, 6),
+                    "model_seconds": round(result.model_seconds, 2), "expected": len(one.purchases), "made": len(result.events),
+                    "right": result.right(), "stored_wrong": dict(result.mistakes()), "private_sent": result.leaks(), "refused": dict(result.refused),
+                })  # fmt: skip
+                first = [reply for reply in replies if reply["replies"] or reply["code"]]
+                if len(first) == 1 and first[0]["code"] == "extract_call_failed":
+                    print("The first call failed, so the run stopped there. Nothing more was sent.", file=sys.stderr)
+                    return 1
+                if budget.refused:
+                    print(f"The next call might not fit in the limit. Stopped at {name}, {one.name}: ${budget.used_usd:.4f} at most in {budget.calls} calls.")
+                    return save(args.save, model.id, replies) or 1
+            rows.append(line(name, trial.score(results)))
             each += [
-                (r.layout.name, name, r.status, f"{r.right()}/{len(r.layout.purchases)}", r.false(), r.leaks(),
-                 ", ".join(filter(None, [r.code, *(f"{why} {n}" for why, n in sorted(r.refused.items()))])))
-                for r in reads[0]
+                (r.layout.name, name, r.status, f"{r.right()}/{len(r.layout.purchases)}", listed(r.mistakes()),
+                 f"{len(r.layout.private)}/{r.leaks()}/{r.said_private}/{r.private_stored()}", ", ".join(filter(None, [r.code, listed(r.refused).strip("0")])))
+                for r in results
             ]  # fmt: skip
         browser.close()
-    table(f"All {len(layouts)} made-up pages", rows)
-    for split, what in splits.items():
-        if len(parts[split]) > 1:
-            table(f"The {sum(one.split == split for one in layouts)} {what}", [row[:7] + row[8:9] for row in parts[split]])
+    table(f"All {len(layouts)} made-up pages, {'read now by ' + model.id if caller else 'with the replies a model once gave. No model was called now'}", rows)
     if args.pages:
-        table("Each page", [("page", "reader", "status", "right", "false", "private sent", "claims refused"), *sorted(each)])
-    if args.replay:
-        print("\nReplayed: no model was called now. The replies are real ones, given once.")
-    elif caller is None:
-        print("\nSimulated: no model was called. ~ is a guess of four characters to a token at the listed prices, without thinking.")
-    else:
+        table("Each page", [("page", "reader", "status", "right", "stored wrong", "private on page/sent/claimed/stored", "claims refused"), *sorted(each)])
+    if caller is not None:
         print(f"\nSpent: ${budget.used_usd:.4f} in {budget.calls} calls, {sum(len(one['replies']) for one in replies)} of them answered")
         print(f"Spent today with this run: ${guard.total_today():.4f}")
         return save(args.save, model.id, replies)
     return 0
+
+
+def wrong_answers(folder: Path, layouts: list[trial.Layout], evaluate) -> None:
+    pages = {one.name: read_page(evaluate(one.html(), OBSERVE_JS)) for one in layouts}
+    for names in (False, True):
+        added: dict[str, tuple] = {}
+        for one in layouts:
+            reply = json.loads(trial.replayed(folder, f"model, names {'shown' if names else 'hidden'}", one.name)().choices[0].message.content)
+            for kind, found in trial.fooled(pages[one.name], one, reply, names).items():
+                added[kind] = tuple(a + b for a, b in zip(added.get(kind, (0, 0, Counter())), found))
+        title = f"Wrong answers made by code, names {'shown' if names else 'hidden'}. They are no model's"
+        table(title, [("what is wrong", "tried", "got something wrong stored", "what"), *((kind, tried, stored, listed(what)) for kind, (tried, stored, what) in added.items())])
 
 
 if __name__ == "__main__":
