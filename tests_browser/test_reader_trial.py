@@ -88,9 +88,9 @@ class RealRepliesTest(TrialCase):
     # folder, names shown -> purchases named and named right, stored, on the pages; private
     # texts on the pages and sent; why claims were refused
     REPORTED = (
-        (trial.LAYOUTS, False, (38, 37, 30, 38), (17, 0), {"product_or_person": 7, "date_in_another_part": 1}),
+        (trial.LAYOUTS, False, (38, 37, 28, 38), (17, 0), {"product_or_person": 9, "date_in_another_part": 1}),
         (trial.LAYOUTS, True, (39, 38, 37, 38), (17, 4), {"one_or_all": 1, "date_in_another_part": 1}),
-        (trial.OTHERS, False, (21, 21, 20, 21), (4, 0), {"product_or_person": 1}),
+        (trial.OTHERS, False, (21, 21, 0, 21), (4, 0), {"product_or_person": 21}),
         (trial.OTHERS, True, (21, 21, 21, 21), (4, 3), {}),
     )
 
@@ -118,6 +118,24 @@ class RealRepliesTest(TrialCase):
         self.assertTrue(second < first and rules < first and rules)
 
 
+class KeysTest(TrialCase):
+    def test_a_purchase_has_one_key_whatever_the_model_says_of_the_order_number(self):
+        """Every part of each page in turn as the order's number, and the claims in another order."""
+        for folder in trial.FOLDERS.values():
+            for one in trial.load_layouts(folder):
+                page = read_page(evaluate(one.html(), OBSERVE_JS))
+                for names in (False, True):
+                    said = trial.replayed(folder, f"model, names {'shown' if names else 'hidden'}", one.name)().choices[0].message.content
+                    reads = []
+                    for ref in (None, "e999", *(f"e{at}" for at in range(1, len(page.nodes)))):
+                        reply = json.loads(said)
+                        reply["observations"] = [{**claim, "order_number": ref} for claim in reversed(reply["observations"])]
+                        reads.append([event["item_ref"] for event in check_reply(json.dumps(reply), page, trial.ADDRESS, trial.AS_OF, names).events])
+                    first = [event["item_ref"] for event in check_reply(said, page, trial.ADDRESS, trial.AS_OF, names).events]
+                    self.assertEqual({tuple(sorted(keys)) for keys in reads}, {tuple(sorted(first))}, one.name)
+                    self.assertEqual(len(set(first)), len(first), one.name)
+
+
 class WrongAnswersTest(unittest.TestCase):
     """Every wrong answer the pages allow, one at a time, made out of the real replies. This is
     code playing a model that is wrong. It says nothing of how any real model does."""
@@ -136,10 +154,11 @@ class WrongAnswersTest(unittest.TestCase):
             self.assertTrue(len(tried) == 11 and sum(tried.values()) > 3_000 and min(tried.values()) >= 30)
             # No price, day, quantity, repeat, suggestion or cancelled order gets through. What
             # does is another text of the right line, such as Album download for the album.
-            # A person gets through only where the model could read the name and was wrong.
+            # A person gets through only where the model could read the name and was wrong. With
+            # names hidden nothing wrong gets through at all.
             people = {"every text on the page": 1, "a person, as the only claim": 1, "a person, beside the right ones": 1} if names else {}
             self.assertEqual({kind: n for kind, n in stored.items() if n and kind != "another part as the product"}, people)
-            self.assertEqual(+wrong, Counter({"not bought": 9, "a person": 3} if names else {"not bought": 4}))
+            self.assertEqual(+wrong, Counter({"not bought": 9, "a person": 3} if names else {}))
 
 
 class RealRunTest(unittest.TestCase):
@@ -232,19 +251,14 @@ class ReviewedPagesTest(TrialCase):
     def test_a_persons_text_is_not_sent_and_not_stored(self):
         for item in (
             f'<a aria-label="Recipient" href="/recipient/123">{self.MARKER}</a><p>$20.00</p>', f'<a href="/customer/123">{self.MARKER}</a><p>$20.00</p>',
-            f'<a href="/x/123">{self.MARKER}</a><p>$20.00</p>', f"<p>{self.MARKER}</p><p>$20.00</p>", f"<h3>{self.MARKER}</h3><p>$20.00</p>",
+            f'<a href="/x/123">{self.MARKER}</a><p>$20.00</p>', f"<p>{self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>",
+            f"<h3>{self.MARKER}</h3><p>Qty: 1</p><p>$20.00</p>",
             f'<a aria-label="Recipient" href="/product/123">{self.MARKER}</a><p>$20.00</p>',
             f'<p>Deliver to {self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>', f"<p>Seller</p><p>{self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>",
             f'<h3>{self.MARKER}</h3><a href="/product/desk">Desk lamp</a><p>$20.00</p>',
         ):  # fmt: skip
             reading, sent = self.worst(f"<article>{self.PLACED}<div>{item}</div></article>", names=False)
             self.assertFalse(self.MARKER in sent or self.MARKER in json.dumps(reading.events), item[:30])
-        # Two of the pages of pull request 95 put "Qty: 1" beside a name that nothing marks. The
-        # name is still not sent. A model that claims it gets it stored: test_understand.py,
-        # test_what_no_check_can_know_is_written_down_here.
-        for item in (f"<p>{self.MARKER}</p><p>Qty: 1</p><p>$20.00</p>", f"<h3>{self.MARKER}</h3><p>Qty: 1</p><p>$20.00</p>"):
-            reading, sent = self.worst(f"<article>{self.PLACED}<div>{item}</div></article>", names=False)
-            self.assertEqual((self.MARKER in sent, len(reading.events)), (False, 1))
 
     def test_a_date_and_an_item_of_two_parts_are_not_joined_whatever_the_model_says(self):
         product = '<a href="/product/desk">Desk lamp</a><p>$20.00</p>'

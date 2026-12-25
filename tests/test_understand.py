@@ -7,6 +7,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,15 +15,16 @@ from unittest import mock
 
 from persona.config import Config
 from persona.gateway import ModelCallTimeout
-from persona.history import purchases_from_reply, read_listing
+from persona.history import _order_key, purchases_from_reply, read_listing
 from persona.models import PROVIDERS, Model, ModelsError, load_models
+from persona.page_read import READ_HISTORY_JS
 from persona.observe import WORDS, Node, Page, names_may_be_shown, read_page, view
 from persona.reader_trial import FOLDERS, Budget, load_layouts, problems, version
 from persona.spend import SpendCapReached, SpendGuard
-from persona.understand import SCHEMA, SYSTEM_MESSAGE, check_reply, understand
+from persona.understand import _NUMBER, _NUMBER_ALONE, _NUMBER_IN, _NUMBER_LABEL, SCHEMA, SYSTEM_MESSAGE, check_reply, understand
 
 ADDRESS = "https://www.example.com/account/purchases"
-READER = "observe.py 68a995f9b8f1 understand.py 7904cb0eeec6"  # as revised on 25 December 2026, before any new page
+READER = "observe.py 68a995f9b8f1 understand.py 584a2140357b"  # as revised on 25 December 2026, before any new page
 TODAY = date(2026, 12, 1)
 
 
@@ -193,32 +195,27 @@ class CheckTest(unittest.TestCase):
                 self.refused(observed, "personal", claim(ref, price, "e2"), names=names)
         known = line((2, "text", "Jordan Example"))
         claims = json.dumps(reply(claim("e3", "e4", "e2")))
-        self.assertEqual(len(check_reply(claims, known, ADDRESS, TODAY, False).events), 1)  # see the next test
-        self.assertEqual(dict(check_reply(claims, known, ADDRESS, TODAY, False, ("jordan",)).refused), {"personal": 1})
+        self.assertEqual(len(check_reply(claims, known, ADDRESS, TODAY, True).events), 1)  # see the test after the next
+        for names in (True, False):
+            self.assertEqual(dict(check_reply(claims, known, ADDRESS, TODAY, names, ("jordan",)).refused), {"personal": 1})
 
-    def test_a_name_the_model_could_not_read_needs_more_than_a_price_beside_it(self):
+    def test_a_name_the_model_could_not_read_has_to_be_marked_by_the_page(self):
         def order(*line, paid="Paid $45.00"):
             return page((1, "article", ""), (2, "text", "Ordered Nov 3, 2026"), (2, "group", ""), *line, (2, "text", paid))
 
         one = ((3, "text", "Jordan Example"), (3, "text", "$45.00"))
         for observed in (order(*one), order(*one, paid="Order total: $45.00"), order((3, "link", "Jordan Example", {"href": "/x/7"}), (3, "text", "$45.00"))):
             self.refused(observed, "product_or_person", claim("e4", "e5", "e2"), names=False)
-        # It is counted, or the page marks it, or several lines come to what was paid.
-        for line in (
-            ((3, "text", "Zorblat Lamp"), (3, "text", "Qty: 1"), (3, "text", "$45.00")), ((3, "link", "Zorblat Lamp", PRODUCT), (3, "text", "$45.00")),
-            ((3, "text", "Zorblat Lamp", {"label": "Item"}), (3, "text", "$45.00")),
-        ):  # fmt: skip
-            self.assertEqual(len(check(order(*line), claim("e4", f"e{3 + len(line)}", "e2"), names=False).events), 1)
-        two = ((3, "text", "Zorblat Lamp"), (3, "text", "$20.00"), (2, "group", ""), (3, "text", "Quibblex Tea"), (3, "text", "$25.00"))
-        both = (claim("e4", "e5", "e2"), claim("e7", "e8", "e2"))
-        self.assertEqual(len(check(order(*two), *both, names=False).events), 2)
-        self.refused(order(*two, paid="Paid $44.00"), "product_or_person", *both, names=False)
+        for more in (PRODUCT, {"label": "Item"}):
+            self.assertEqual(len(check(order((3, "link", "Zorblat Lamp", more), (3, "text", "$45.00")), claim("e4", "e5", "e2"), names=False).events), 1)
 
     def test_what_no_check_can_know_is_written_down_here(self):
-        # A person nothing marks, in the place of a product, on a line that is counted. With names
-        # hidden neither the model nor the code can tell. Only a model that may read them can.
+        # A person nothing marks, in the place of a product. The code cannot tell. With names
+        # hidden it leaves the line out. With names shown it has the word of a model that read
+        # the name, and a model that is wrong about it gets it stored.
         observed = page((1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "text", "Jordan Example"), (2, "text", "Qty: 1"), (2, "text", "$20.00"))
-        self.assertEqual(len(check(observed, claim("e3", "e5", "e2"), names=False).events), 1)
+        self.refused(observed, "product_or_person", claim("e3", "e5", "e2"), names=False)
+        self.assertEqual(len(check(observed, claim("e3", "e5", "e2"), names=True).events), 1)
 
     def test_a_part_is_a_product_once(self):
         reading = check(ORDERS, claim(), claim(), claim())
@@ -269,11 +266,11 @@ class CheckTest(unittest.TestCase):
 
     def test_a_flat_page_is_read_line_by_line(self):
         right = claim("e2", "e3", "e1"), claim("e4", "e5", "e1"), claim("e7", "e8", "e6")
-        reading = check(page(*self.FLAT), *right, names=False)
+        reading = check(page(*self.FLAT), *right)
         self.assertEqual(bought(reading), [("2026-11-03", "Zorblat Lamp", "$20.00", 2), ("2026-11-03", "Quibblex Tea", "$6.00", 1), ("2026-10-05", "Wumbo Soap", "$4.00", 1)])
         for wrong, why in ((claim("e2", "e5", "e1"), "which_price"), (claim("e2", "e3", "e6"), "which_date"), (claim("e7", "e8", "e1"), "which_date")):
             others = [one for one in right if one["product"] != wrong["product"]]
-            reading = check(page(*self.FLAT), wrong, *others, names=False)
+            reading = check(page(*self.FLAT), wrong, *others)
             self.assertEqual((len(reading.events), dict(reading.refused)), (2, {why: 1}))
         # A line with no count is not joined to a day that only stands above it.
         loose = [(depth, role, text.split("× ")[-1]) for depth, role, text in self.FLAT]
@@ -289,7 +286,7 @@ class CheckTest(unittest.TestCase):
         self.refused(below, "which_date", claim("e1", "e2", "e3"), claim("e4", "e5", "e3"))
         # The last line ends where something else begins.
         more = page(day, lamp, (1, "text", "1 × $20.00"), tea, (1, "text", "1 × $6.00"), (1, "heading", "Recommended for you"), (1, "text", "Wumbo Soap"), (1, "text", "$4.00"))
-        self.assertEqual(len(check(more, claim("e2", "e3", "e1"), claim("e4", "e5", "e1"), names=False).events), 2)
+        self.assertEqual(len(check(more, claim("e2", "e3", "e1"), claim("e4", "e5", "e1")).events), 2)
         # What stands at the end of an order is about all of it.
         gone = page(day, lamp, (1, "text", "1 × $20.00"), tea, (1, "text", "1 × $6.00"), (1, "text", "Cancelled"), (1, "text", "Ordered Oct 5, 2026"))
         self.refused(gone, "not_bought", claim("e2", "e3", "e1"), claim("e4", "e5", "e1"))
@@ -297,7 +294,7 @@ class CheckTest(unittest.TestCase):
     def test_the_parts_of_two_rows_are_not_one_line(self):
         row = lambda name, count, price: ((2, "row", ""), (3, "cell", name), (3, "cell", count, {"label": "Units"}), (3, "cell", price, {"label": "Unit price"}))
         observed = page((1, "rows", ""), (2, "row", ""), (3, "cell", "Ordered Nov 3, 2026"), *row("Zorblat Lamp", "1", "$20.00"), *row("Quibblex Tea", "3", "$6.00"))
-        self.assertEqual(len(check(observed, claim("e5", "e7", "e3", quantity="e6"), claim("e9", "e11", "e3", quantity="e10"), names=False).events), 2)
+        self.assertEqual(len(check(observed, claim("e5", "e7", "e3", quantity="e6"), claim("e9", "e11", "e3", quantity="e10")).events), 2)
         self.refused(observed, "which_price", claim("e5", "e11", "e3"))
         self.refused(observed, "which_quantity", claim("e5", "e7", "e3", quantity="e10"))
         # A row under the row of an order may be anything: only a line with a count is the order's.
@@ -325,7 +322,7 @@ class CheckTest(unittest.TestCase):
 
     def test_what_a_part_is_called_is_not_a_product(self):
         observed = page((1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "text", "Pattern"), (2, "text", "Zorblat Mittens", {"label": "Pattern"}), (2, "text", "Colour: Teal"), (2, "text", "Qty 1 · Regular"), (2, "text", "$9.00"))
-        self.assertEqual(len(check(observed, claim("e4", "e7", "e2"), names=False).events), 1)
+        self.assertEqual(len(check(observed, claim("e4", "e7", "e2")).events), 1)
         for ref in ("e3", "e5", "e6"):
             self.refused(observed, "not_a_name", claim(ref, "e7", "e2"))
 
@@ -342,17 +339,17 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(len(check(observed, claim("e3", "e4", "e2")).events), 1)
 
     def test_the_keys_are_those_of_the_reader_in_use(self):
-        observed = page(
-            (1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "text", "Order # A-1001"), (2, "link", "Zorblat Lamp", PRODUCT), (2, "text", "$20.00")
-        )
-        for number, ref in (("A-1001", "e3"), ("", None)):
-            ours = check(observed, claim("e4", "e5", "e2", order_number=ref)).events
+        for number in ("A-1001", ""):
+            observed = page(
+                (1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "text", f"Order # {number}".strip()), (2, "link", "Zorblat Lamp", PRODUCT), (2, "text", "$20.00")
+            )
             text = {"kind": "orders", "unread": 0, "orders": [
                 {"date": "Nov 3, 2026", "number": number, "items": [{"names": ["Zorblat Lamp"], "prices": ["$20.00"], "quantity": "1"}]}
             ]}  # fmt: skip
             echo = json.dumps({"items": [{"order": 1, "item": 1, "name": "Zorblat Lamp", "price": "$20.00"}]})
             theirs = purchases_from_reply(echo, read_listing(json.dumps(text), TODAY), ADDRESS).events
-            self.assertEqual(ours, theirs, number or "no number")
+            for ref in ("e3", None):
+                self.assertEqual(check(observed, claim("e4", "e5", "e2", order_number=ref)).events, theirs, number or "no number")
 
     def test_empty_takes_the_pages_own_words_and_nothing_against_them(self):
         says = (1, "text", "You have no orders.")
@@ -367,6 +364,229 @@ class CheckTest(unittest.TestCase):
     def test_a_reply_of_another_shape_is_none(self):
         for bad in ("", "no", "[]", "{}", "[" * 100_000, json.dumps({**reply(), "observations": 7}), json.dumps({**reply(), "unsure": [1] * 101})):
             self.assertIsNone(check_reply(bad, ORDERS, ADDRESS, TODAY, True), bad[:40])
+
+
+class ReviewedTest(unittest.TestCase):
+    """The three failures a review of 9ef45a3 reproduced: a person stored as a purchase, sums that
+    do not come out, and one purchase under several keys. The model here is always wrong or
+    changes its mind. What it may read makes no difference to any of the refusals."""
+
+    def order(self, name: str, *item: str, link: str = "", under: tuple = (), price: str = "2 × $7.50") -> Page:
+        """e2 an order, e3 its day, e4 its item: e5 the name, e6 the price, then what else is said."""
+        return page(
+            (1, "list", ""), (2, "item", ""), (3, "text", "Order placed: Nov 3, 2026"), (3, "group", ""),
+            (4, "link" if link else "text", name, {"href": link}), (4, "text", price), *((4, "text", text) for text in item),
+            *((3, *part) for part in under),
+        )  # fmt: skip
+
+    def read(self, observed: Page, names: bool, *claims: dict) -> tuple[list[tuple], dict]:
+        reading = check(observed, *(claims or (claim(),)), names=names)
+        return bought(reading), dict(reading.refused)
+
+    TOTE = [("2026-11-03", "Canvas Tote", "$7.50", 2)]
+
+    def test_somebody_the_page_names_elsewhere_is_never_a_product(self):
+        for said in (
+            [("text", "Sold by Morgan Example")], [("text", "Shipped from and sold by Morgan Example.")], [("text", "Seller: Morgan Example")],
+            [("text", "Recipient: Morgan Example")], [("text", "Sent to Morgan Example")], [("text", "Hello, Morgan Example")],
+            [("text", "Fulfilled and sold by"), ("text", "Morgan Example")], [("text", "Morgan Example", {"label": "Merchant"})],
+            [("text", "Morgan Example", {"href": "/people/7"})], [("text", "Morgan Example", {"href": "/seller/7"})],
+            [("text", "Sold by our partner Morgan Example")], [("text", "Seller name"), ("text", "Morgan Example")],
+        ):  # fmt: skip
+            for link in ("", "/product/7"):  # not even when the page also has it on a product's link
+                for names in (False, True):
+                    self.assertEqual(self.read(self.order("Morgan Example", link=link, under=tuple(said)), names), ([], {"personal": 1}), said)
+        # Anywhere on the page, and when only a part of the name is the claimed text.
+        far = self.order("Morgan")
+        far.nodes.append(Node(0, "text", "Sold by Morgan Example"))
+        self.assertEqual(self.read(Page(far.nodes), True), ([], {"personal": 1}))
+
+    def test_a_product_beside_somebody_is_kept(self):
+        for text in ("Sold by Morgan Example", "Sold by Canvas Totebags", "Sold by our partner Oldcanvas Tote", "Sent to Morgan Example", "Inspired by Canvas Tote"):
+            kept, _ = self.read(self.order("Canvas Tote", link="/product/7", under=(("text", "Free delivery"),)), False)
+            self.assertEqual(kept, self.TOTE)
+            observed = self.order("Canvas Tote", link="/product/7")
+            observed.nodes.append(Node(0, "text", text))
+            for names in (False, True):
+                self.assertEqual(self.read(Page(observed.nodes), names)[0], self.TOTE, text)
+
+    def test_a_count_and_a_sum_do_not_say_what_a_hidden_name_is(self):
+        lone = self.order("Morgan Example"), self.order("Morgan Example", "Line total $15.00"), self.order("Morgan Example", price="$15.00", under=(("text", "Savings $15.00"),))
+        for observed in lone:
+            self.assertEqual(self.read(observed, False), ([], {"product_or_person": 1}))
+        two = page(
+            (1, "item", ""), (2, "text", "Order placed: Nov 3, 2026"), (2, "group", ""), (3, "text", "Morgan Example"), (3, "text", "2 × $7.50"),
+            (2, "group", ""), (3, "text", "Robin Sample"), (3, "text", "1 × $6.00"), (2, "text", "Paid $21.00"),
+        )  # fmt: skip
+        self.assertEqual(self.read(two, False, claim("e4", "e5", "e2"), claim("e7", "e8", "e2")), ([], {"product_or_person": 2}))
+        # A product with nothing else to it looks the same, so it is left out too. That is the cost.
+        self.assertEqual(self.read(self.order("Canvas Tote"), False), ([], {"product_or_person": 1}))
+        self.assertEqual(self.read(self.order("Canvas Tote", link="/product/7"), False), (self.TOTE, {}))
+
+    def test_a_total_that_is_not_what_the_line_comes_to_is_a_contradiction(self):
+        for text in ("Line total $18.00", "Item total $18.00", "Item subtotal: $18.00", "Total $18.00", "Total for this item $18.00", "$18.00", "Line total €15.00", "Line total $15.01"):
+            for names in (False, True):
+                self.assertEqual(self.read(self.order("Canvas Tote", text, link="/product/7"), names), ([], {"does_not_add_up": 1}), text)
+        for text in ("Line total $15.00", "Item total $15.00", "Total $15.00", "Line total $15", "$15.00"):
+            for names in (False, True):
+                self.assertEqual(self.read(self.order("Canvas Tote", text, link="/product/7"), names), (self.TOTE, {}), text)
+        # The same in a row that holds the day too, and with the words in a part of their own.
+        for total, wanted in (("$18.00", 0), ("$15.00", 1)):
+            row = page((1, "row", ""), (2, "cell", "Nov 3, 2026"), (2, "link", "Canvas Tote", PRODUCT), (2, "cell", "2 × $7.50"), (2, "cell", total, {"label": "Line total"}))
+            self.assertEqual(len(check(row, claim("e3", "e4", "e2")).events), wanted)
+            apart = self.order("Canvas Tote", link="/product/7")
+            apart = Page([*apart.nodes, Node(4, "group"), Node(7, "text", "Line total"), Node(7, "text", total)])
+            self.assertEqual(len(check(apart, claim()).events), wanted)
+            card = page(
+                (1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "link", "Canvas Tote", PRODUCT), (2, "text", "2 × $7.50"), (2, "group", ""), (3, "text", "Line total"), (3, "text", total)
+            )
+            self.assertEqual(len(check(card, claim("e3", "e4", "e2")).events), wanted)
+
+    def test_what_is_not_the_items_total_is_not_held_against_it(self):
+        for item, under in (
+            (["Shipping $3.00"], ()), (["Tax $1.20"], ()), (["You saved $5.00"], ()), (["Order total $18.00"], ()), (["Shipping $3.00", "Total $18.00"], ()),
+            (["Shipping $3.00", "Tax $1.20", "Total $19.20"], ()),
+            ([], (("text", "Shipping subtotal $3.00"),)), ([], (("text", "Order total $18.00"),)), ([], (("text", "Total $18.00"),)), ([], (("text", "Paid $18.00"),)),
+            ([], (("text", "Subtotal $13.50"), ("text", "Discount $1.50"))), ([], (("text", "Subtotal $15.00"), ("text", "Shipping $3.00"), ("text", "Total $18.00"))),
+        ):  # fmt: skip
+            for names in (False, True):
+                self.assertEqual(self.read(self.order("Canvas Tote", *item, link="/product/7", under=under), names), (self.TOTE, {}), (item, under))
+
+        # A card that is the whole order can show the order's total. Items laid flat can end in theirs.
+        card = (1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "link", "Canvas Tote", PRODUCT), (2, "text", "2 × $7.50")
+        self.assertEqual(len(check(page(*card, (2, "text", "Total $18.00")), claim("e3", "e4", "e2")).events), 1)
+        flat = page(*card, (2, "link", "Zorblat Soap", PRODUCT), (2, "text", "1 × $6.00"), (2, "text", "Item total $21.00"))
+        self.assertEqual(len(check(flat, claim("e3", "e4", "e2"), claim("e5", "e6", "e2")).events), 2)
+        # Among many extras some always make up a difference, so they explain nothing.
+        many = self.order("Canvas Tote", "Shipping $3.00", *[f"Tax ${n}.01" for n in range(4, 40)], "Total $18.00", link="/product/7")
+        self.assertEqual(self.read(many, True), ([], {"does_not_add_up": 1}))
+
+    def test_a_subtotal_is_what_the_orders_lines_come_to(self):
+        for text, wanted in (("Subtotal $18.00", ([], {"does_not_add_up": 1})), ("Items total: $18.00", ([], {"does_not_add_up": 1})), ("Subtotal $15.00", (self.TOTE, {}))):
+            for names in (False, True):
+                self.assertEqual(self.read(self.order("Canvas Tote", link="/product/7", under=(("text", text),)), names), wanted, text)
+        for under in ((("text", "Subtotal $17.00"), ("text", "Shipping $3.00")), (("text", "Subtotal $17.00"), ("text", "Paid $17.00"))):
+            self.assertEqual(self.read(self.order("Canvas Tote", link="/product/7", under=under), True), ([], {"does_not_add_up": 1}))
+        card = page((1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "link", "Canvas Tote", PRODUCT), (2, "text", "2 × $7.50"), (2, "text", "Subtotal $18.00"))
+        self.assertEqual(self.read(card, True, claim("e3", "e4", "e2")), ([], {"does_not_add_up": 1}))
+        # Amounts of two currencies come to nothing.
+        mixed = page(
+            (1, "item", ""), (2, "text", "Nov 3, 2026"), (2, "group", ""), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "$25.00"), (3, "text", "Qty: 2"),
+            (2, "group", ""), (3, "link", "Zorblat Soap", PRODUCT), (3, "text", "€1.00"), (2, "text", "Paid $51.00"),
+        )  # fmt: skip
+        self.assertEqual(self.read(mixed, True, claim("e4", "e5", "e2"), claim("e8", "e9", "e2")), ([("2026-11-03", "Zorblat Soap", "€1.00", 1)], {"one_or_all": 1}))
+        # A line the model left out is no contradiction: the page shows more than was claimed.
+        more = self.order("Canvas Tote", link="/product/7", under=(("text", "1 × $3.00"), ("text", "Subtotal $18.00")))
+        self.assertEqual(self.read(more, True)[0], self.TOTE)
+
+    def test_an_amount_is_counted_exactly(self):
+        for price, total, wanted in (("3 × $0.10", "$0.30", 1), ("3 × $1.1", "$3.30", 1), ("3 × $1.1", "$33.00", 0), ("2 × $1,250.50", "$2,501.00", 1), ("2 × 7,50 €", "15,00 €", 1), ("2 × $0.125", "$0.25", 1), ("2 × $0.125", "$0.26", 0)):
+            observed = self.order("Canvas Tote", f"Line total {total}", link="/product/7", price=price)
+            self.assertEqual(len(check(observed, claim()).events), wanted, price)
+
+    def keys(self, observed: Page, *claims: dict, names: bool = True) -> list[str]:
+        return [event["item_ref"] for event in check(observed, *claims, names=names).events]
+
+    def test_one_purchase_has_one_key_whatever_the_model_says_of_the_number(self):
+        shown, marked = (self.order("Canvas Tote", link=link, under=(("text", "Order #1234"),)) for link in ("", "/product/7"))
+        for observed, names in ((shown, True), (marked, True), (marked, False)):
+            found = [self.keys(observed, claim(order_number=ref), names=names) for ref in (None, "e7", "e6", "e3", "e5", "e99", "1234", 7)]
+            self.assertEqual([len(keys) for keys in found], [1] * 8)
+            self.assertEqual(len({keys[0] for keys in found}), 1)
+        self.assertEqual(self.read(shown, False), ([], {"product_or_person": 1}))
+        # It is the key of the reader in use.
+        text = {"kind": "orders", "unread": 0, "orders": [{"date": "Nov 3, 2026", "number": "1234", "items": [{"names": ["Canvas Tote"], "prices": ["$7.50"], "quantity": "2"}]}]}
+        echo = json.dumps({"items": [{"order": 1, "item": 1, "name": "Canvas Tote", "price": "$7.50"}]})
+        self.assertEqual(found[0], [event["item_ref"] for event in purchases_from_reply(echo, read_listing(json.dumps(text), TODAY), ADDRESS).events])
+
+    def test_two_orders_of_one_day_stay_two_and_keep_their_keys(self):
+        def block(number: str) -> tuple:
+            return (
+                (2, "item", ""), (3, "text", "Order placed: Nov 3, 2026"), *(((3, "text", number),) if number else ((3, "text", "Free delivery"),)),
+                (3, "group", ""), (4, "link", "Canvas Tote", PRODUCT), (4, "text", "2 × $7.50"),
+            )  # fmt: skip
+
+        first, second = claim("e6", "e7", "e3"), claim("e12", "e13", "e9")
+        for numbers in (("Order #1234", "Order #1235"), ("", "")):
+            two = page((1, "list", ""), *block(numbers[0]), *block(numbers[1]))
+            reads = [
+                self.keys(two, {**a, "order_number": one}, {**b, "order_number": other}, names=names)
+                for a, b in ((first, second), (second, first)) for one, other in ((None, None), ("e4", "e10"), ("e10", "e4"), ("e4", "e4"), ("e7", "e7"))
+                for names in (False, True)
+            ]  # fmt: skip
+            self.assertEqual({(len(keys), len(set(keys))) for keys in reads}, {(2, 2)}, numbers)
+            self.assertEqual(len({frozenset(keys) for keys in reads}), 1, numbers)
+            if numbers[0]:  # each has its own key, also when the other is not claimed
+                self.assertEqual(self.keys(two, {**second, "order_number": "e4"}), [key for key in reads[0] if key != self.keys(two, first)[0]])
+        # With no number they are told apart by their place, not by the model's order.
+        first_two = page((1, "list", ""), *block(""), *block("")[:-1], (4, "text", "3 × $7.50"))
+        counts = [{e["item_ref"]: e["payload"]["quantity"] for e in check(first_two, *claims).events} for claims in ((first, second), (second, first))]
+        self.assertEqual((counts[0], len(counts[0])), (counts[1], 2))
+        # The same product twice in one order is two lines of it.
+        twice = page(
+            (1, "item", ""), (2, "text", "Order placed: Nov 3, 2026"), (2, "text", "Order #1234"),
+            (2, "group", ""), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "$7.50"), (2, "group", ""), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "$7.50"),
+        )  # fmt: skip
+        lines = claim("e5", "e6", "e2"), claim("e8", "e9", "e2")
+        self.assertEqual(len(set(self.keys(twice, *lines))), 2)
+        nodes = [replace(node, text="2 × $7.50") if at == 9 else node for at, node in enumerate(twice.nodes)]
+        counts = [{e["item_ref"]: e["payload"]["quantity"] for e in check(Page(nodes), *claims).events} for claims in (lines, lines[::-1])]
+        self.assertEqual((counts[0], len(counts[0])), (counts[1], 2))
+        # Pointing at the day with its words is pointing at the day.
+        said = page((1, "item", ""), (2, "group", ""), (3, "text", "Order placed"), (3, "text", "Nov 3, 2026"), (2, "text", "Order #1234"), (2, "link", "Canvas Tote", PRODUCT), (2, "text", "$7.50"))
+        self.assertEqual(self.keys(said, claim("e6", "e7", "e2")), self.keys(said, claim("e6", "e7", "e4")))
+        self.assertEqual(len(self.keys(said, claim("e6", "e7", "e2"))), 1)
+
+    def test_a_number_belongs_to_the_order_it_stands_with(self):
+        def key(number: str) -> str:
+            return _order_key(number, date(2026, 11, 3))
+
+        tote = ((2, "group", ""), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "2 × $7.50"))
+        day = (2, "text", "Order placed: Nov 3, 2026")
+        for parts, refs, wanted in (
+            (((2, "text", "Order number"), (2, "text", "A-1001")), ("e6", "e7", "e2"), "a-1001"), (((2, "text", "A-1001", {"label": "Order ID"}),), ("e5", "e6", "e2"), "a-1001"),
+            (((2, "text", "# 1234"),), ("e5", "e6", "e2"), "1234"), (((2, "text", "Tracking 1Z999"),), ("e5", "e6", "e2"), ""), (((2, "text", "Order total $15.00"),), ("e5", "e6", "e2"), ""),
+        ):  # fmt: skip
+            keys = self.keys(page((1, "item", ""), day, *parts, *tote), claim(*refs, order_number="e4"))
+            self.assertEqual([one.split(":")[0] for one in keys], [key(wanted)], parts)
+        # Around the part that holds the day and the item, while it holds no other order.
+        outer = page((1, "article", ""), (2, "heading", "Order #1234"), (2, "group", ""), (3, "text", "Nov 3, 2026"), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "$7.50"))
+        self.assertTrue(self.keys(outer, claim("e5", "e6", "e4"))[0].startswith(key("1234")))
+        # One order can say its day twice.
+        paid = page((1, "item", ""), day, (2, "text", "Paid Nov 3, 2026"), (2, "text", "Order #1234"), *tote)
+        self.assertTrue(self.keys(paid, claim("e6", "e7", "e2"))[0].startswith(key("1234")))
+        # A number around the part is not taken from another order, though that one's day is not read.
+        other = page((1, "list", ""), (2, "item", ""), (3, "text", "Nov 3, 2026"), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "$7.50"), (2, "item", ""), (3, "text", "Order #1234"), (3, "text", "Nov 30, 2027"))
+        self.assertTrue(self.keys(other, claim("e4", "e5", "e3"))[0].startswith(key("")))
+        other.nodes[-1] = Node(6, "text", "Canvas Tote $7.50")
+        self.assertTrue(self.keys(Page(other.nodes), claim("e4", "e5", "e3"))[0].startswith(key("")))
+        # The order's own total beside its number is not another line.
+        head = page((1, "article", ""), (2, "text", "Order #1234"), (2, "text", "Order total $7.50"), (2, "group", ""), (3, "text", "Nov 3, 2026"), (3, "link", "Canvas Tote", PRODUCT), (3, "text", "$7.50"))
+        self.assertTrue(self.keys(head, claim("e6", "e7", "e5"))[0].startswith(key("1234")))
+        # A day is no number.
+        dated = page((1, "item", ""), (2, "text", "Order 2026-11-03"), (2, "link", "Canvas Tote", PRODUCT), (2, "text", "$7.50"))
+        self.assertTrue(self.keys(dated, claim("e3", "e4", "e2"))[0].startswith(key("")))
+        # Two numbers for one order: which one it is cannot be known, so it is left out.
+        both = page((1, "item", ""), day, (2, "text", "Order #1234"), (2, "text", "Transaction 99887"), *tote)
+        self.assertEqual(self.read(both, True, claim("e6", "e7", "e2", order_number="e3")), ([], {"which_order": 1}))
+
+    def test_numbers_of_orders_laid_flat_go_with_their_own_day(self):
+        line = ((1, "link", "Canvas Tote", PRODUCT), (1, "text", "2 × $7.50"))
+        number, day = (lambda n: (1, "text", f"Order #{n}")), (1, "text", "Ordered Nov 3, 2026")
+        above, below, after = (number(1234), day), (day, number(1234)), (day, *line, number(1234), day, *line, number(1235))
+        for head, other in ((above, (number(1235), day)), (below, (day, number(1235)))):
+            flat = page(*head, *line, *other, *line)
+            at = [n for n, node in enumerate(flat.nodes) if node.text.startswith("Ordered")]
+            keys = self.keys(flat, claim("e3", "e4", f"e{at[0]}"), claim("e7", "e8", f"e{at[1]}", order_number="e1"))
+            self.assertEqual([one.split(":")[0] for one in keys], [_order_key(n, date(2026, 11, 3)) for n in ("1234", "1235")])
+        crowded = page(number(1234), number(9999), day, *line, number(1235), day, *line)
+        self.assertEqual(self.read(crowded, True, claim("e4", "e5", "e3"), claim("e8", "e9", "e7")), ([], {"which_order": 2}))
+        # Numbers under their orders cannot be told from numbers above the next one.
+        self.assertEqual(self.read(page(*after), True, claim("e2", "e3", "e1"), claim("e6", "e7", "e5")), ([], {"which_order": 2}))
+
+    def test_what_is_an_order_number_is_what_the_reader_in_use_says_it_is(self):
+        for pattern in (_NUMBER_LABEL, _NUMBER, _NUMBER_IN, _NUMBER_ALONE):
+            self.assertIn(f"/{pattern.pattern}/i", READ_HISTORY_JS)
 
 
 class UnderstandTest(unittest.TestCase):

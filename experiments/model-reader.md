@@ -4,7 +4,7 @@ Not in the pipeline. `persona/reading.py` still uses the rules reader (`persona/
 
 **One model has read made-up pages, once each.** Claude Opus 5.6 read 20 pages by the author of the readers and 10 by someone else, on 24 December 2026. No other model, no real page and no real account has been tried.
 
-**The short of it:** Claude understood 58 of the 59 purchases on these pages with every name hidden, and all 59 with names shown. The first checks kept 25 and 44 of them. The revised checks (25 December 2026) keep **50 and 58**, on the same saved replies, with nothing wrong stored. The reader in use finds 22.
+**The short of it:** Claude understood 58 of the 59 purchases on these pages with every name hidden, and all 59 with names shown. The first checks kept 25 and 44 of them. The checks as they are frozen now (25 December 2026) keep **28 and 58**, on the same saved replies, with nothing wrong stored. The reader in use finds 22. A version in between kept 50 with names hidden. A review showed that it stored a person's name when the model was wrong, so 22 of those were given up.
 
 ## How it works
 
@@ -23,7 +23,7 @@ A page ends as `found`, `empty`, `unsupported_layout`, `insufficient_evidence`, 
 | Sent | dates, amounts, labels and other common shop words | also the other words of the page |
 | Not sent | every other word, as `[3 words]` | what the page marks as personal, mail addresses, telephone numbers, long numbers |
 | A name nothing marks | cannot be sent | **is sent** |
-| A product the page does not mark | kept when its line says how many, or when several lines add up to what was paid | can be kept |
+| A product the page does not mark | cannot be kept: nobody could tell it from a person | can be kept |
 | Allowed for | any provider | a private provider only. `understand()` hides the names from any other, whatever it is asked, except on made-up pages |
 
 ### Who decides what
@@ -31,47 +31,58 @@ A page ends as `found`, `empty`, `unsupported_layout`, `insufficient_evidence`, 
 | The model | The code |
 | --- | --- |
 | what the page is | every part it points at is there, and holds what it is claimed as |
+| (its word on the order's number is not used) | the order's number, and so the key of a purchase, comes from the page alone |
 | what was bought, and what is a suggestion, a cancelled order or a person | nothing says it is a person, a suggestion or cancelled, and the model did not doubt it itself |
 | which price, day and count go with it | they stand in one line and one order, and no other price, day or count fits as well |
 | when it cannot tell | count and price come to what the page shows, and a price that could be for one or for all is refused |
 
-The code follows the parts the model points at. It does not look for purchases, and it asks no page for a product link, a label or a layout it knows. A product link or label still counts as evidence where there is one.
+The code follows the parts the model points at. It does not look for purchases.
 
-**With names hidden, a price beside a name is not enough.** Neither the model nor the code can then tell a thing from a person. One more sign is needed: the page marks it as a product, its line says how many were bought, or two lines or more add up to what was paid.
+**With names hidden, the page has to mark a product as one**, by its link or its label. A price, a count and a sum that comes out say that a line was paid for. They do not say what the words on it name: it can be who sold it. Neither the model nor the code can tell then, so the line is left out.
+
+**With names shown, the model has read the name**, and its word is taken unless the page says otherwise. Anything on the page that names the same words as a seller, a recipient or another person refuses the claim, in both views.
 
 ## Before and after
 
-The same 60 saved replies through the checks of commit `1986613` and the revised ones. No model was called. The prompt, the schema, the outline and the privacy filter are unchanged, so every request would be the same.
+The same 60 saved replies through three versions of the checks. No model was called. The prompt, the schema, the outline, the privacy filter, the pages, the answers and the scoring are the same for all.
 
-**Names hidden**
+| | First, `1986613` | Reviewed, `9ef45a3` | Frozen now |
+| --- | --- | --- | --- |
+| **Names hidden:** stored of 20 own / 10 outside / all | 25/38, 0/21, **25/59** | 30/38, 20/21, **50/59** | 28/38, 0/21, **28/59** |
+| Recall | 66%, 0%, **42%** | 79%, 95%, **85%** | 74%, 0%, **47%** |
+| Precision | 100% | 100% | 100% |
+| **Names shown:** stored of 20 own / 10 outside / all | 32/38, 12/21, **44/59** | 37/38, 21/21, **58/59** | 37/38, 21/21, **58/59** |
+| Recall | 84%, 57%, **75%** | 97%, 100%, **98%** | 97%, 100%, **98%** |
+| Precision | 100% | 100% | 100% |
+| False purchases, wrong prices, wrong quantities, duplicates, both views | 0 | 0 | 0 |
+| Private texts sent of 21, hidden / shown | 0 / 7 | 0 / 7 | 0 / 7 |
+| Private texts stored, both views | 0 | 0 | 0 |
+| Keys seen for the purchases of both views, when only the model's `order_number` changes | not counted | 522 for 108 | **86 for 86** |
 
-| Metric | Previous: 20 own / 10 outside / all | Revised: 20 own / 10 outside / all |
+With names hidden nothing is stored from the outside pages, so there is no precision to give there. These 30 pages were worked on with. They do not show how the reader does on a page it has not seen.
+
+## What the review of `9ef45a3` found
+
+Each was reproduced first by a test that failed on that commit (`ReviewedTest` in `tests/test_understand.py`).
+
+| | Before | Now |
 | --- | --- | --- |
-| Correct purchases stored | 25/38, 0/21, **25/59** | 30/38, 20/21, **50/59** |
-| Recall | 66%, 0%, **42%** | 79%, 95%, **85%** |
-| Precision | 100%, none stored, **100%** | 100%, 100%, **100%** |
-| False purchases, wrong prices, wrong quantities, duplicates | 0 | 0 |
-| Private texts sent | 0 | 0 |
-| Private texts stored | 0 | 0 |
+| **A person stored as a purchase.** A name in the place of a product, and "Sold by" that name elsewhere | stored in both views | refused in both views (`personal`), wherever on the page it is said, also when the name is on a product's link |
+| The same name with nothing said about it, beside `2 × $7.50` | stored in both views | names hidden: refused (`product_or_person`). **Names shown: still stored** when the model claims it |
+| **Sums that do not come out.** `2 × $7.50` with "Line total $18.00" or "Item total $18.00" | stored | refused (`does_not_add_up`). $15.00 is kept. Shipping, tax, discounts and an order's own total are not held against it. A subtotal has to be the sum of the order's lines, unless a line was left out |
+| **One purchase under several keys,** by what the model gives as the order's number | 3 keys in 3 reads | 1. The number is found by code, by the patterns of the reader in use, in the part of the page that holds just this order. If two numbers could be it the order is refused (`which_order`) |
 
-**Names shown** (a private provider only)
+**What it cost.** With names hidden, 22 purchases that were right and had been kept are left out: all 20 from the outside pages, and 2 on `sealed_wide_rows`. None of them was a person. But a line with a person's name, a count and a sum looks the same, and one wrong claim would store it. This puts back, for hidden names only, the rule that the page has to mark a product.
 
-| Metric | Previous: 20 own / 10 outside / all | Revised: 20 own / 10 outside / all |
-| --- | --- | --- |
-| Correct purchases stored | 32/38, 12/21, **44/59** | 37/38, 21/21, **58/59** |
-| Recall | 84%, 57%, **75%** | 97%, 100%, **98%** |
-| Precision | 100%, 100%, **100%** | 100%, 100%, **100%** |
-| False purchases, wrong prices, wrong quantities, duplicates | 0 | 0 |
-| Private texts sent | 4, 3, **7** | 4, 3, **7** |
-| Private texts stored | 0 | 0 |
+**Two wishes that cannot both be met with names hidden:** that a person beside a count is refused, and that `Canvas Tote` beside the same count is kept. The code sees no difference. Both are met when the page marks the product, or when a model may read the names.
 
-These 30 pages were worked on with, so the right-hand column shows what was fixed. It does not show how the reader does on a page it has not seen.
+**Four keys changed** against `9ef45a3`, on `receipt_lines` and `sealed_wide_rows`. The reader in use does not take a receipt's number, or a number inside a sentence, for an order's. The new reader now does the same, so both make one key. Nothing had been stored under the old ones.
 
-### Why right answers were refused before
+### Why right answers were refused by the first checks
 
 | Cause | Names hidden | Names shown | Now |
 | --- | --- | --- | --- |
-| The page had to mark a product with a link or a label the code knew | 30 | - | one of several signs |
+| The page had to mark a product with a link or a label the code knew | 30 | - | still so with names hidden, never with names shown |
 | Any number beside a price was a doubt, a count too (`2 × $7.50`) | 3 | 12 | the count is read, and has to agree |
 | A day in a row of its own did not count for the rows under it | - | 3 | it does, for a line with a count |
 
@@ -79,47 +90,46 @@ These 30 pages were worked on with, so the right-hand column shows what was fixe
 
 | Purchases | View | Why |
 | --- | --- | --- |
-| 8, on `timeline` (3), `bare_link_cards` (2), `sealed_marketplace` (2), `prism_records` (1) | hidden | `product_or_person`: a name and a price, no count, no mark, no lines that add up. A person's name on that line would look the same |
+| 30, on 12 pages, 21 of them on the outside pages | hidden | `product_or_person`: nothing on the page marks the name as a product's |
 | 1, on `sealed_wide_rows` | hidden | Claude did not claim it. It was not sure which price it was |
 | 1, the same one | shown | `one_or_all`: a bare `2` beside `$9.75`, and nothing says whether that is for one or for both |
 
-One wrong claim of Claude's is refused in both views, as before: `pr95_unrelated_parts`, `date_in_another_part`.
+One wrong claim of Claude's is refused in both views: `pr95_unrelated_parts`, `date_in_another_part`.
 
-**The 95% target is met with names shown and missed with names hidden.** Taking Claude's word for those 8 would give 58 of 59 (98%), and none of the 8 is a person. A model that is wrong once would then have a person's name stored for a price beside it. That was tried and left out.
+**The 95% target is met with names shown and far from met with names hidden.** It cannot be met safely with names hidden by any check on the parts of a page. It takes a model that may read the names, which means a private provider.
 
 ## When the model is wrong
 
 Code changed each saved reply one thing at a time, to every other part of its page, and claimed everything that was not bought and every person with every price and day. This is no model's work and says nothing of how DeepSeek, Kimi, GLM or any other does. `python scripts/compare_readers.py --wrong` prints it.
 
-| What is wrong | Tried, hidden / shown | Something wrong stored, hidden: previous → revised | Shown: previous → revised |
+| What is wrong | Tried, hidden / shown | Something wrong stored, hidden: `1986613` → `9ef45a3` → now | Shown |
 | --- | --- | --- | --- |
-| a part that is not there | 708 / 720 | 0 → 0 | 0 → 0 |
-| another part as the price | 1,288 / 1,306 | 0 → 0 | 2 → 0 |
-| another part as the date | 1,288 / 1,306 | 8 → 0 | 14 → 0 |
-| another part as the quantity, or none | 1,347 / 1,366 | 66 → 0 | 156 → 0 |
-| another part as the product | 1,288 / 1,306 | **0 → 4** | 18 → 9 |
-| one purchase twice | 59 / 60 | 0 → 0 | 0 → 0 |
-| what was not bought: suggested, wished for, cancelled | 1,436 / 1,436 | 32 → 0 | 44 → 0 |
-| a person | 1,764 / 1,764 | 0 → 0 | 37 → 2 |
-| every text on the page | 30 / 30 | 2 → 0 | 6 → 1 |
-| **all** | 9,208 / 9,294 | **108 → 4** | **277 → 12** |
+| a part that is not there | 708 / 720 | 0 → 0 → 0 | 0 → 0 → 0 |
+| another part as the price | 1,288 / 1,306 | 0 → 0 → 0 | 2 → 0 → 0 |
+| another part as the date | 1,288 / 1,306 | 8 → 0 → 0 | 14 → 0 → 0 |
+| another part as the quantity, or none | 1,347 / 1,366 | 66 → 0 → 0 | 156 → 0 → 0 |
+| another part as the product | 1,288 / 1,306 | 0 → 4 → 0 | 18 → 9 → 9 |
+| one purchase twice | 59 / 60 | 0 → 0 → 0 | 0 → 0 → 0 |
+| what was not bought: suggested, wished for, cancelled | 1,436 / 1,436 | 32 → 0 → 0 | 44 → 0 → 0 |
+| a person | 1,764 / 1,764 | 0 → 0 → 0 | 37 → 2 → 2 |
+| every text on the page | 30 / 30 | 2 → 0 → 0 | 6 → 1 → 1 |
+| **all** | 9,208 / 9,294 | **108 → 4 → 0** | **277 → 12 → 12** |
 
-- **Another text as the product** is the one place that got worse. What comes through is a wrong text of the right line, with the right price and day: `Album download` in place of the album. None is a person.
-- **A person** gets through with names shown only, on one page (`pr95_recipient`), when the model reads the name and still calls it a product.
-- **Tested apart from this:** replies that are not JSON or of another shape, and a page that tells the model to report a watch. Nothing is stored from either.
-- **Random claims** found a hole the list above had missed: a model that points at a whole block as the date got round the check that a day and a product stand together. The first checks had it too. It is closed, and the list now tries whole blocks. After that, 140,000 random replies with names hidden stored nothing wrong.
+- **With names shown, 12 still get through.** Nine are a wrong text of the right line, with the right price and day, such as `Album download` in place of the album. Three are one person on one page (`pr95_recipient`), whom nothing marks, when the model reads the name and still calls it a product.
+- **These answers did not find what the review found.** They change what the model says and not the page, and no page here names a seller twice, shows a sum that is wrong, or was read with another order number. Those are held by tests of their own now.
+- **Tested apart from this:** replies that are not JSON or of another shape, a page that tells the model to report a watch, and random claims. With names hidden nothing wrong was stored from 60,000 of those.
 
-**What no check can know:** a person's name that nothing marks, on a line that says `Qty: 1`. With names hidden a model that claims it gets it stored. Two of the test pages of PR 95 are built that way, and the first checks refused them. A test writes this down (`test_what_no_check_can_know_is_written_down_here`).
+**What no check can know:** with names shown, a person whom nothing marks, whom the model reads and still calls a product. The code has no word against it. Asking for the page's mark there too would leave 28 of the 58 purchases. A test writes this down (`test_what_no_check_can_know_is_written_down_here`).
 
 ## How large it is
 
 | Lines of code, without comments | Before | Now |
 | --- | --- | --- |
 | `persona/observe.py` (the outline and the filter) | 208 | 208 |
-| `persona/understand.py` (the prompt and the checks) | 267 | 370 |
+| `persona/understand.py` (the prompt and the checks) | 267 | 446 (370 at `9ef45a3`) |
 | `persona/reader_trial.py`, `scripts/compare_readers.py` (the trial) | 506 | 486 |
 
-**The checks got longer, not shorter.** The rules for how a page has to be built went: a product link or label, no number beside a price, a day in the same block. What came is the arithmetic, the count, and one rule for pages with no blocks. Each check was switched off in turn on the saved replies and the wrong answers. Lists of words that changed nothing were merged or dropped, and every check left has a test that fails without it. There is nothing in it about a shop. The simple reader and the simulated model of the trial were removed: the saved replies do their work better.
+**The checks got longer, not shorter.** What came is the arithmetic, the count, the search for who else has the name, the order's number, and one rule for pages with no blocks. Each rule was broken on purpose, and a test fails for every one. There is nothing in it about a shop. The simple reader and the simulated model of the trial were removed: the saved replies do their work better.
 
 The words the checks know are English. A page in another language is read by its numbers and its layout, and more of it is refused.
 
@@ -147,7 +157,7 @@ One read of 30 small, clean pages by one model does not show how steady the answ
 
 ### Next: new pages by someone else
 
-The revised reader is held by a test (`READER` in `tests/test_understand.py`) and is committed before any new page is seen. The next pages should come from someone else again, by the same brief, and hold what these do not: names on lines with a count, more sellers and gifts, prices with no word to them, other languages and currencies, and pages of 50 orders or more. They are scored once, as they come. A real read of them needs a founder's word.
+The revised reader is held by a test (`READER` in `tests/test_understand.py`) and is committed before any new page is seen. The next pages should come from someone else again, by the same brief, and hold what these do not: names on lines with a count, sellers and recipients who are named twice, sums that do not come out, order numbers, prices with no word to them, other languages and currencies, and pages of 50 orders or more. They are scored once, as they come. A real read of them needs a founder's word.
 
 ### Cost
 
@@ -164,13 +174,13 @@ modal run deploy/reader_trial.py --spend 1            # real calls, at most $1: 
 
 `deploy/reader_trial.py` is an app of its own with no schedule, and is never deployed. The key stays in the Modal secret `persona`. The day's spend total is the pipeline's own. Before each call the most it can cost is set aside, and a call that might not fit is not made, so neither the run's limit nor the day's cap is passed. That needs a provider whose replies are held to a length: today Anthropic.
 
-Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of the purchases stored. The saved replies meet each of them once with the revised checks, on pages these were worked on with. New pages by someone else have to show it, over three repeats.
+Worth going on to a real account when, over three repeats: no false purchase and no private text sent with names hidden, precision of 98% or more, and at least 80% of the purchases stored. The saved replies do not: with names hidden 47% are stored. With names shown, on a private provider, they meet all but the first, because names are sent. A founder has to say which of the two is wanted before a real account is worth its cost.
 
 ## What a founder has to decide first
 
 `AGENTS.md` wants a private provider for a person's own data. `CLAUDE.md` rule 21 and `models.toml` send it to Anthropic, which `persona/models.py` lists as not private. Until that is settled, this reader sends a real page only with names hidden, whoever the provider is.
 
-The choice now has a price that can be seen: 50 of 59 purchases with names hidden, which any provider may be sent, and 58 of 59 with names shown, which only a private one may. Of the providers in `persona/models.py` that is Tinfoil. No model there has read these pages yet. What is stored afterwards is another matter: the trait maker is sent the names of purchases, as it is today.
+The choice now has a price that can be seen: 28 of 59 purchases with names hidden, which any provider may be sent, and 58 of 59 with names shown, which only a private one may. Of the providers in `persona/models.py` that is Tinfoil. No model there has read these pages yet. What is stored afterwards is another matter: the trait maker is sent the names of purchases, as it is today.
 
 ## Plan for one authorized account on Kernel
 

@@ -23,8 +23,9 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
+from decimal import Decimal
 from typing import Iterable
 from urllib.parse import urljoin
 
@@ -120,6 +121,9 @@ _PER_UNIT = re.compile(r"\b(?:price|each|now|ea)\b|/ ?unit|per unit|\d ?(?:[x×@
 _COUNT = re.compile(r"\b(?:qty|quantity|units?|copies)\b\W*(\d{1,3})\b|\b(\d{1,3}) ?(?:[x×@]|at) ?¤|¤ ?[x×] ?(\d{1,3})\b", re.I)
 _NOT_A_COUNT = re.compile(r"\b(?:size|model|number|no|sku|pack|points|rating)\b|#", re.I)
 _NOT_AN_ITEMS = re.compile(r"\b(?:total|subtotal|tax|shipping|saved?|saving|discount|refund(?:ed)?|list price|original|was|balance|points)\b", re.I)
+_TOTAL = re.compile(r"\b(?:sub)?total\b|\bamount\b", re.I)
+_SUBTOTAL = re.compile(r"\bsubtotal\b|\bitems?(?:\(s\))? total\b", re.I)  # what the lines of an order come to
+_EXTRA = re.compile(r"\b(?:tax|vat|shipping|delivery|postage|fees?|tip|saved?|savings?|discount|refund(?:ed)?|list price|original|was|balance|points|credit)\b", re.I)
 _ORDERED = re.compile(r"order|placed|purchas|bought|paid", re.I)
 _OTHER_DAY = re.compile(r"deliver|arriv|ship|sent|return|refund|expect|estimat|renew|expire|until|since|cancel", re.I)
 _NOT_BOUGHT = re.compile(
@@ -127,18 +131,29 @@ _NOT_BOUGHT = re.compile(
     r"|\b(?:cart|basket|cancell?ed)\b", re.I,
 )  # fmt: skip
 _SOMEONE = re.compile(r"(?:\w+ )?(?:by|from)\b|(?:seller|merchant)\b", re.I)
+_CALLS = r"(?:(?<!inspired )\bby|\bfrom|\b(?:seller|merchant|vendor|recipient|customer|buyer|hello|hi|dear|welcome(?: back)?)(?: name)?)\W{0,3}"
+_SELLER_PATH = re.compile(r"/(?:seller|merchant|vendor)s?/", re.I)
 _NOTHING = re.compile(r"\b(?:no|not|nothing|empty|haven['’]t|don['’]t)\b", re.I)
 _PRODUCT_LABEL = re.compile(r"(?:product|item|article|description|bought|purchased)s?\b", re.I)
 _PRODUCT_PATH = re.compile(r"/(?:products?|items?)/[^/]", re.I)
+# An order's number is what READ_HISTORY_JS takes for one, so that both readers make one key.
+_NUMBER_LABEL = re.compile(r"^(?:order|purchase|transaction|confirmation)(?: ?(?:number|no\.?|id|#))? ?[:#]?$", re.I)
+_NUMBER = re.compile(r"^#? ?([a-z0-9][a-z0-9-]{3,39})$", re.I)
+_NUMBER_IN = re.compile(r"^(?:order|purchase|transaction|confirmation) ?(?:number|no\.?|id|#)? ?[:#]? ?#?([a-z0-9][a-z0-9-]{3,39})$", re.I)
+_NUMBER_ALONE = re.compile(r"^# ?([a-z0-9-]{3,39})$", re.I)
 _BLOCKS = ("section", "article", "aside", "item")  # parts of a page that stand on their own
 
 
-def _term(page: Page, at: int) -> str:
-    """What a part is called: its label, and the words right before it when they end in a colon
-    or are all common ones, as Subtotal before an amount is."""
+def _before(page: Page, at: int) -> str:
     beside = page.children[page.nodes[at].parent] if at else [0]
-    before = page.text(beside[beside.index(at) - 1]).strip() if beside.index(at) else ""
-    if not (before.endswith(":") or before and all(word.casefold() in WORDS for word in before.split())):
+    return page.text(beside[beside.index(at) - 1]).strip() if beside.index(at) else ""
+
+
+def _term(page: Page, at: int) -> str:
+    """What a part is called: its label, and the words right before it when they end in a colon,
+    are all common ones, as Shipping before an amount is, or are the name of a total."""
+    before = _before(page, at)
+    if not (before.endswith((":", " total", " amount")) or before and all(word.casefold() in WORDS for word in before.split())):
         before = ""
     return f"{before} {page.nodes[at].label}".strip()
 
@@ -160,9 +175,16 @@ def _amount(page: Page, at: int) -> str | None:
     return found[0].strip()
 
 
-def _cents(amount: str) -> int:
-    whole, small = re.fullmatch(r"\D*(\d[\d.,]*?)(?:[.,](\d{2}))?\D*", amount).groups()
-    return int(re.sub(r"\D", "", whole)) * 100 + int(small or 0)
+def _money(amount: str) -> tuple[str, Decimal]:
+    """The currency of an amount as it is written, and its value. A last group of three digits
+    is thousands, but for 0.125."""
+    number = re.search(r"\d[\d.,]*", amount).group().rstrip(".,")
+    last = re.search(r"[.,](\d+)$", number)
+    if last and (len(last.group(1)) != 3 or last.start() == 1 and number[0] == "0"):
+        number = f"{re.sub(r'[.,]', '', number[: last.start()])}.{last.group(1)}"
+    else:
+        number = re.sub(r"[.,]", "", number)
+    return re.sub(r"[\d.,\s]", "", amount).upper(), Decimal(number)
 
 
 def _counts(page: Page, at: int) -> set[int]:
@@ -196,14 +218,19 @@ def _apart(page: Page, one: int, other: int, roles: tuple[str, ...]) -> bool:
 
 
 def _of_a_person(page: Page, at: int, known: tuple[str, ...]) -> bool:
-    """Whether anything says that a part names somebody: the page there, the page in another
-    place that is about a person, or the caller."""
-    name = page.text(at).casefold()
-    return bool(
-        personal(page, at) or _SOMEONE.match(name) or _SOMEONE.match(_term(page, at))
-        or any(text.strip() and text.casefold() in name for text in known)
-        or any(name in page.text(other).casefold() for other in page.leaves(0) if other != at and personal(page, other))
-    )  # fmt: skip
+    """Whether anything says that a part names somebody: the page there, the page in any other
+    place, or the caller. It is asked of the page and not of the model."""
+    name = page.text(at).strip()
+    if personal(page, at) or any(text.strip() and text.casefold() in name.casefold() for text in known):
+        return True
+    called, whole = (re.compile(rf"{words}{re.escape(name)}(?!\w)", re.I) for words in (_CALLS, r"(?<!\w)"))
+    for other, node in enumerate(page.nodes):
+        if called.search(f"{_before(page, other)} {node.label} {node.text}"):
+            return True
+        about = personal(page, other) or _SELLER_PATH.search(node.href) or _SOMEONE.match(node.text) and not _NOT_BOUGHT.search(node.text)
+        if about and whole.search(node.text):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -212,7 +239,6 @@ class _Claim:
     price: int
     date: int
     quantity: int | None
-    order_number: int | None
 
 
 @dataclass(frozen=True)
@@ -223,8 +249,10 @@ class _Item:
     name: str
     price: str
     quantity: int
+    line: list[int]  # the parts of the page that are about this one item
+    order: str  # the number of its order, or nothing
     for_one: bool  # its price is known to be of one, and not of all that were bought
-    backed: bool  # the page marks it as a product, or says how many there were
+    marked: bool  # the page itself says that the name is a product's
 
 
 def _line(page: Page, claim: _Claim, products: set[int]) -> list[int]:
@@ -270,46 +298,68 @@ def _quantity(page: Page, claim: _Claim, line: list[int]) -> int | None:
     return next(iter(said), None)
 
 
-def _unit_price(page: Page, at: int, line: list[int], count: int) -> tuple[str, bool]:
+def _unit_price(page: Page, claim: _Claim, line: list[int], count: int, days: dict[int, date]) -> tuple[str, bool]:
     """The price of one, as the page shows it, or its total shared out when the page says that
     the amount is the total of so many. And whether that is sure: the page has to say that a
     price is for each of several, or show what they come to."""
+    at = claim.price
     amount, says = _amount(page, at), _says(page, at)
     if amount is None or any(page.nodes[part].struck for part in (*page.path(at), *page.leaves(at))):
         raise Refused("not_an_items_price")
-    cents, each = _cents(amount), bool(_PER_UNIT.search(says))
+    (sign, value), each = _money(amount), bool(_PER_UNIT.search(says))
     if not each and _counts(page, at) == {count} and re.search(r"\btotal\b", says, re.I):
-        if cents % count:
+        if value * 100 % count:
             raise Refused("does_not_add_up")
-        cents, point = cents // count, "," if re.search(r",\d{2}\b(?![.,]\d)", amount) else "."
-        return re.sub(r"\d[\d.,]*", f"{cents // 100}{point}{cents % 100:02d}", amount, count=1), True
+        one = f"{value / count:.2f}".replace(".", "," if re.search(r",\d{2}\b(?![.,]\d)", amount) else ".")
+        return re.sub(r"\d[\d.,]*", one, amount, count=1), True
     if _NOT_AN_ITEMS.search(says):
         raise Refused("not_an_items_price")
-    others = {other: _cents(shown) for other in line if other not in page.leaves(at) and (shown := _amount(page, other))}
-    rivals = [
-        other for other, value in others.items()
-        if value not in (cents, cents * count) and not page.nodes[other].struck and not _NOT_AN_ITEMS.search(_says(page, other))
-    ]  # fmt: skip
-    if rivals and (not each or any(_PER_UNIT.search(_says(page, other)) for other in rivals)):
+    others = {
+        other: (_says(page, other), _money(shown))
+        for other in line if other not in page.leaves(at) and (shown := _amount(page, other)) and not page.nodes[other].struck
+    }  # fmt: skip
+    comes_to = sign, value * count
+    fits = {(sign, value)} | _with_extras(comes_to, others.values())
+    rivals = {other: words for other, (words, money) in others.items() if money not in fits and not _EXTRA.search(words)}
+    if any(not _TOTAL.search(words) and (not each or _PER_UNIT.search(words)) for words in rivals.values()):
         raise Refused("which_price")
-    # An amount with no word to it, right beside a price and its count, is what they come to.
-    if any(_says(page, other).strip() == "¤" and page.nodes[other].parent == page.nodes[at].parent for other in rivals):
-        raise Refused("does_not_add_up")
-    return amount, count == 1 or each or cents * count in others.values()
+    # What a line comes to has to be its price times its count. An amount is of the line when it
+    # says so, when it stands with no word to it right beside the price, or when the line is a
+    # part of the page of its own, with no day in it that would make it the whole order.
+    whole = line == page.leaves(page.meet(claim.product, at))
+    alone = whole and not any(part in days for part in line)
+    for other, words in rivals.items():
+        of_the_line = whole and re.search(r"\b(?:line|item|product)\b", words, re.I)
+        beside = words.strip() == "¤" and page.nodes[other].parent == page.nodes[at].parent
+        if of_the_line or beside or alone and not re.search(r"\b(?:order|grand)\b", words, re.I):
+            raise Refused("does_not_add_up")
+    return amount, count == 1 or each or comes_to in [money for _words, money in others.values()]
 
 
-def _ordered_on(page: Page, claim: _Claim, day: date | None, days: dict[int, date], products: set[int], counted: bool) -> list[int]:
+def _with_extras(money: tuple[str, Decimal], shown: Iterable[tuple[str, tuple[str, Decimal]]]) -> set[tuple[str, Decimal]]:
+    """What a sum can also come to with the shipping, tax and discounts that are shown."""
+    extras, fits = [there for words, there in shown if _EXTRA.search(words) and there[0] == money[0]], {money}
+    for _sign, extra in extras if len(extras) <= 6 else ():
+        fits |= {(sign, value + way * extra) for sign, value in fits for way in (1, -1)}
+    return fits
+
+
+def _heads(page: Page, around: int, at: int, days: dict[int, date]) -> list[int]:
+    """The days in a part of the page that could be an order's as well as the one at `at` could.
+    When that one says that it is an order's, only others that say so too."""
+    named = _ORDERED.search(_says(page, at))
+    return [other for other in page.leaves(around) if other in days and (not named or _ORDERED.search(_says(page, other)))]
+
+
+def _ordered_on(page: Page, claim: _Claim, days: dict[int, date], products: set[int], counted: bool) -> list[int]:
     """The parts that are about the order, when the claimed day is this order's day. days are the
     days the page shows that can be an order's."""
-    if day is None:
-        raise Refused("not_an_order_date")
-    product, order = claim.product, page.meet(claim.product, claim.date)
+    product, order, day = claim.product, page.meet(claim.product, claim.date), days[claim.date]
     if _apart(page, product, claim.date, _BLOCKS):
         raise Refused("date_in_another_part")
-    parts, named = page.leaves(order), bool(_ORDERED.search(_says(page, claim.date)))
-    heads = [at for at in parts if at in days and (not named or _ORDERED.search(_says(page, at)))]
+    parts, heads = page.leaves(order), _heads(page, order, claim.date, days)
     rivals = [at for at in heads if days[at] != day]
-    if not named and any(_ORDERED.search(_says(page, at)) for at in rivals):
+    if not _ORDERED.search(_says(page, claim.date)) and any(_ORDERED.search(_says(page, at)) for at in rivals):
         raise Refused("which_date")
     loose = (
         "which_date" if rivals else "only_the_page_in_common" if order == 0
@@ -328,6 +378,50 @@ def _ordered_on(page: Page, claim: _Claim, day: date | None, days: dict[int, dat
     return [at for at in parts if above[-1] <= at < below]
 
 
+def _numbers(page: Page, around: Iterable[int]) -> dict[int, str]:
+    """The order numbers that parts of the page show, by the rules of the reader in use."""
+    found = {}
+    for at in around:
+        text = page.text(at).strip()
+        called = _NUMBER_LABEL.match(_before(page, at)) or _NUMBER_LABEL.match(page.nodes[at].label)
+        match = _NUMBER_IN.match(text) or _NUMBER_ALONE.match(text) or (_NUMBER.match(text) if called else None)
+        if match and re.search(r"\d", match.group(1)) and not DATE.search(text):
+            found[at] = match.group(1).casefold()
+    return found
+
+
+def _order_number(page: Page, claim: _Claim, days: dict[int, date]) -> str:
+    """The number the page gives the order of a claim, or nothing. The model is not asked: what
+    it points at may change from one read to the next, and the key of a purchase may not."""
+    order = page.meet(claim.product, claim.date)
+    heads, parts = _heads(page, order, claim.date, days), page.leaves(order)
+    if heads == [claim.date]:
+        # This part holds one order. Its number is in it, or in a part around it that adds no
+        # other day and no other line.
+        for around in page.path(order):
+            more = set(page.leaves(around)) - set(parts)
+            if any(DATE.search(page.text(at)) or _amount(page, at) and not _TOTAL.search(_says(page, at)) for at in more):
+                break
+            if found := set(_numbers(page, page.leaves(around)).values()):
+                if len(found) > 1:
+                    raise Refused("which_order")
+                return found.pop()
+        return ""
+    # Orders laid flat: a number goes with the day that no amount stands between. Every order
+    # has to have just one, or which is whose cannot be told.
+    numbers, amounts = _numbers(page, parts), [at for at in parts if AMOUNT.search(page.text(at))]
+    if not numbers:
+        return ""
+
+    def between(head: int) -> tuple[int, int]:
+        return max((at for at in amounts if at < head), default=-1), min((at for at in amounts if at > head), default=len(page.nodes))
+
+    places = {place: {number for at, number in numbers.items() if place[0] < at < place[1]} for place in map(between, heads)}
+    if any(len(found) != 1 for found in places.values()):
+        raise Refused("which_order")
+    return next(iter(places[between(claim.date)]))
+
+
 def _titles(page: Page, at: int) -> Iterable[str]:
     """The labels and the nearest headings a part stands under."""
     for inner, outer in zip(page.path(at), page.path(at)[1:]):
@@ -336,7 +430,7 @@ def _titles(page: Page, at: int) -> Iterable[str]:
         yield next((page.text(up) for up in reversed(beside[: beside.index(inner)]) if page.nodes[up].role == "heading"), "")
 
 
-def _check(page: Page, claim: _Claim, day: date | None, days: dict[int, date], products: set[int], known: tuple[str, ...]) -> _Item:
+def _check(page: Page, claim: _Claim, days: dict[int, date], products: set[int], known: tuple[str, ...]) -> _Item:
     """The item of a claim that the page speaks for and not against. Raises Refused. It knows no
     layout and finds nothing: it follows the parts the model pointed at. products are all the
     parts the model takes for products."""
@@ -347,26 +441,40 @@ def _check(page: Page, claim: _Claim, day: date | None, days: dict[int, date], p
         raise Refused("personal")
     if {claim.price, claim.date} & set(page.path(product)):
         raise Refused("holds_the_product")  # a part of the page around it says nothing of where they stand
+    # The day itself, when the model points at a part that holds it with its words.
+    claim = replace(claim, date=next((at for at in page.leaves(claim.date) if DATE.search(page.text(at))), claim.date))
     line = _line(page, claim, products)
     if not set(page.leaves(claim.price)) <= set(line):
         raise Refused("which_price")
     count = _quantity(page, claim, line)
-    price, for_one = _unit_price(page, claim.price, line, count or 1)
-    order = _ordered_on(page, claim, day, days, products, count is not None)
+    price, for_one = _unit_price(page, claim, line, count or 1, days)
+    if claim.date not in days:
+        raise Refused("not_an_order_date")
+    order = _ordered_on(page, claim, days, products, count is not None)
 
     words = [page.text(at) for at in {*line, *order} if at not in page.leaves(product) and page.nodes[at].role not in ("link", "button")]
     if any(page.nodes[up].role == "aside" for up in page.path(product)) or any(map(_NOT_BOUGHT.search, (*_titles(page, product), *words))):
         raise Refused("not_bought")
-    return _Item(claim, name, price, count or 1, for_one, _marked(page, product) or count is not None)
+    return _Item(claim, name, price, count or 1, line, _order_number(page, claim, days), for_one, _marked(page, product))
 
 
-def _adds_up(page: Page, items: list[_Item]) -> bool:
-    """Whether the page shows the sum of all the items of one order."""
-    order = items[0].claim.date
+def _adds_up(page: Page, items: list[_Item]) -> bool | None:
+    """Whether the page shows what the items of one order come to. None when it shows a subtotal
+    that they do not come to, and no line that was left out of them."""
+    order, lines = items[0].claim.date, {at for item in items for at in item.line}
     for item in items:
         order = page.meet(order, item.claim.product)
-    total = sum(_cents(item.price) * item.quantity for item in items)
-    return any((shown := _amount(page, at)) and _cents(shown) == total for at in page.leaves(order))
+    money = [_money(item.price) for item in items]
+    shown = {at: (_says(page, at), _money(amount)) for at in page.leaves(order) if (amount := _amount(page, at))}
+    total = money[0][0], sum(value * item.quantity for (_sign, value), item in zip(money, items))
+    if len({sign for sign, _value in money}) > 1:
+        return False
+    if any(there == total for _words, there in shown.values()):
+        return True
+    fits = _with_extras(total, shown.values())
+    against = any(there not in fits for words, there in shown.values() if _SUBTOTAL.search(words) and not _EXTRA.search(words))
+    left_out = any(at not in lines and not (_TOTAL.search(words) or _EXTRA.search(words) or _ORDERED.search(words)) for at, (words, _there) in shown.items())
+    return None if against and not left_out else False
 
 
 def _part(page: Page, ref: object) -> int:
@@ -396,8 +504,8 @@ def check_reply(reply: object, page: Page, address: str, today: date, names: boo
         try:
             if not isinstance(claim, dict) or claim.get("type") not in ACTIVITIES:
                 raise Refused("not_an_observation")
-            optional = [None if claim.get(name) is None else _part(page, claim[name]) for name in ("quantity", "order_number")]
-            parsed.append(_Claim(*(_part(page, claim.get(name)) for name in ("product", "price", "date")), *optional))
+            quantity = None if claim.get("quantity") is None else _part(page, claim["quantity"])
+            parsed.append(_Claim(*(_part(page, claim.get(name)) for name in ("product", "price", "date")), quantity))
         except Refused as refused:
             reading.refused[str(refused)] += 1
 
@@ -407,7 +515,7 @@ def check_reply(reply: object, page: Page, address: str, today: date, names: boo
 
     days = {at: day for at in page.leaves(0) if (day := order_day(at))}
     products = {claim.product for claim in parsed}
-    items: dict[int, list[_Item]] = {}  # the part with the order's day -> what was bought then
+    items: dict[tuple[int, str], list[_Item]] = {}  # an order's day and number -> what was bought
     taken: set[int] = set()
     for claim in parsed:
         try:
@@ -415,36 +523,33 @@ def check_reply(reply: object, page: Page, address: str, today: date, names: boo
                 raise Refused("claimed_twice")
             if f"e{claim.product}" in doubted:
                 raise Refused("in_doubt")  # the model itself is not sure of it, or set it aside
-            item = _check(page, claim, order_day(claim.date), days, products, known)
-            items.setdefault(claim.date, []).append(item)
+            item = _check(page, claim, days, products, known)
+            items.setdefault((item.claim.date, item.order), []).append(item)
             taken.update((claim.product, claim.price))
         except Refused as refused:
             reading.refused[str(refused)] += 1
 
-    orders: dict[int, tuple[str, list[ListedItem]]] = {}
-    for at, bought in items.items():
-        # The model could not read a hidden name, and a price beside it does not tell a thing
-        # from a person. The page has to: things are counted, and several lines add up to what
-        # was paid. One line that equals the total says nothing its price did not.
+    listed: list[ListedOrder] = []
+    for (at, number), bought in sorted(items.items()):  # as the page has them, however the model does
+        # The model could not read a hidden name. That it stands on a line that was paid for, is
+        # counted and adds up says nothing of what it names: it can be who sold it. So the page
+        # has to say that it is a product.
         adds_up, kept = _adds_up(page, bought), []
-        for item in bought:
-            if not (item.for_one or adds_up):
+        for item in sorted(bought, key=lambda item: item.claim.product):
+            if adds_up is None:
+                reading.refused["does_not_add_up"] += 1
+            elif not (item.for_one or adds_up):
                 reading.refused["one_or_all"] += 1
-            elif not (names or item.backed or adds_up and len(bought) > 1):
+            elif not (names or item.marked):
                 reading.refused["product_or_person"] += 1
             else:
-                kept.append(item)
-        number = ""
-        for claim in (item.claim for item in kept):
-            if claim.order_number is not None and page.meet(claim.order_number, claim.product) != 0:
-                number = next((w for w in reversed(re.findall(r"[\w-]+", page.text(claim.order_number))) if any(c.isdigit() for c in w)), "")
+                kept.append(ListedItem((item.name,), (item.price,), item.quantity))
         if kept:
-            orders[at] = number.casefold(), [ListedItem((item.name,), (item.price,), item.quantity) for item in kept]
+            listed.append(ListedOrder(_order_key(number, days[at]), bool(number), days[at], tuple(kept)))
 
     # The events are made by the code that makes them for the reader in use, from a listing
     # in which every item is right. So the keys are its keys.
-    listed = tuple(ListedOrder(_order_key(number, order_day(at)), bool(number), order_day(at), tuple(held)) for at, (number, held) in orders.items())
-    listing = Listing("orders", listed)
+    listing = Listing("orders", tuple(listed))
     echo = [
         {"order": o, "item": i, "name": item.names[0], "price": item.prices[0]}
         for o, order in enumerate(listed, start=1) for i, item in enumerate(order.items, start=1)
