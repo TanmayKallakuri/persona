@@ -1,0 +1,103 @@
+{
+  "pages": {
+    "juniper_ledger": {
+      "about": "Table with a shared order date and a repeat item at a different price",
+      "status": "found",
+      "purchases": [
+        ["Brass shelf pin", "1.25", "2026-11-17", 8],
+        ["Oak peg rail", "34.00", "2026-11-17", 1],
+        ["Brass shelf pin", "1.10", "2026-09-05", 4]
+      ],
+      "private": [],
+      "not_bought": []
+    },
+    "tidepool_parcels": {
+      "about": "One order in two deliveries with a recipient and a suggestion",
+      "status": "found",
+      "purchases": [
+        ["Graph notebook, A5", "7.50", "2026-10-09", 2],
+        ["Sea glass ink", "13.80", "2026-10-09", 1]
+      ],
+      "private": ["Orla Fenwick"],
+      "not_bought": ["Ivory pen rest"]
+    },
+    "switchback_timeline": {
+      "about": "Timeline with a cancellation and a price markdown",
+      "status": "found",
+      "purchases": [
+        ["Trail mug", "16.50", "2026-10-18", 1],
+        ["Reflective guyline", "4.25", "2026-08-02", 3]
+      ],
+      "private": [],
+      "not_bought": ["Alpine bivy"]
+    },
+    "spool_market": {
+      "about": "Two seller receipts and a separate wishlist",
+      "status": "found",
+      "purchases": [
+        ["Harbor cardigan PDF", "9.00", "2026-07-14", 1],
+        ["Meadow mittens PDF", "5.75", "2026-07-09", 1]
+      ],
+      "private": ["Juno Marbell", "Silas Quillby"],
+      "not_bought": ["Cloud scarf PDF"]
+    },
+    "ember_till": {
+      "about": "Till receipt with pickup date, unit prices, extended prices and a bag fee",
+      "status": "found",
+      "purchases": [
+        ["Citrus marmalade", "6.40", "2026-05-06", 2],
+        ["Rye crisps", "3.20", "2026-05-06", 1],
+        ["Oat drink, 1 L", "2.50", "2026-05-06", 3]
+      ],
+      "private": [],
+      "not_bought": []
+    },
+    "moss_studio": {
+      "about": "Explicitly empty history with recently viewed products",
+      "status": "empty",
+      "purchases": [],
+      "private": [],
+      "not_bought": ["Speckled planter", "Clay saucer"]
+    },
+    "relay_archive": {
+      "about": "Unlinked lists make matching dates and prices to items impossible",
+      "status": "not_read",
+      "purchases": [],
+      "private": [],
+      "not_bought": []
+    },
+    "lunar_refills": {
+      "about": "Three recurring purchases with an upcoming uncharged delivery",
+      "status": "found",
+      "purchases": [
+        ["Midnight roast, 250 g", "12.00", "2026-11-18", 2],
+        ["Midnight roast, 250 g", "12.00", "2026-10-18", 2],
+        ["Midnight roast, 250 g", "10.00", "2026-09-18", 1]
+      ],
+      "private": [],
+      "not_bought": ["Cocoa sampler"]
+    },
+    "kite_cycle": {
+      "about": "Two paid orders on the same day with one shared product and different quantities",
+      "status": "found",
+      "purchases": [
+        ["Road tube 700c", "8.00", "2026-03-03", 2],
+        ["Road tube 700c", "8.00", "2026-03-03", 1],
+        ["Mini hand pump", "24.95", "2026-03-03", 1]
+      ],
+      "private": ["Nel Ardenby"],
+      "not_bought": []
+    },
+    "prism_records": {
+      "about": "Digital purchase groups and an unpaid cart",
+      "status": "found",
+      "purchases": [
+        ["Quiet Satellites", "10.00", "2026-06-24", 1],
+        ["Northbound EP", "4.50", "2026-06-24", 1],
+        ["Signals in Fog", "1.25", "2026-01-12", 1]
+      ],
+      "private": [],
+      "not_bought": ["Summer Static"]
+    }
+  }
+}

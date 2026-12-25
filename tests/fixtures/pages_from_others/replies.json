@@ -1,0 +1,166 @@
+{
+ "model": "claude-opus-5-6",
+ "note": "Real replies to the pages someone else made up, 24 December 2026, one read of each. They hold nobody's data.",
+ "replies": [
+  {
+   "page": "juniper_ledger",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e15\",\"date\":\"e12\",\"quantity\":\"e14\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e18\",\"price\":\"e20\",\"date\":\"e12\",\"quantity\":\"e19\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e25\",\"price\":\"e27\",\"date\":\"e24\",\"quantity\":\"e26\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2043,
+   "tokens_out": 173,
+   "seconds": 1.96
+  },
+  {
+   "page": "tidepool_parcels",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e8\",\"date\":\"e3\",\"quantity\":\"e8\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e12\",\"date\":\"e3\",\"quantity\":\"e12\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e17\",\"why\":\"suggested\"},{\"part\":\"e4\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1926,
+   "tokens_out": 368,
+   "seconds": 3.61
+  },
+  {
+   "page": "switchback_timeline",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e17\",\"date\":\"e11\",\"quantity\":\"e15\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e21\",\"price\":\"e22\",\"date\":\"e19\",\"quantity\":\"e22\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e7\",\"why\":\"cancelled\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1961,
+   "tokens_out": 317,
+   "seconds": 3.24
+  },
+  {
+   "page": "spool_market",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e15\",\"date\":\"e9\",\"quantity\":\"e13\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e24\",\"price\":\"e28\",\"date\":\"e22\",\"quantity\":\"e26\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e7\",\"why\":\"person\"},{\"part\":\"e20\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2021,
+   "tokens_out": 431,
+   "seconds": 4.34
+  },
+  {
+   "page": "ember_till",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"one_order\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e9\",\"date\":\"e5\",\"quantity\":\"e9\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e13\",\"date\":\"e5\",\"quantity\":\"e13\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e15\",\"price\":\"e17\",\"date\":\"e5\",\"quantity\":\"e17\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1981,
+   "tokens_out": 450,
+   "seconds": 4.33
+  },
+  {
+   "page": "moss_studio",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"empty_history\",\"observations\":[],\"set_aside\":[{\"part\":\"e7\",\"why\":\"suggested\"},{\"part\":\"e8\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":\"e3\",\"more\":[]}",
+   "tokens_in": 1782,
+   "tokens_out": 82,
+   "seconds": 1.25
+  },
+  {
+   "page": "relay_archive",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[],\"set_aside\":[],\"unsure\":[{\"part\":\"e6\",\"about\":\"other\"},{\"part\":\"e7\",\"about\":\"other\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1882,
+   "tokens_out": 78,
+   "seconds": 1.18
+  },
+  {
+   "page": "lunar_refills",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e9\",\"price\":\"e10\",\"date\":\"e8\",\"quantity\":\"e10\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e13\",\"quantity\":\"e15\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e19\",\"price\":\"e20\",\"date\":\"e18\",\"quantity\":\"e20\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e4\",\"why\":\"other\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2008,
+   "tokens_out": 187,
+   "seconds": 1.7
+  },
+  {
+   "page": "kite_cycle",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e8\",\"date\":\"e4\",\"quantity\":\"e7\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e15\",\"price\":\"e17\",\"date\":\"e13\",\"quantity\":\"e16\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e19\",\"price\":\"e21\",\"date\":\"e13\",\"quantity\":\"e20\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1951,
+   "tokens_out": 173,
+   "seconds": 1.72
+  },
+  {
+   "page": "prism_records",
+   "reader": "model, names hidden",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e9\",\"date\":\"e3\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e13\",\"date\":\"e3\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e20\",\"price\":\"e22\",\"date\":\"e16\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e26\",\"why\":\"other\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1975,
+   "tokens_out": 184,
+   "seconds": 1.74
+  },
+  {
+   "page": "juniper_ledger",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e15\",\"date\":\"e12\",\"quantity\":\"e14\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e18\",\"price\":\"e20\",\"date\":\"e12\",\"quantity\":\"e19\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e25\",\"price\":\"e27\",\"date\":\"e24\",\"quantity\":\"e26\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2029,
+   "tokens_out": 173,
+   "seconds": 1.57
+  },
+  {
+   "page": "tidepool_parcels",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e8\",\"date\":\"e3\",\"quantity\":\"e8\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e12\",\"date\":\"e3\",\"quantity\":\"e12\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e17\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1927,
+   "tokens_out": 148,
+   "seconds": 1.48
+  },
+  {
+   "page": "switchback_timeline",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e13\",\"price\":\"e17\",\"date\":\"e11\",\"quantity\":\"e15\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e21\",\"price\":\"e22\",\"date\":\"e19\",\"quantity\":\"e22\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e7\",\"why\":\"cancelled\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1966,
+   "tokens_out": 149,
+   "seconds": 1.6
+  },
+  {
+   "page": "spool_market",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e15\",\"date\":\"e9\",\"quantity\":\"e13\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e24\",\"price\":\"e28\",\"date\":\"e22\",\"quantity\":\"e26\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e7\",\"why\":\"person\"},{\"part\":\"e20\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2024,
+   "tokens_out": 160,
+   "seconds": 1.51
+  },
+  {
+   "page": "ember_till",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"one_order\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e9\",\"date\":\"e5\",\"quantity\":\"e9\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e13\",\"date\":\"e5\",\"quantity\":\"e13\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e15\",\"price\":\"e17\",\"date\":\"e5\",\"quantity\":\"e17\",\"order_number\":null}],\"set_aside\":[],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1983,
+   "tokens_out": 171,
+   "seconds": 1.68
+  },
+  {
+   "page": "moss_studio",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"empty_history\",\"observations\":[],\"set_aside\":[{\"part\":\"e7\",\"why\":\"suggested\"},{\"part\":\"e8\",\"why\":\"suggested\"}],\"unsure\":[],\"empty_statement\":\"e3\",\"more\":[]}",
+   "tokens_in": 1778,
+   "tokens_out": 82,
+   "seconds": 1.17
+  },
+  {
+   "page": "relay_archive",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[],\"set_aside\":[],\"unsure\":[{\"part\":\"e6\",\"about\":\"which_price\"},{\"part\":\"e6\",\"about\":\"which_date\"},{\"part\":\"e7\",\"about\":\"which_price\"},{\"part\":\"e7\",\"about\":\"which_date\"}],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1878,
+   "tokens_out": 114,
+   "seconds": 1.26
+  },
+  {
+   "page": "lunar_refills",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e9\",\"price\":\"e10\",\"date\":\"e8\",\"quantity\":\"e10\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e14\",\"price\":\"e15\",\"date\":\"e13\",\"quantity\":\"e15\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e19\",\"price\":\"e20\",\"date\":\"e18\",\"quantity\":\"e20\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e4\",\"why\":\"other\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 2007,
+   "tokens_out": 187,
+   "seconds": 1.77
+  },
+  {
+   "page": "kite_cycle",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e6\",\"price\":\"e8\",\"date\":\"e4\",\"quantity\":\"e7\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e15\",\"price\":\"e17\",\"date\":\"e13\",\"quantity\":\"e16\",\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e19\",\"price\":\"e21\",\"date\":\"e13\",\"quantity\":\"e20\",\"order_number\":null}],\"set_aside\":[{\"part\":\"e9\",\"why\":\"person\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1953,
+   "tokens_out": 187,
+   "seconds": 1.77
+  },
+  {
+   "page": "prism_records",
+   "reader": "model, names shown",
+   "reply": "{\"page_type\":\"purchase_history\",\"observations\":[{\"type\":\"purchased\",\"product\":\"e7\",\"price\":\"e9\",\"date\":\"e3\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e11\",\"price\":\"e13\",\"date\":\"e3\",\"quantity\":null,\"order_number\":null},{\"type\":\"purchased\",\"product\":\"e20\",\"price\":\"e22\",\"date\":\"e16\",\"quantity\":null,\"order_number\":null}],\"set_aside\":[{\"part\":\"e26\",\"why\":\"other\"}],\"unsure\":[],\"empty_statement\":null,\"more\":[]}",
+   "tokens_in": 1971,
+   "tokens_out": 184,
+   "seconds": 1.69
+  }
+ ]
+}

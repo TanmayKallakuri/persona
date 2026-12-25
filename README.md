@@ -356,6 +356,8 @@ A read can be partial and still `done`. The trace row then says what is missing:
 
 A site gets at most two attempts at a `site_mapper` job, and none after a job on it ended `done` or `blocked`. An `account_reader` job gets a second attempt only when the first ended `failed` with `worker_no_result`, `reader_not_finished`, `no_page_opened`, `order_page_not_read` or `extract_failed`. Any other code, known or not, gets none.
 
+An experiment stands beside this reader and is in no job: a model is asked what the parts of a page are, and code checks the answer. `python scripts/compare_readers.py` lays the readers side by side on made-up pages and calls no model. See `experiments/model-reader.md`.
+
 ### Stops
 
 The database records a stop for a user and a site when an `account_reader` job ends `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or `page_block_not_set`. A stopped site is never offered for an `account_reader` job, in this dream or any other, and the backend refuses to start one. When the dream's user has stopped sites, `scripts/dream.py` prints one more line: `Stopped sites: <keys>`.
