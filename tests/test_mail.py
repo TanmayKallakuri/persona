@@ -61,8 +61,8 @@ def message(found: str = "m1", html: str = RECEIPT, subject: str = "Your receipt
     }
 
 
-def reply_with(items: list, order_date: str | None = "December 1, 2026"):
-    content = json.dumps({"order_date": order_date, "items": items})
+def reply_with(items: list, order_date: str | None = "December 1, 2026", **more):
+    content = json.dumps({"order_date": order_date, "items": items, **more})
     return SimpleNamespace(
         usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=100),
         choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
@@ -89,6 +89,7 @@ class World(unittest.TestCase):
         self.posts: list[tuple] = []
         self.sent: list[dict] = []
         self.shown: list[list] = []
+        self.schemas: list[tuple] = []
         self.listed = ["m1"]
         self.mails = {"m1": message()}
         self.model_reply = reply_with(ITEMS)
@@ -112,6 +113,7 @@ class World(unittest.TestCase):
 
     def caller(self, model_id, messages, schema, schema_name):
         self.shown.append(messages)
+        self.schemas.append((schema_name, schema))
         return self.model_reply
 
     def run_read(self, guard=None, **more) -> MailRun:
@@ -593,6 +595,193 @@ def load_script(name: str):
     return module
 
 
+ORDER_MAIL = """<html><body>
+<p>Thanks for your order, Sam.</p>
+<table>
+<tr><td>Order number</td><td>BBY01-806754321</td></tr>
+<tr><td>Order date</td><td>2026-12-01</td></tr>
+<tr><td>Sony WH-1000XM6 Headphones</td><td>$299.99</td></tr>
+<tr><td>Subtotal</td><td>$299.99</td></tr>
+<tr><td>Tax</td><td>$24.75</td></tr>
+<tr><td>Order Total</td><td>$324.74</td></tr>
+</table>
+<p>Paid with the card ending in 4417.</p>
+<p>Questions about your order? Call 415-555-0134.</p>
+<p>Tracking 1Z999AA10123456784</p>
+<p>Your order ships with tracking 9405511899223197428490. Order help: call 4155550199.</p>
+</body></html>"""
+HEADPHONES = [{"name": "Sony WH-1000XM6 Headphones", "quantity": 1, "price": "$299.99"}]
+REFUND_MAIL = """<html><body>
+<p>We have issued your refund.</p>
+<table>
+<tr><td>Order #</td><td>BBY01-806754321</td></tr>
+<tr><td>Refund amount</td><td>$324.74</td></tr>
+</table>
+</body></html>"""
+RIDE_MAIL = """<html><body>
+<p>Thanks for riding with us.</p>
+<p>Amount charged</p>
+<p>$23.10</p>
+</body></html>"""
+
+
+class ReaderTwoTest(World):
+    """Reader 2: the order's number, the amount paid and refunds, each only as the mail
+    shows it."""
+
+    def read_with(self, html: str, items: list, **more) -> list[dict]:
+        self.mails["m1"] = message(html=html)
+        self.model_reply = reply_with(items, **more)
+        self.sent.clear()
+        self.run = self.run_read()
+        return self.sent[0]["events"] if self.sent else []
+
+    def test_the_model_is_asked_for_the_kind_the_number_and_the_amount(self):
+        self.run_read()
+        ((name, schema),) = self.schemas
+        self.assertEqual(name, "mail_receipt")
+        self.assertEqual(schema["properties"]["kind"]["enum"], ["order", "update", "refund", "other"])
+        self.assertEqual(schema["required"], ["kind", "order_date", "order_number", "total", "items"])
+        self.assertFalse(schema["additionalProperties"])
+        for word in ("order_number", "total", '"refund"', "Not a tracking number, not a phone number, not a card number"):
+            self.assertIn(word, mail.MAIL_SYSTEM_MESSAGE)
+
+    def test_the_number_and_the_amount_go_with_every_item_of_the_mail(self):
+        (event,) = self.read_with(ORDER_MAIL, HEADPHONES, kind="order", order_number="BBY01-806754321", total="$324.74")
+        self.assertEqual(event["type"], "purchased")
+        self.assertEqual(
+            event["payload"],
+            {"name": "Sony WH-1000XM6 Headphones", "quantity": 1, "price": "$299.99", "order": "BBY01-806754321", "total": "$324.74"},
+        )
+        self.assertEqual(
+            (self.run.with_items, self.run.totals, self.run.numbered, self.run.refunds, self.run.order_only, self.run.items_kept),
+            (1, 1, 1, 0, 0, 1),
+        )
+        two = [*HEADPHONES, {"name": "Tax", "quantity": 1, "price": "$24.75"}]
+        events = self.read_with(ORDER_MAIL, two, kind="order", order_number="# BBY01-806754321", total=" $324.74 ")
+        self.assertEqual([event["payload"].get("order") for event in events], ["BBY01-806754321"] * 2)
+        self.assertEqual([event["payload"].get("total") for event in events], ["$324.74"] * 2)
+
+    def test_a_number_is_kept_only_when_the_mail_shows_it_beside_a_word_for_an_order(self):
+        for given, why in (
+            ("BBY01-999999999", "the mail does not show it"),
+            ("806754321", "only a part of what the mail shows"),
+            ("2026-12-01", "a date"),
+            ("415-555-0134", "a phone number"),
+            ("4417", "the end of a card's number, on a line with no word for an order"),
+            ("1Z999AA10123456784", "a tracking number, on a line with no word for an order"),
+            ("4155550199", "a phone number after a word for an order, named as one to call"),
+            ("9405511899223197428490", "a tracking number after a word for an order, named as one"),
+            ("Order", "no digit in it"),
+            ("4111-1111-1111-1111", "written like a card's number"),
+            ("4111111111111111", "written like a card's number"),
+            (806754321, "not text"),
+            (None, "none given"),
+        ):
+            with self.subTest(why=why):
+                (event,) = self.read_with(ORDER_MAIL, HEADPHONES, kind="order", order_number=given, total=None)
+                self.assertNotIn("order", event["payload"])
+        self.assertEqual(self.run.numbered, 0)
+        # A long number of digits is an order's unless it could be a card's.
+        for number, kept in (("102001234567895", True), ("102001234567894", False), ("112-1234567-1234561", True), ("4111-1111-1111-1111", False)):
+            with self.subTest(number=number):
+                html = f"<html><body><p>Order number {number}</p><p>Sony WH-1000XM6 Headphones</p></body></html>"
+                (event,) = self.read_with(html, HEADPHONES, kind="order", order_number=number, total=None)
+                self.assertEqual(event["payload"].get("order"), number if kept else None)
+        # The label above its value counts as beside it.
+        above = "<html><body><p>Confirmation</p><p>A7K-22913</p><p>Sony WH-1000XM6 Headphones</p></body></html>"
+        (event,) = self.read_with(above, HEADPHONES, kind="order", order_number="A7K-22913", total=None)
+        self.assertEqual(event["payload"]["order"], "A7K-22913")
+
+    def test_an_amount_is_kept_only_when_the_mail_shows_it_whole_beside_a_word_for_a_total(self):
+        for given, why in (
+            ("$999.99", "the mail does not show it"),
+            ("$299.99", "shown beside the item and the subtotal, which is no total"),
+            ("$24.75", "the tax"),
+            ("4.74", "a part of the amount"),
+            ("three hundred", "not written like a price"),
+            ("BBY01-806754321", "the order's number"),
+            (324.74, "not text"),
+            (None, "none given"),
+        ):
+            with self.subTest(why=why):
+                (event,) = self.read_with(ORDER_MAIL, HEADPHONES, kind="order", order_number=None, total=given)
+                self.assertNotIn("total", event["payload"])
+        self.assertEqual(self.run.totals, 0)
+        # The ways a mail names the amount paid, and the amounts that stand near one.
+        for row, given, kept in (
+            ("<p>Total (3 items): $45.00</p>", "$45.00", True),
+            ("<p>$45.00 was charged to your card</p>", "$45.00", True),
+            ("<p>You paid USD 45.00</p>", "USD 45.00", True),
+            ("<p>Grand total</p><p>$45.00</p>", "$45.00", True),
+            ("<p>Total $45.00</p><p>$5.00</p>", "$5.00", False),  # below a line that is more than a label
+            ("<p>Savings $5.00 Total $45.00</p>", "$5.00", False),  # the word names the amount after it
+            ("<p>Total $45.00 Savings $5.00</p>", "$5.00", False),
+            ("<p>Your total savings today</p><p>were $5.00</p>", "$5.00", False),  # not alone on its line
+        ):
+            with self.subTest(row=row, given=given):
+                html = f"<html><body><p>Sony WH-1000XM6 Headphones</p>{row}</body></html>"
+                (event,) = self.read_with(html, HEADPHONES, kind="order", order_number=None, total=given)
+                self.assertEqual(event["payload"].get("total"), given if kept else None)
+
+    def test_a_refund_is_kept_as_returned_and_only_when_the_mail_has_a_word_for_it(self):
+        named = REFUND_MAIL.replace("</table>", "<tr><td>Sony WH-1000XM6 Headphones</td><td>$299.99</td></tr></table>")
+        (event,) = self.read_with(named, HEADPHONES, kind="refund", order_number="BBY01-806754321", total="$324.74")
+        self.assertEqual((event["type"], event["collector"], event["raw_ref"]), ("returned", "email", "gmail:m1"))
+        self.assertEqual(event["payload"]["order"], "BBY01-806754321")
+        self.assertEqual((self.run.refunds, self.run.with_items, self.run.order_only), (1, 1, 0))
+        # The same thing bought and given back are two events: the type is part of what makes one.
+        (bought,) = self.read_with(named, HEADPHONES, kind="order", order_number=None, total=None)
+        self.assertEqual((bought["type"], bought["item_ref"]), ("purchased", event["item_ref"]))
+        # A mail the model calls a refund and that has no word for one stores nothing.
+        self.assertEqual(self.read_with(ORDER_MAIL, HEADPHONES, kind="refund", order_number="BBY01-806754321", total="$324.74"), [])
+        self.assertEqual((self.run.refunds, self.run.items_kept, self.run.events_new), (0, 0, 0))
+
+    def test_a_mail_that_shows_an_amount_and_names_no_thing_is_one_event_with_no_name(self):
+        (event,) = self.read_with(RIDE_MAIL, [], kind="order", order_number=None, total="$23.10")
+        self.assertEqual((event["type"], event["item_ref"], event["payload"]), ("purchased", "m1:order", {"total": "$23.10"}))
+        self.assertEqual((self.run.order_only, self.run.with_items, self.run.totals, self.run.items_kept), (1, 0, 1, 0))
+        (event,) = self.read_with(REFUND_MAIL, [], kind="refund", order_number="BBY01-806754321", total="$324.74")
+        self.assertEqual((event["type"], event["item_ref"]), ("returned", "m1:order"))
+        self.assertEqual(event["payload"], {"order": "BBY01-806754321", "total": "$324.74"})
+        self.assertEqual((self.run.refunds, self.run.order_only), (1, 1))
+        # A number alone is nothing a bank's line can be matched with: nothing is kept.
+        self.assertEqual(self.read_with(ORDER_MAIL, [], kind="order", order_number="BBY01-806754321", total=None), [])
+        # An item the mail does not show does not stand in the way of the amount.
+        (event,) = self.read_with(RIDE_MAIL, [{"name": "Airport ride", "quantity": 1, "price": None}], kind="order", total="$23.10")
+        self.assertEqual((event["item_ref"], self.run.items_dropped), ("m1:order", 1))
+
+    def test_a_mail_that_says_an_order_was_sent_is_kept_as_a_purchase_and_marked(self):
+        sent = "<html><body><p>Your order BBY01-806754321 has shipped.</p><p>Sony WH-1000XM6 Headphones</p><p>Arriving Thursday</p></body></html>"
+        (event,) = self.read_with(sent, HEADPHONES, kind="update", order_number="BBY01-806754321", total=None)
+        self.assertEqual(event["type"], "purchased")
+        # The mail shows no price, so none is kept, whatever the model gives.
+        self.assertEqual(event["payload"], {"name": "Sony WH-1000XM6 Headphones", "quantity": 1, "price": None, "order": "BBY01-806754321", "mail": "update"})
+        self.assertEqual((self.run.updates, self.run.with_items, self.run.refunds, self.run.items_kept), (1, 1, 0, 1))
+        (priced,) = self.read_with(sent.replace("Headphones</p>", "Headphones $299.99</p>"), HEADPHONES, kind="update")
+        self.assertEqual((priced["payload"]["price"], priced["payload"]["mail"]), ("$299.99", "update"))
+        # It has the key the receipt of the same mail would have: one mail is one kind.
+        (receipt,) = self.read_with(sent, HEADPHONES, kind="order")
+        self.assertEqual((receipt["item_ref"], "mail" in receipt["payload"]), (event["item_ref"], False))
+        # One that names no thing and shows no amount says nothing that is kept.
+        self.assertEqual(self.read_with(sent, [], kind="update", order_number="BBY01-806754321", total=None), [])
+
+    def test_a_mail_of_another_kind_stores_nothing_whatever_the_model_lists(self):
+        for kind in ("other", "shipping", "", None, 7):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.read_with(ORDER_MAIL, HEADPHONES, kind=kind, order_number="BBY01-806754321", total="$324.74"), [])
+                self.assertEqual((self.run.items_kept, self.run.items_dropped, self.run.failed_calls), (0, 0, 0))
+        # A reply that names no kind is read as a receipt, as before this reader.
+        (event,) = self.read_with(ORDER_MAIL, HEADPHONES)
+        self.assertEqual((event["type"], event["payload"]), ("purchased", {"name": "Sony WH-1000XM6 Headphones", "quantity": 1, "price": "$299.99"}))
+
+    def test_who_read_a_mail_is_the_model_and_the_reader(self):
+        self.assertEqual(mail.mail_maker("deepseek-v4-1-flash"), f"deepseek-v4-1-flash:r{mail.READER}")
+        # What the mail_reads table takes as a maker (step BN).
+        self.assertRegex(mail.mail_maker("kimi-k3-1-pro"), r"^[0-9A-Za-z._:-]{1,80}$")
+        self.assertGreaterEqual(mail.READER, 2)
+
+
 script = load_script("read_mail")
 
 
@@ -617,14 +806,15 @@ class ScriptTest(unittest.TestCase):
         printed: list[str] = []
         calls: list[tuple] = []
 
-        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress, known, mark):
+        def read(google_url, ingest_url, token, user_id, guard, model, caller, limit, progress, known, mark, send=None):
             calls.append((google_url, ingest_url, token, user_id, limit))
-            self.known = known
+            self.known, self.mark, self.send = known, mark, send
             if isinstance(result, Exception):
                 raise result
             for opened in (25, 26, 50):
                 progress(MailRun(opened=opened, items_kept=opened * 2))
-            mark(["m7", "m8"])
+            if mark is not None:
+                mark(["m7", "m8"])
             return result
 
         self.store = store or Store()
@@ -632,16 +822,17 @@ class ScriptTest(unittest.TestCase):
         return code, printed, calls
 
     def test_it_prints_counts_and_the_cost_and_nothing_of_a_mail(self):
-        run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
+        run = MailRun(listed=150, known=4, opened=140, sign_in=6, unreadable=4, with_items=90, refunds=7, updates=11, totals=80, numbered=60, order_only=5, failed_calls=2, items_kept=310, items_dropped=45, events_new=300, not_stored=1, cost_usd=0.4321)
         code, printed, calls = self.run_script(["--user", USER.upper()], run)
         self.assertEqual(code, 0)
         self.assertEqual(calls, [(GOOGLE, INGEST, TOKEN, USER, 150)])
         self.assertEqual(printed, [
             "... 25 mails read, 50 items so far",
             "... 50 mails read, 100 items so far",
-            "Mail read with test-model: 150 purchase mails listed, 4 read before and not opened, 140 read.",
+            "Mail read with test-model, reader 2: 150 purchase mails listed, 4 read before and not opened, 140 read.",
             "Not shown to the model: 6 about signing in, 4 that could not be read.",
-            "90 mails held something bought: 310 items kept, 45 dropped because the mail does not show them word for word.",
+            "90 mails name something bought or given back: 310 items kept, 45 dropped because the mail does not show them word for word.",
+            "Of the mails kept, 80 show the amount paid, 60 an order number, 11 say an order was sent or delivered, 7 are refunds, returns or cancellations, and 5 show an amount and name no thing.",
             "300 new events stored. Model calls that failed: 2. Mails not stored: 1.",
             "Cost of this run: $0.43.",
         ])  # fmt: skip
@@ -651,8 +842,23 @@ class ScriptTest(unittest.TestCase):
     def test_the_read_is_given_the_mails_read_before_and_marks_the_new_ones_for_its_model(self):
         self.run_script(["--user", USER], MailRun())
         self.assertEqual(self.known, {"m1", "m2"})
-        self.assertEqual(self.store.asked, [(USER, "test-model")])
-        self.assertEqual(self.store.marked, [(USER, "test-model", ["m7", "m8"])])
+        # The mails are known and marked for the model and the reader: a new reader reads all anew.
+        self.assertEqual(self.store.asked, [(USER, "test-model:r2")])
+        self.assertEqual(self.store.marked, [(USER, "test-model:r2", ["m7", "m8"])])
+        self.assertIsNone(self.send)  # the read stores with its own way to the backend
+
+    def test_a_dry_run_reads_every_mail_and_stores_and_marks_nothing(self):
+        run = MailRun(listed=150, opened=140, with_items=90, totals=80, items_kept=310, failed_calls=3, cost_usd=0.12)
+        code, printed, calls = self.run_script(["--user", USER, "--dry-run", "--limit", "40"], run)
+        self.assertEqual((code, calls[0][4]), (0, 40))
+        self.assertEqual((self.known, self.mark), (set(), None))
+        self.assertEqual((self.store.asked, self.store.marked), ([], []))  # the backend is not asked what was read
+        # What stands in for the backend sends nothing and says nothing was new.
+        self.assertIs(self.send, script.nothing_stored)
+        status, text = self.send(INGEST, TOKEN, {"user_id": USER, "site": "gmail", "events": [{}, {}, {}], "site_record": {}})
+        self.assertEqual((status, json.loads(text)), (200, {"received": 3, "inserted": 0, "duplicates": 3}))
+        self.assertEqual(printed[-2], "A dry run: nothing was stored and no mail was marked as read. Model calls that failed: 3.")
+        self.assertFalse(any("new events stored" in line for line in printed))
 
     def test_when_the_list_cannot_be_had_every_mail_is_opened_as_before(self):
         code, printed, _ = self.run_script(["--user", USER], MailRun(), store=Store(refuses=400))
