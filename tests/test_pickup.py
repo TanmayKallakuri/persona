@@ -654,7 +654,6 @@ class RunScriptTest(unittest.TestCase):
         self.assertEqual(set(self.beats()), {"beat-parent", "beat-helper"})  # both were running
         self.assert_all_stopped()
 
-    @unittest.skipUnless(os.name == "posix", "an interrupt for a background script is POSIX only")
     def test_a_script_that_is_not_wanted_any_more_is_stopped_with_the_helper_it_started(self):
         asked = []
 
@@ -688,7 +687,9 @@ class RunScriptTest(unittest.TestCase):
         code = run_script(self.command("tidy"), dict(os.environ), 1.5, grace=10)
         self.assertIsNone(code)
         self.assertTrue((self.folder / "started").exists())
-        self.assertTrue((self.folder / "tidied").exists())  # it got the interrupt and unwound
+        # On POSIX it got the interrupt and unwound. On Windows no signal makes a script in the
+        # background unwind (see _signal_tree): there it is ended outright and closes nothing.
+        self.assertEqual((self.folder / "tidied").exists(), os.name == "posix")
 
     @unittest.skipUnless(os.name == "posix", "an interrupt for a background script is POSIX only")
     def test_a_script_and_a_helper_that_do_not_stop_when_asked_are_killed_after_the_grace_period(self):

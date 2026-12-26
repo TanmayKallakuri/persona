@@ -3,6 +3,9 @@ Every value here is made up. No network, no Modal."""
 
 import importlib.util
 import json
+import os
+import re
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -25,6 +28,23 @@ REST = (
     "No password,https://www.bestbuy.com/,nobody@example.com,,\n"
 )
 
+# Who may open the file the values travel in. POSIX says it in the file's mode. Windows
+# says it in the access list the file takes from its folder, and shows the mode 0o666 for
+# every file that is not read-only: there it is the system (SY), the administrators (BA)
+# and the file's owner (OW), and nobody else.
+ONLY_THIS_USER = 0o600 if os.name == "posix" else {("A", "SY"), ("A", "BA"), ("A", "OW")}
+
+
+def who_may_open(path: Path):
+    """The file's mode, or on Windows the (kind, who) of every entry of its access list."""
+    if os.name == "posix":
+        return path.stat().st_mode & 0o777
+    with tempfile.TemporaryDirectory() as folder:
+        saved = Path(folder) / "access-list"
+        subprocess.run(["icacls", str(path), "/save", str(saved)], stdout=subprocess.DEVNULL, check=True)
+        entries = re.findall(r"\(([^)]*)\)", saved.read_text(encoding="utf-16-le").split("D:", 1)[1])
+    return {(entry.split(";")[0], entry.split(";")[5]) for entry in entries}
+
 
 class LoginsFromCsvTest(unittest.TestCase):
     def setUp(self):
@@ -33,7 +53,7 @@ class LoginsFromCsvTest(unittest.TestCase):
         self.folder = Path(folder.name)
         self.modal = self.folder / "modal"
         self.modal.write_text("")
-        self.sent: list[tuple[list[str], dict, int]] = []
+        self.sent: list[tuple] = []  # the command, the entries, who may open their file
         self.printed: list[str] = []
         self.code = 0
 
@@ -44,7 +64,7 @@ class LoginsFromCsvTest(unittest.TestCase):
 
         def run(command):
             path = Path(command[command.index("--from-json") + 1])
-            self.sent.append((command, json.loads(path.read_text()), path.stat().st_mode & 0o777))
+            self.sent.append((command, json.loads(path.read_text()), who_may_open(path)))
             self.entries_file = path
             return SimpleNamespace(returncode=self.code)
 
@@ -56,7 +76,7 @@ class LoginsFromCsvTest(unittest.TestCase):
 
     def test_only_the_known_sites_own_row_goes_to_the_secret_and_no_value_is_shown(self):
         self.assertEqual(self.run_script(HEAD + REST + OWN), 0)
-        command, entries, mode = self.sent[0]
+        command, entries, may_open = self.sent[0]
         self.assertEqual(command[1:4], ["secret", "create", "persona-logins-shops"])
         self.assertNotIn("--force", command)
         self.assertEqual(
@@ -64,7 +84,7 @@ class LoginsFromCsvTest(unittest.TestCase):
             {"PERSONA_LOGIN_BESTBUY_USERNAME": "me@example.com", "PERSONA_LOGIN_BESTBUY_PASSWORD": "made-up-PASS-1"},
         )
         # Only this user could open the file, and it is gone.
-        self.assertEqual(mode, 0o600)
+        self.assertEqual(may_open, ONLY_THIS_USER)
         self.assertFalse(self.entries_file.exists())
         self.assertFalse(self.entries_file.parent.exists())
         for value in ("made-up", "me@example.com", "example", "bank"):
