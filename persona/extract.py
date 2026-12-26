@@ -192,9 +192,11 @@ _MONTHS = {
 }  # fmt: skip
 _AMOUNT = re.compile(r"[$€£¥₹]\s?[0-9]|[0-9][.,][0-9]{2}(?![0-9])")  # a line that speaks of money
 _YEAR_FIRST = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?![0-9])")
-_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))  # found also when glued to a label: "PLACEDNovember"
 _MONTH_FIRST = re.compile(rf"({_MONTH}) ([0-9]{{1,2}}),? ([0-9]{{4}})", re.IGNORECASE)
 _DAY_FIRST = re.compile(rf"([0-9]{{1,2}}) ({_MONTH}) ([0-9]{{4}})", re.IGNORECASE)
+# One price that a shop writes twice in a cell: "$59.99$5999", "$59.99 $59.99".
+_TWICE = re.compile(r"^(([$€£¥₹])([0-9,]+)\.([0-9]{2}))(?: ?\2\3\.\4|\2\3\4)$")
 
 
 def _clean(text: str) -> str:
@@ -282,91 +284,44 @@ def _cells_for(
     return None
 
 
-def _days(cells: list[str], today: date) -> dict[date, str]:
-    """The dates a line shows, whatever words stand around them, each with the words in
-    front of it in its cell: "Order placed" or "Delivered"."""
-    forms, shown = (_YEAR_FIRST, _MONTH_FIRST, _DAY_FIRST), {}
-    for cell in cells:
-        for found in (found for form in forms for found in form.finditer(cell)):
-            if day := _read_date(found.group(), today):
-                shown.setdefault(day, re.sub(r"[\W\d]+", " ", cell[: found.start()]).strip().casefold())
-    return shown
-
-
-# The label of a count behind a name: one word and a colon. A word without one, or "MugQty:",
-# is the rest of a name the model shortened.
-_COUNT_LABEL = r"(?-i:[^\W0-9][^\W0-9A-Z]*|[A-Z]+):\s*"
-
-
-def _price_beside(text: str, price: str, quantity: object, label: str = r"[^\W0-9]+\W*") -> tuple[str, bool] | None:
-    """The page's own price out of a text that holds a price and, at most, how many were
-    bought: "$24.00", "Quantity 1 · $24.00", "2 × $7.50 each". And whether it shows how many.
-    None when it holds any other number, or words in front beyond the count's one label: the
-    price may then be of something else. "$59.99$5999" is one price that a shop writes twice."""
-    price = _SPACE.sub("", price)
-    if not _PRICE.fullmatch(price) or not _AMOUNT.search(price):
-        return None
-    once = r"\s?".join(map(re.escape, price))
-    twice = rf"(?:[^0-9]{{0,2}}(?:{once}|{re.sub('[^0-9]', '', price)}))?"
-    count = rf"(?:\W*(?:{label})?(?P<before>{quantity})(?:\W*(?:x|at)(?!\w))?)?"
-    whole = "(?<![0-9])" if price[0].isdigit() else ""
-    shape = rf"{count}\W*?{whole}({once}){twice}(?![0-9.,]*[0-9])[^0-9]*(?:(?P<after>{quantity})[^0-9]*)?"
-    found = re.fullmatch(shape, text, re.IGNORECASE)
-    return found and (found[2], bool(found["before"] or found["after"]))
+def _days(cells: list[str], today: date) -> set[date]:
+    """The dates a line shows, whatever words stand around them."""
+    text, forms = "\n".join(cells), (_YEAR_FIRST, _MONTH_FIRST, _DAY_FIRST)
+    shown = (found.group() for form in forms for found in form.finditer(text))
+    return {day for form in shown if (day := _read_date(form, today))}
 
 
 def _listed_purchase(
-    item: object, names: set[str], lines: list[list[str]], days: list[dict[date, str]], today: date
+    item: object, names: set[str], lines: list[list[str]], days: list[set[date]], today: date
 ) -> tuple[tuple[str, str], date] | None:
-    """The page's own words for one item of a purchase history and the order's date, or None
-    when they do not stand together: the date nearest to the name, in its line or above, but
-    for a delivery's, and the price straight behind the name, in its table row, or else
-    straight below it, with no line between them but the quantity's: any other line may name
-    a product the reply left out. A quantity is there too, or one line past the price. A name
-    and a date with no price are no purchase."""
-    if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("name", "order_date", "price")):
+    """The page's own cells and the order's date for one item of a purchase history, or None
+    when they do not stand together: the date nearest to the name, in its line or above, and
+    the price in its table row, or else straight below it, with no line between them but the
+    quantity's: any other line may name a product the reply left out. A quantity is there too,
+    or one line past the price. A name and a date with no price are no purchase."""
+    if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("name", "order_date")):
         return None
     name, quantity = _clean(item["name"]).casefold(), item.get("quantity")
     said = [str(quantity)]  # what the numbers of a line that shows the quantity are
-    counted = quantity is None or quantity in range(1, MAX_QUANTITY + 1)
-    claimed = [*_days([_clean(item["order_date"])], today)]
-    if len(claimed) != 1 or not counted or not any(map(str.isalpha, name)):
-        return None
-    day, words = claimed[0], None  # words: those in front of the date, while it is this line's
+    claimed, nearest = _days([_clean(item["order_date"])], today), set()
     for number, cells in enumerate(lines):
-        words = days[number].get(day, words)
-        # A later date with words of its own is a delivery or a return. Any other is another order's.
-        if any(other < day or label == words for other, label in days[number].items() if other != day):
-            words = None
-        if words is None:
-            continue
-        # The name with its price straight behind it in one cell.
-        for cell in cells:
-            if cell[: len(name)].casefold() != name:
-                continue
-            if beside := _price_beside(cell[len(name) :], item["price"], quantity, _COUNT_LABEL):
-                if quantity is None or beside[1]:
-                    return (cell[: len(name)], beside[0]), day
-        if name not in (cell.casefold() for cell in cells):
+        nearest = days[number] or nearest
+        if len(claimed) != 1 or nearest != claimed or name not in (cell.casefold() for cell in cells):
             continue
         row = beside = cells
         if len(cells) == 1:
             beside = []
             for line, dated in zip(lines[number + 1 :], days[number + 1 :]):
-                if dated or any(cell.casefold().startswith(tuple(names)) for cell in line):
+                if dated or not names.isdisjoint(cell.casefold() for cell in line):
                     break
                 beside += line
             below = (at for at, cell in enumerate(beside) if _AMOUNT.search(cell) or re.findall("[0-9]+", cell) != said)
             price = next(below, len(beside))
-            row, beside = cells + beside[price : price + 1], beside[: price + 2]
+            row, beside = cells + [_TWICE.sub(r"\1", cell) for cell in beside[price : price + 1]], beside[: price + 2]
         found = _cells_for(item, [row])
         counts = [re.findall("[0-9]+", cell) for cell in beside if cell.casefold() != name and not _AMOUNT.search(cell)]
-        if found and (quantity is None or said in counts):
-            return found, day
-        # The price and the count in one cell, straight below the name.
-        if len(cells) == 1 and len(row) == 2 and (both := _price_beside(row[1], item["price"], quantity)):
-            if quantity is None or both[1] or said in counts:
-                return (cells[0], both[0]), day
+        if found and (quantity is None or quantity in range(1, MAX_QUANTITY + 1) and said in counts):
+            return found, *claimed
     return None
 
 
@@ -401,7 +356,7 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
 
     lines, history = _lines_of(page_text), names_history(address)
     days = [_days(cells, today) for cells in lines] if history else []
-    names = {_clean(str(item.get("name"))).casefold() for item in items if isinstance(item, dict)} - {""}
+    names = {_clean(str(item.get("name"))).casefold() for item in items if isinstance(item, dict)}
     found = _order_date(data.get("order_date"), lines, today)
     if found is None and not history:
         # With no date read, every item on the page is dropped.
