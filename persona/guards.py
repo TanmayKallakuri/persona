@@ -286,13 +286,37 @@ def viewed_page(url: object, read_addresses: object) -> bool:
     return _names_list(url, VIEWED_SEGMENTS)
 
 
+# Names of the page that lists what a person bought. The last segment of the address has to
+# be one of these: a page below or beside the list, such as its settings, is not the list.
+HISTORY_SEGMENTS = frozenset({"purchasehistory", "purchase-history", "purchase_history", "purchases"})
+
+
+def history_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is a purchase history that is read itself: an approved address
+    whose last path segment names a list of purchases, on a list with no pattern entry.
+
+    With a pattern on the list the orders are read on their own pages and the history only
+    gives the links to them, so no order is read in both places. That an address is approved
+    is one check and that it names a purchase history is another: neither is taken from the
+    page, and the name alone approves nothing."""
+    if not approved_address(url, read_addresses):
+        return False
+    if any(isinstance(entry, str) and entry.endswith(_PATTERN_END) for entry in read_addresses):
+        return False
+    if saved_page(url, read_addresses) or viewed_page(url, read_addresses):
+        return False
+    segments = [segment for segment in urlsplit(url).path.casefold().split("/") if segment]
+    return bool(segments) and segments[-1] in HISTORY_SEGMENTS
+
+
 def read_page(url: object, read_addresses: object) -> bool:
-    """Whether a page's text is read: an order page, a saved-items page or a recently
-    viewed page."""
+    """Whether a page's text is read: an order page, a saved-items page, a recently viewed
+    page or a purchase history that is read itself."""
     return (
         order_page(url, read_addresses)
         or saved_page(url, read_addresses)
         or viewed_page(url, read_addresses)
+        or history_page(url, read_addresses)
     )
 
 

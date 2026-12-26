@@ -10,7 +10,8 @@ opened when it is confirmed: the next navigate, click, extract or done begins wi
 browser still on it, and the block check ran and found no block.
 
 In reader mode extract does not run Browser Use's own extract. On a confirmed order page
-the guard reads the page's text with READ_PAGE_JS and posts it to the main process. The text is written
+the guard reads the page's text with READ_PAGE_JS and posts it to the main process. A
+purchase history is read with READ_HISTORY_JS instead. The text is written
 nowhere in the worker, and the agent is told "Page read." and nothing from the page.
 """
 
@@ -41,11 +42,12 @@ from persona.guards import (
     check_click,
     check_landing,
     check_navigate,
+    history_page,
     is_link,
     link_address,
     text_for_trace,
 )
-from persona.page_read import MAX_FIELDS, MAX_PAGE_CHARS, MAX_ROWS, READ_PAGE_JS
+from persona.page_read import MAX_FIELDS, MAX_PAGE_CHARS, MAX_ROWS, READ_HISTORY_JS, READ_PAGE_JS
 from worker.chat_model import strip_code_fence
 
 KEEP_ACTIONS = ("navigate", "scroll", "click", "extract", "wait", "done")
@@ -111,7 +113,8 @@ class RunState:
     pages_opened: int = 0  # reader mode: approved pages that were confirmed
     landed_on: str = ""  # reader mode: the approved address that loaded and is not yet confirmed
     confirmed_page: str = ""  # reader mode: the confirmed address the browser has not left since
-    order_pages: set = field(default_factory=set)  # reader mode: the order pages confirmed
+    # reader mode: the pages confirmed that show orders, an order page or a purchase history
+    order_pages: set = field(default_factory=set)
 
 
 def write_trace_row(
@@ -228,11 +231,13 @@ class GuardedTools(Tools):
         self._state.danger.append({"kind": kind, "detail": detail})
 
     async def _read_page(self, browser_session: Any) -> object:
-        """What READ_PAGE_JS returned for the page, or None when it could not run."""
+        """What the page's script returned, or None when it could not run. A purchase
+        history has a script of its own. Every other page is read with READ_PAGE_JS."""
+        history = history_page(self._state.confirmed_page, self._state.read_addresses)
         try:
             cdp_session = await browser_session.get_or_create_cdp_session()
             result = await cdp_session.cdp_client.send.Runtime.evaluate(
-                params={"expression": READ_PAGE_JS, "returnByValue": True},
+                params={"expression": READ_HISTORY_JS if history else READ_PAGE_JS, "returnByValue": True},
                 session_id=cdp_session.session_id,
             )
             return result.get("result", {}).get("value")
@@ -291,8 +296,8 @@ class GuardedTools(Tools):
             return decision, args, loads_page
 
         if reader and name == "extract":
-            # Only an order page, a saved-items page or a recently viewed page that is
-            # confirmed and has not been left since is read.
+            # Only a page that is read (read_page), is confirmed and has not been left
+            # since is read.
             if page_url != state.confirmed_page or not read_page(page_url, state.read_addresses):
                 decision = not_approved
             return decision, args, False
@@ -370,7 +375,9 @@ class GuardedTools(Tools):
                 elif probe:
                     state.pages_opened += 1
                     state.confirmed_page = page_url
-                    if order_page(page_url, state.read_addresses):
+                    if order_page(page_url, state.read_addresses) or history_page(
+                        page_url, state.read_addresses
+                    ):
                         state.order_pages.add(page_url)
                 # A block check that could not run confirms nothing: the page is not
                 # counted and cannot be read.

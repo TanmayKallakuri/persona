@@ -3,6 +3,17 @@ that it is still signed in, send the account_reader agent over the site's approv
 addresses, then give the text of each order page it read to the extractor. The dream loop
 calls it.
 
+A page that was opened is not a page that was read. A job ends done only when every page
+that shows orders was read: an order page or a purchase history whose text never came, and
+a history that could not be made out, end the job order_page_not_read. So does a list from
+which nothing was read, and a list with a pattern entry when no order page was read: the
+walk found no link to one, and that is no proof that there is none. What was read beside
+it, such as saved items, is kept. Only a history that says itself that it is empty was read
+and is empty, and its trace row says so (persona/history.py).
+
+items_dropped is what a reply lost: the entries that failed the check and, of a purchase
+history, the items the reply said nothing of.
+
 The job returns the same parts as a mapping job, with events and no site record. The page
 texts are held in memory for the job and are gone when it ends.
 
@@ -49,11 +60,13 @@ from persona.gateway import ModelCaller, caller_for, job_rule_caller
 from persona.guards import (
     allowed_hosts_ok,
     approved_address,
+    history_page,
     host_of,
     order_page,
     saved_page,
     viewed_page,
 )
+from persona.history import NOT_READ, read_history
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
@@ -271,6 +284,7 @@ def run_reading(
         collector.drop()
     held = collector.pages()
     events: list[dict] = []
+    listed: set[str] = set()  # the purchases taken from a purchase history
     calls = []
     if held:
         extractor = models.model_for(EXTRACTOR_ROLE)
@@ -294,12 +308,22 @@ def run_reading(
                     guard, extractor, caller, address, text, today,
                     system=VIEWED_SYSTEM_MESSAGE, check=viewed_from_reply,
                 )  # fmt: skip
+            elif history_page(address, read_addresses):
+                # A purchase history holds many orders. Each is checked on its own.
+                call = read_history(guard, extractor, caller, address, text, today)
             else:
                 call = extract_page(guard, extractor, caller, address, text, today)
             calls.append(call)
             worked = call.code is None
             if worked:
-                events.extend(call.extraction.events)
+                # Two histories of one site can show the same order: it is one purchase.
+                events.extend(
+                    event
+                    for event in call.extraction.events
+                    if not call.found or event["item_ref"] not in listed
+                )
+                if call.found:
+                    listed.update(event["item_ref"] for event in call.extraction.events)
             # The row holds numbers and the page address: no page text and no item's name.
             trace.append(
                 {
@@ -308,27 +332,40 @@ def run_reading(
                     "args_redacted": {
                         "items_kept": call.extraction.items_kept,
                         "items_dropped": call.extraction.items_dropped,
+                        **call.found,
                     }
                     if worked
-                    else {},
+                    else dict(call.found),
                     "url": address,
                     "allowed": worked,
                     "reason_code": call.code,
                     "latency_ms": call.latency_ms,
                     "tokens_in": call.tokens_in,
                     "tokens_out": call.tokens_out,
-                    "model": extractor.id,
+                    "model": extractor.id if call.asked else None,
                 }
             )
             if call.cap_reached:
                 break  # the spend cap: no further page is tried
-    if state == "done" and any(call.code for call in calls):
+    not_read = sum(1 for call in calls if call.code == NOT_READ)
+    # The held pages that show orders, and how many the list names itself.
+    held_orders = sum(
+        1
+        for address, _ in held
+        if order_page(address, read_addresses) or history_page(address, read_addresses)
+    )
+    named = sum(1 for address in set(read_addresses) if history_page(address, read_addresses))
+    # A pattern stands for order pages, so a list with one is there to read purchases.
+    orders_wanted = any(address.endswith("/*") for address in read_addresses)
+    if state == "done" and any(call.code not in (None, NOT_READ) for call in calls):
         state, code = "failed", "extract_failed"
-    elif state == "done" and order_pages_opened > sum(
-        1 for address, _ in held if order_page(address, read_addresses)
+    elif state == "done" and (
+        not_read  # a history whose orders could not be made out
+        or held_orders < max(order_pages_opened, named)  # opened, and its text was never held
+        or not held  # pages were opened and none of them was read
+        or (orders_wanted and not held_orders)  # other pages were read and no purchase was
     ):
-        # The walk opened an order page whose text was never held.
-        state, code = "failed", "order_page_not_read"
+        state, code = "failed", NOT_READ
 
     worker_counts = result.get("counts") or {}
     counts = _counts(trace, worker_counts.get("page_loads", 0), worker)
@@ -338,9 +375,9 @@ def run_reading(
     counts["tokens_out"] += sum(call.tokens_out for call in calls)
     counts["cost_usd"] += sum(call.cost_usd for call in calls)
     counts["writes_blocked"] = writes_blocked
-    counts["pages_read"] = len(held)
-    counts["items_kept"] = sum(call.extraction.items_kept for call in calls if call.code is None)
+    counts["pages_read"] = len(held) - not_read
+    counts["items_kept"] = len(events)
     counts["items_dropped"] = sum(
-        call.extraction.items_dropped for call in calls if call.code is None
+        call.extraction.items_dropped + call.extraction.items_omitted for call in calls if call.extraction
     )
     return ReadingResult(state, code, counts, trace, danger, events=events)

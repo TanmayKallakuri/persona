@@ -20,7 +20,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from persona.gateway import ModelCallTimeout, ModelCaller
-from persona.guards import read_page, saved_page, viewed_page
+from persona.guards import history_page, read_page, saved_page, viewed_page
 from persona.models import Model
 from persona.spend import SpendCapReached, SpendGuard
 
@@ -30,6 +30,7 @@ MAX_PAGE_CHARS = 30_000
 MAX_PAGES = 8
 MAX_SAVED_PAGES = 2
 MAX_VIEWED_PAGES = 2
+MAX_HISTORY_PAGES = 2
 MAX_ITEMS = 50
 MAX_NAME_CHARS = 200
 MAX_QUANTITY = 999
@@ -103,12 +104,14 @@ def messages_for(page_text: str, system: str = SYSTEM_MESSAGE) -> list[dict]:
     ]
 
 
-_MAX_OF_KIND = {"order": MAX_PAGES, "saved": MAX_SAVED_PAGES, "viewed": MAX_VIEWED_PAGES}
+_MAX_OF_KIND = {
+    "order": MAX_PAGES, "saved": MAX_SAVED_PAGES, "viewed": MAX_VIEWED_PAGES, "history": MAX_HISTORY_PAGES,
+}  # fmt: skip
 
 
 class PageCollector:
-    """The pages one job's worker read: at most 8 order pages, 2 saved-items pages and
-    2 recently viewed pages, each 1 to 30,000 characters."""
+    """The pages one job's worker read: at most 8 order pages, 2 saved-items pages,
+    2 recently viewed pages and 2 purchase histories, each 1 to 30,000 characters."""
 
     def __init__(self, read_addresses: list[str]) -> None:
         self._addresses = list(read_addresses)
@@ -116,10 +119,10 @@ class PageCollector:
         self._lock = threading.Lock()
 
     def take(self, url: object, text: object) -> bool:
-        """Hold the page. False when it is not an order page, a saved-items page or a
-        recently viewed page of the job, its text is not 1 to 30,000 characters, or as
-        many other pages of its kind are held as may be (8 order pages, 2 saved-items
-        pages, 2 recently viewed pages). The same address again replaces the earlier
+        """Hold the page. False when it is not a page of the job that is read (an order
+        page, a saved-items page, a recently viewed page, a purchase history), its text is
+        not 1 to 30,000 characters, or as many other pages of its kind are held as may be
+        (8 order pages, 2 of each other kind). The same address again replaces the earlier
         text."""
         if not isinstance(url, str) or not isinstance(text, str):
             return False
@@ -137,7 +140,9 @@ class PageCollector:
         """The kind of a page that is read. A page is of one kind only."""
         if saved_page(url, self._addresses):
             return "saved"
-        return "viewed" if viewed_page(url, self._addresses) else "order"
+        if viewed_page(url, self._addresses):
+            return "viewed"
+        return "history" if history_page(url, self._addresses) else "order"
 
     def pages(self) -> list[tuple[str, str]]:
         """(address, text) of each held page, in the order the pages were taken."""
@@ -157,6 +162,7 @@ class Extraction:
     items_kept: int = 0
     items_dropped: int = 0
     order_date: date | None = None  # the date code read, when it read one
+    items_omitted: int = 0  # items code found on a listing that the reply said nothing of
 
 
 _SPACE = re.compile(r"\s+")
@@ -422,20 +428,24 @@ class PageCall:
     answered: bool = False  # a reply came back, usable or not
     timed_out: bool = False
     cap_reached: bool = False
+    asked: bool = True  # False when no model was asked about the page
+    found: dict = field(default_factory=dict)  # what code found on the page, for the trace row
 
 
 def extract_page(
     guard: SpendGuard, model: Model, caller: ModelCaller, address: str, page_text: str, today: date,
-    system: str = SYSTEM_MESSAGE, check=None,
+    system: str = SYSTEM_MESSAGE, check=None, schema: dict = ORDER_ITEMS_SCHEMA, schema_name: str = SCHEMA_NAME,
 ) -> PageCall:  # fmt: skip
     """One extractor call for one page, through the spend guard. It never raises: a call
-    that fails comes back with its reason code."""
+    that fails comes back with its reason code. A source that is not one order's page
+    brings its own message, its own check of the reply and, when it needs one, its own
+    shape of reply."""
     started = time.monotonic()
     call = PageCall(address, None)
     try:
         response: Any = guard.call(
             model,
-            lambda: caller(model.id, messages_for(page_text, system), ORDER_ITEMS_SCHEMA, SCHEMA_NAME),
+            lambda: caller(model.id, messages_for(page_text, system), schema, schema_name),
         )
         call.answered = True
         call.tokens_in = response.usage.prompt_tokens

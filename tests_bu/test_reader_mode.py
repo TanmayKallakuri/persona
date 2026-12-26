@@ -344,6 +344,43 @@ class ReaderGuardTest(unittest.TestCase):
         # It is read, and it is not counted as an order page.
         self.assertEqual((self.state.pages_opened, self.state.order_pages), (1, set()))
 
+    def test_extract_on_an_exact_purchase_history_runs_the_history_script(self):
+        from persona.page_read import READ_HISTORY_JS
+
+        history, account = f"https://{HOST}/account/purchases", f"https://{HOST}/account"
+        self.state.read_addresses = [history, account]
+        self.tools = GuardedTools(self.state, self.llm)  # with the real reading call
+        self.probe_gives({"status": 200, "ready": "complete", "title": "A page"})
+        asked: list[str] = []
+
+        async def evaluate(params, session_id):
+            asked.append(params["expression"])
+            return {"result": {"value": {"text": PAGE_TEXT, "fields": 0, "rows": 2}}}
+
+        async def cdp_session():
+            runtime = SimpleNamespace(evaluate=evaluate)
+            return SimpleNamespace(session_id="made-up", cdp_client=SimpleNamespace(send=SimpleNamespace(Runtime=runtime)))
+
+        session = FakeSession(url="about:blank")
+        session.get_or_create_cdp_session = cdp_session
+        self.act(session, "navigate", url=history)
+        self.act(session, "wait", seconds=3)
+        self.act(session, "extract", query="read")
+        self.assertEqual((asked, self.posted), ([READ_HISTORY_JS], [(history, PAGE_TEXT)]))
+        # It shows orders, so the main process is told one such page was opened.
+        self.assertEqual((self.state.pages_opened, self.state.order_pages), (1, {history}))
+        self.assertNotIn("MADE-UP-ITEM", json.dumps(self.state.trace))
+        # Another approved page of the list is opened and not read.
+        self.act(session, "navigate", url=account)
+        self.act(session, "wait", seconds=3)
+        self.refused(session, "address_not_approved", "extract", query="read")
+        self.assertEqual((len(asked), self.state.order_pages), (1, {history}))
+        # With order pages approved too, the history is not read: they are.
+        self.state.read_addresses = [history, f"{history}/*"]
+        self.act(session, "navigate", url=history)
+        self.act(session, "wait", seconds=3)
+        self.refused(session, "address_not_approved", "extract", query="read")
+
     def test_extract_on_a_confirmed_order_page_posts_the_text_once(self):
         session = self.open_order_page()
         self.assertEqual((self.state.pages_opened, self.state.confirmed_page), (0, ""))
