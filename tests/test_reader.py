@@ -615,7 +615,7 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
 
     def test_a_role_that_names_a_model_ends_the_job_before_anything_starts(self):
-        # The file's one model is on no private provider, so the file itself refuses it here.
+        # Claude is on no private provider, so the file itself refuses it here.
         with self.assertRaises(ModelsError):
             load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "claude-opus-5-6"})
         # A model on a private provider passes the file, and the job refuses it.
@@ -890,6 +890,35 @@ class ExtractingJobTest(ReadingCase):
                  "tokens_in", "tokens_out", "model"},
             )  # fmt: skip
         return rows
+
+    def test_an_approved_purchase_history_is_read_and_a_second_read_gives_the_same_keys(self):
+        from persona.extract import HISTORY_SYSTEM_MESSAGE
+
+        history = f"https://{SITE_HOST}/purchasehistory/purchases"
+        # The rule waits for the history, reads it and ends: it follows no link on it.
+        walk = ReaderWalk([history])
+        state = page_state(history, [f"{history}/BBY01-1", f"https://{SITE_HOST}/cart"])
+        self.assertEqual([next(iter(action_of(walk(turn(state))))) for _ in range(3)], ["wait", "extract", "done"])
+
+        self.check = lambda page, address, site_host: self.events.append("session check") or self.checked
+        first = "Purchased November 3, 2026\nThor Hammer\n$11.14\nQty: 2\n"
+        newer = "Purchased December 1, 2026\nBolt Cutters\n$48.41\nQty: 1\n"
+        hammer = {"order_date": "November 3, 2026", "name": "Thor Hammer", "quantity": 2, "price": "$11.14"}
+        cutters = {"order_date": "December 1, 2026", "name": "Bolt Cutters", "quantity": 1, "price": "$48.41"}
+        self.worker_result = worker_result("ok", 1, order_pages_opened=1)
+        reads = []
+        for text, items in ((first, [hammer]), (newer + first, [cutters, hammer])):
+            self.pages_given, self.answers = [(history, text)], [json.dumps({"items": items})]
+            job = self.read(addresses=[history])
+            self.assertEqual((job.state, job.reason_code), ("done", None))
+            self.assertEqual((job.counts["items_kept"], job.counts["items_dropped"]), (len(items), 0))
+            self.assert_rows_hold_no_page_text(job)
+            reads.append(job.events)
+        self.assertEqual([asked[1][0]["content"] for asked in self.asked], [HISTORY_SYSTEM_MESSAGE] * 2)
+        self.assertEqual({asked[0] for asked in self.asked}, {"deepseek-v4-1-flash"})
+        # The database keeps one row for each item_ref: the hammer is a duplicate the second time.
+        self.assertEqual(reads[0], [reads[1][1]])
+        self.assertEqual(len({event["item_ref"] for event in reads[1]}), 2)
 
     def test_a_saved_items_page_is_asked_its_own_question_and_stored_as_saved(self):
         from persona.extract import SAVED_SYSTEM_MESSAGE, SYSTEM_MESSAGE

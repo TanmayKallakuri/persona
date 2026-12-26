@@ -229,9 +229,18 @@ def allowed_hosts_ok(hosts: object) -> bool:
     return True
 
 
+# Last path segments that name a list of what a person bought. The name approves nothing.
+HISTORY_SEGMENTS = frozenset({"purchases", "purchasehistory", "purchase-history", "purchase_history"})
+
+
+def names_history(url: str) -> bool:
+    return urlsplit(url).path.casefold().rsplit("/", 1)[-1] in HISTORY_SEGMENTS
+
+
 def order_page(url: object, read_addresses: object) -> bool:
-    """Whether an address is an order page of the list: an approved address that matches
-    a pattern entry, one ending in /*."""
+    """Whether an address is a page purchases are read from: an approved address that
+    matches a pattern entry, one ending in /*, or, on a list with no pattern, an approved
+    purchase history. With a pattern the history only gives the links to the order pages."""
     if not isinstance(read_addresses, (list, tuple)):
         return False
     patterns = [
@@ -239,7 +248,9 @@ def order_page(url: object, read_addresses: object) -> bool:
         for entry in read_addresses
         if isinstance(entry, str) and entry.endswith(_PATTERN_END)
     ]
-    return approved_address(url, read_addresses) and approved_address(url, patterns)
+    if not approved_address(url, read_addresses):
+        return False
+    return approved_address(url, patterns) if patterns else names_history(url)
 
 
 # Path segments that name a list of things a person saved on a shop.

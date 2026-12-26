@@ -63,14 +63,20 @@ class ModelsTest(unittest.TestCase):
         mapper = models.provider_for("site_mapper")
         self.assertEqual((mapper.name, mapper.private, mapper.api_key_setting), ("anthropic", False, "anthropic_api_key"))
 
-    def test_one_model_does_every_model_job_and_only_the_rule_reader_is_private_only(self):
+    def test_the_roles_that_read_a_users_data_are_private_only_and_the_chat_is_as_it_was(self):
         models = load_models(environ={})
         self.assertIn("trait_maker", ROLES)
-        self.assertEqual(models.private_only_roles, ("account_reader",))
+        self.assertEqual(models.private_only_roles, ("account_reader", "extractor", "trait_maker"))
         self.assertTrue(models.provider_for("account_reader").private)
-        named = {models.model_for(role).id for role in ("site_mapper", "extractor", "trait_maker")}
-        self.assertEqual(named, {"claude-opus-5-6"})
-        self.assertEqual([m.id for m in models.models.values() if m.provider != "rule"], ["claude-opus-5-6"])
+        for role in ("extractor", "trait_maker"):
+            model = models.model_for(role)
+            self.assertEqual((model.id, model.provider), ("deepseek-v4-1-flash", "tinfoil"))
+            self.assertEqual((model.input_usd_per_million, model.output_usd_per_million), (0.60, 1.45))
+            self.assertTrue(models.provider_for(role).private)
+            # Claude's provider is not private: neither role can be moved back to it.
+            with self.assertRaises(ModelsError):
+                load_models(environ={f"PERSONA_MODEL_{role.upper()}": "claude-opus-5-6"})
+        self.assertEqual(models.model_for("site_mapper").id, "claude-opus-5-6")
         self.assertEqual(models.chat_models, ("claude-opus-5-6",))
         # A file that asks for a private-only trait maker is still held to it.
         with self.assertRaises(ModelsError):
