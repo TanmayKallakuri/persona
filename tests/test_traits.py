@@ -12,6 +12,10 @@ from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
 from persona.traits import (
+    INTERESTS_MESSAGE,
+    JOIN_MESSAGE,
+    JOIN_SCHEMA,
+    JOINED_VERSION,
     LABEL_VERSION,
     LABELS_SCHEMA,
     MAX_EVIDENCE,
@@ -20,6 +24,9 @@ from persona.traits import (
     SLOTS,
     Labels,
     clean_label,
+    interests_from_reply,
+    join_labels,
+    join_subjects,
     label_items,
     labels_from_reply,
     messages_for,
@@ -749,6 +756,101 @@ class LabelSearchesTest(unittest.TestCase):
         )
         self.assertEqual(call.code, "label_call_failed")
         self.assertEqual((call.tokens_in, call.tokens_out), (0, 0))
+
+    def test_the_joining_call_is_sent_subjects_and_counts_and_goes_through_the_guard(self):
+        in_use = {"tent pegs": 1, "camping lanterns": 4}
+        reply = json.dumps({"interests": [interest("camping", list(in_use))]})
+        call = join_subjects(self.guard, self.model, self.caller(reply), in_use, {"camping", "baking"})
+        self.assertIsNone(call.code)
+        self.assertEqual(call.broader, {"tent pegs": "camping", "camping lanterns": "camping"})
+        system = f"{JOIN_MESSAGE}\n\n{INTERESTS_MESSAGE}baking; camping"
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": "camping lanterns: 4\ntent pegs: 1"}]
+        self.assertEqual(self.asked, [(self.model.id, messages, JOIN_SCHEMA, "joined_interests")])
+        self.assertEqual((call.tokens_in, call.tokens_out), (1000, 200))
+        self.assertAlmostEqual(call.cost_usd, self.model.cost_usd(1000, 200))
+        self.assertAlmostEqual(self.guard.total_today(), self.model.cost_usd(1000, 200))
+
+    def test_a_joining_call_that_fails_gives_its_code_and_never_raises(self):
+        for answer, code in ((ModelCallTimeout(), "label_timeout"), (RuntimeError("x"), "label_call_failed"),
+                             ("not json", "label_reply_not_valid"), ("[]", "label_reply_not_valid")):  # fmt: skip
+            call = join_subjects(self.guard, self.model, self.caller(answer), {"a": 1, "b": 1})
+            self.assertEqual((call.code, call.broader), (code, {}))
+        capped = SpendGuard(cap_usd=0.0, path=self.spend_path)
+        self.asked.clear()
+        self.assertEqual(join_subjects(capped, self.model, self.caller("{}"), {"a": 1, "b": 1}).code, "label_call_failed")
+        self.assertEqual(self.asked, [])
+
+
+def interest(name, subjects, sensitive=False) -> dict:
+    return {"interest": name, "subjects": subjects, "sensitive": sensitive}
+
+
+class JoinedInterestsTest(unittest.TestCase):
+    SENT = ["running shoes", "running vests", "fitness watches", "desk lamps"]
+
+    def test_the_joined_labels_have_a_version_of_their_own(self):
+        self.assertEqual(JOINED_VERSION, 100 + LABEL_VERSION)
+
+    def read(self, *entries) -> dict:
+        return interests_from_reply({"interests": list(entries)}, self.SENT)
+
+    def test_what_does_not_fit_is_left_out(self):
+        for wrong in (
+            interest("running", ["running shoes"]),  # one subject
+            interest("running", ["running shoes", "race bibs"]),  # one that was sent, one made up
+            interest("injury", ["running shoes", "fitness watches"], sensitive=True),
+            interest("injury", ["running shoes", "fitness watches"], sensitive="no"),
+            interest("one of four words", ["running shoes", "fitness watches"]),
+            interest("running", ["running shoes", "running shoes"]),
+            interest("running", "running shoes"),
+            interest(7, ["running shoes", 7, None, "running vests"]),
+            "text",
+        ):
+            self.assertEqual(self.read(wrong), {}, wrong)
+        for wrong in ({}, [], {"interests": "text"}, None):
+            with self.assertRaises(ValueError):
+                interests_from_reply(wrong, self.SENT)
+
+    def test_a_subject_is_in_one_interest_at_most_the_first(self):
+        found = self.read(interest("Running", ["running shoes", "running vests"]), interest("sport", ["running vests", "fitness watches"]))
+        self.assertEqual(found, {"running shoes": "running", "running vests": "running"})
+
+    def test_a_subject_with_the_interests_own_name_is_part_of_it(self):
+        self.assertEqual(self.read(interest("running shoes", ["running vests"])),
+                         {"running shoes": "running shoes", "running vests": "running shoes"})  # fmt: skip
+
+    def joined(self, items, subjects, brands=None):
+        first = labelled(dict(enumerate(subjects)), brands)
+        labels, repeats = join_labels(items, first, {s: "running" for s in self.SENT[:3]})
+        self.assertEqual(first.subjects, dict(enumerate(subjects)))  # the first labels are not changed
+        return labels, traits_from_labels(items, labels, repeats)
+
+    def test_three_items_of_two_subjects_make_the_joined_interest(self):
+        items = [bought(0), search(1, month="2026-02"), viewed(2, month="2026-03"), search(3)]
+        _, traits = self.joined(items, self.SENT)
+        self.assertEqual([(t["name"], t["evidence"]) for t in traits], [("interest:running", ["id-2", "id-1", "id-0"])])
+        self.assertEqual((traits[0]["value"]["purchases"], traits[0]["value"]["months"]), (1, 3))
+
+    def test_a_receipt_of_a_purchase_does_not_make_or_strengthen_a_joined_interest(self):
+        # The shop's site and its receipt word one purchase differently: the brand is what they share.
+        items = [bought(0), bought(1), search(2)]
+        labels, traits = self.joined(items, ["running shoes", "fitness watches", "running vests"], {0: "zorblat", 1: "zorblat"})
+        self.assertEqual(labels.subjects[0], "running shoes")
+        self.assertEqual([t["name"] for t in traits], ["brand:zorblat"])
+        items.append(viewed(3))
+        labels, traits = self.joined(items, ["running shoes", "running shoes", "running vests", "fitness watches"])
+        self.assertEqual([(t["name"], t["evidence"]) for t in traits], [("interest:running", ["id-3", "id-2", "id-0"])])
+        self.assertEqual(labels.subjects[1], "running")
+        # In another month it is a purchase of its own.
+        items[1] = bought(1, month="2026-05")
+        _, traits = self.joined(items, ["running shoes", "running shoes", "running vests", "fitness watches"])
+        self.assertEqual(len(traits[0]["evidence"]), 4)
+
+    def test_items_of_one_subject_alone_keep_their_own_interest(self):
+        items = [search(n) for n in range(3)]
+        labels, traits = self.joined(items, ["running shoes"] * 3)
+        self.assertEqual([t["name"] for t in traits], ["interest:running shoes"])
+        self.assertEqual(set(labels.subjects.values()), {"running shoes"})
 
 
 if __name__ == "__main__":
