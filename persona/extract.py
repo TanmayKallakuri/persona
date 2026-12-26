@@ -290,19 +290,20 @@ def _days(cells: list[str], today: date) -> set[date]:
 
 def _listed_purchase(
     item: object, names: set[str], lines: list[list[str]], days: list[set[date]], today: date
-) -> tuple[tuple[str, str | None], date] | None:
+) -> tuple[tuple[str, str], date] | None:
     """The page's own cells and the order's date for one item of a purchase history, or None
     when they do not stand together: the date nearest to the name, in its line or above, and
-    the price in its table row, or else the first amount below it, before any other product or
-    date. A quantity is there too, or one line past the amount. A price may be missing."""
+    the price in its table row, or else straight below it, with no line between them but the
+    quantity's: any other line may name a product the reply left out. A quantity is there too,
+    or one line past the price. A name and a date with no price are no purchase."""
     if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("name", "order_date")):
         return None
     name, quantity = _clean(item["name"]).casefold(), item.get("quantity")
+    said = [str(quantity)]  # what the numbers of a line that shows the quantity are
     claimed, nearest = _days([_clean(item["order_date"])], today), set()
     for number, cells in enumerate(lines):
         nearest = days[number] or nearest
-        own = next((cell for cell in cells if cell.casefold() == name), None)
-        if own is None or len(claimed) != 1 or nearest != claimed:
+        if len(claimed) != 1 or nearest != claimed or name not in (cell.casefold() for cell in cells):
             continue
         row = beside = cells
         if len(cells) == 1:
@@ -311,11 +312,12 @@ def _listed_purchase(
                 if dated or not names.isdisjoint(cell.casefold() for cell in line):
                     break
                 beside += line
-            amount = next((at for at, cell in enumerate(beside) if _AMOUNT.search(cell)), len(beside))
-            row, beside = cells + beside[amount : amount + 1], beside[: amount + 2]
-        found = (own, None) if item.get("price") is None else _cells_for(item, [row])
+            below = (at for at, cell in enumerate(beside) if _AMOUNT.search(cell) or re.findall("[0-9]+", cell) != said)
+            price = next(below, len(beside))
+            row, beside = cells + beside[price : price + 1], beside[: price + 2]
+        found = _cells_for(item, [row])
         counts = [re.findall("[0-9]+", cell) for cell in beside if cell.casefold() != name and not _AMOUNT.search(cell)]
-        if found and (quantity is None or quantity in range(1, MAX_QUANTITY + 1) and [str(quantity)] in counts):
+        if found and (quantity is None or quantity in range(1, MAX_QUANTITY + 1) and said in counts):
             return found, *claimed
     return None
 

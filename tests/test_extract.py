@@ -482,10 +482,19 @@ class HistoryTest(unittest.TestCase):
                 extraction = self.read([wrong], page)
                 self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1), wrong)
 
-    def test_a_product_the_page_shows_no_price_for_is_kept_without_one(self):
-        extraction = self.read([bought("November 3, 2026", "USB Cable", None, None)])
-        self.assertEqual([event["payload"] for event in extraction.events], [{"name": "USB Cable", "quantity": 1, "price": None}])
+    def test_a_product_the_page_shows_no_price_for_is_skipped(self):
+        self.assertEqual(self.read([bought("November 3, 2026", "USB Cable", None, None)]).events, [])
         self.assertEqual(self.read([bought("November 3, 2026", "USB Cable", None, "$25.00")]).events, [])
+
+    def test_a_price_below_a_product_the_reply_left_out_is_not_given_to_the_one_above(self):
+        page = "Order placed December 1, 2026\nDesk Lamp\nPhone Case\n$12.50\n"
+        extraction = self.read([bought("December 1, 2026", "Desk Lamp", None, "$12.50")], page)
+        self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1))
+
+    def test_a_name_and_a_date_alone_are_no_purchase(self):
+        page = "Order placed December 1, 2026\nMorgan Example\nDesk Lamp\n$30.00\n"
+        extraction = self.read([bought("December 1, 2026", "Morgan Example", None, None)], page)
+        self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1))
 
     def test_a_product_shown_twice_on_one_day_is_one_purchase(self):
         extraction = self.read([self.RIGHT[0], self.RIGHT[0]], STACKED + TABLE)
