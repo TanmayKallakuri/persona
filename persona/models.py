@@ -45,7 +45,7 @@ PROVIDERS: dict[str, Provider] = {
     # Anthropic's API, which runs Claude. It is no enclave: what a role sends there leaves
     # the private path.
     "anthropic": Provider("anthropic", private=False, api_key_setting="anthropic_api_key"),
-    # No model in models.toml is on Tinfoil now. The provider stays for one that is put back.
+    # Tinfoil runs the one model in an attested enclave.
     "tinfoil": Provider("tinfoil", private=True, api_key_setting="tinfoil_api_key"),
     # A rule is code in this process: nothing leaves the laptop, and it has no key.
     RULE_PROVIDER: Provider(RULE_PROVIDER, private=True, api_key_setting=None),
