@@ -18,9 +18,10 @@ TOKEN = "made-up-token"
 MODELS = load_models(environ={})
 DEFAULT, OTHER = MODELS.chat_models[0], "made-up-second"
 # The committed file lists one chat model. A list of two shows that a person's pick is taken.
+ROLES = {**MODELS.roles, "extractor": OTHER, "trait_maker": OTHER}  # these two need a private provider
 TWO = build_models(
     {
-        "roles": dict(MODELS.roles), "private_only_roles": list(MODELS.private_only_roles),
+        "roles": ROLES, "private_only_roles": list(MODELS.private_only_roles),
         "models": {
             DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1},
             OTHER: {"provider": "tinfoil", "input_usd_per_million": 1, "output_usd_per_million": 1},
@@ -68,14 +69,15 @@ class ChatCase(unittest.TestCase):
 
 class ChatTest(ChatCase):
     def test_the_models_file_lists_the_chat_models_and_the_roles_are_unchanged(self):
-        # One model does every model job, the chat's too.
         self.assertEqual(MODELS.chat_models, ("claude-opus-5-6",))
         self.assertNotIn("chat", MODELS.roles)
         self.assertEqual({MODELS.models[model_id].provider for model_id in MODELS.chat_models}, {"anthropic"})
-        self.assertEqual({MODELS.roles[role] for role in ("site_mapper", "extractor", "trait_maker")}, {DEFAULT})
         base = {
-            "roles": dict(MODELS.roles), "private_only_roles": list(MODELS.private_only_roles),
-            "models": {DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1}},
+            "roles": ROLES, "private_only_roles": list(MODELS.private_only_roles),
+            "models": {
+                DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1},
+                OTHER: {"provider": "tinfoil", "input_usd_per_million": 1, "output_usd_per_million": 1},
+            },
         }  # fmt: skip
         self.assertEqual(build_models(base, {}).chat_models, ())  # a file with no list has no chat
         for bad in ("x", ["not-listed"], [DEFAULT, DEFAULT], [5], ["rule:first_job"]):

@@ -1,13 +1,13 @@
 # Which model each role uses, and what each model costs. No secrets belong in this file.
 # To move a role to another model, change its line under [roles].
 #
-# One model does every model job: Claude, through Anthropic's API (a founder's word of
-# 24 December 2026). Anthropic's API is not a private provider, so the extractor, the
-# trait maker and the chat send a user's own data there.
+# The extractor and the trait maker read a user's own data, so they are on a private
+# provider (a founder's word of 26 December 2026). Claude, through Anthropic's API, does the
+# other model jobs. That API is not a private provider, and the chat sends a user's words there.
 
 # Roles that may only use a private provider. The account reader is a rule: code in this
 # process, which sends nothing anywhere.
-private_only_roles = ["account_reader"]
+private_only_roles = ["account_reader", "extractor", "trait_maker"]
 
 # The models a person may pick for the chat, the first one when they pick none. The chat
 # is no role: it changes nothing in a dream.
@@ -18,8 +18,8 @@ chat_models = ["claude-opus-5-6"]
 main = "rule:first_job"
 site_mapper = "claude-opus-5-6"
 account_reader = "rule:reader_walk"
-extractor = "claude-opus-5-6"
-trait_maker = "claude-opus-5-6"
+extractor = "deepseek-v4-1-flash"
+trait_maker = "deepseek-v4-1-flash"
 
 # Prices are US dollars per million tokens. The providers are listed in code, in PROVIDERS
 # in persona/models.py.
@@ -27,3 +27,8 @@ trait_maker = "claude-opus-5-6"
 provider = "anthropic"
 input_usd_per_million = 4.00
 output_usd_per_million = 20.00
+
+[models."deepseek-v4-1-flash"]
+provider = "tinfoil"
+input_usd_per_million = 0.60
+output_usd_per_million = 1.45

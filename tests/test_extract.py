@@ -12,6 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from persona.extract import (
+    HISTORY_ITEMS_SCHEMA,
+    HISTORY_SYSTEM_MESSAGE,
     MAX_PAGE_CHARS,
     ORDER_ITEMS_SCHEMA,
     SCHEMA_NAME,
@@ -410,6 +412,86 @@ class EventsFromReplyTest(unittest.TestCase):
         self.assertRegex(item_key(PAGE_URL, "Straße"), r"^01JINV0001:[0-9a-f]{16}$")
 
 
+HISTORY = "https://shop.example/purchasehistory/purchases"
+STACKED = """Purchase history
+Order placed December 1, 2026
+Desk Lamp
+$30.00
+Qty: 1
+Phone Case
+Qty: 2
+$12.50
+Order total $55.00
+Order placed November 3, 2026
+Desk Lamp
+$25.00
+Qty: 3
+USB Cable
+Delivered
+"""
+TABLE = """December 1, 2026\tDesk Lamp\t1\t$30.00
+December 1, 2026\tPhone Case\t2\t$12.50
+November 3, 2026\tDesk Lamp\t3\t$25.00
+"""
+
+
+def bought(order_date, name, quantity, price) -> dict:
+    return {"order_date": order_date, "name": name, "quantity": quantity, "price": price}
+
+
+class HistoryTest(unittest.TestCase):
+    """A purchase history: many orders on one page, each product with its own order's values."""
+
+    RIGHT = [
+        bought("December 1, 2026", "Desk Lamp", 1, "$30.00"),
+        bought("December 1, 2026", "Phone Case", 2, "$12.50"),
+        bought("November 3, 2026", "Desk Lamp", 3, "$25.00"),
+    ]
+
+    def read(self, items, page=STACKED):
+        return events_from_reply(json.dumps({"items": items}), page, HISTORY, TODAY)
+
+    def test_each_product_is_kept_with_its_own_orders_date_price_and_quantity(self):
+        for page in (STACKED, TABLE):
+            extraction = self.read(self.RIGHT, page)
+            self.assertEqual((extraction.items_kept, extraction.items_dropped), (3, 0))
+            self.assertEqual(
+                [(e["occurred_at"][:10], e["payload"]["name"], e["payload"]["quantity"], e["payload"]["price"]) for e in extraction.events],
+                [("2026-12-01", "Desk Lamp", 1, "$30.00"), ("2026-12-01", "Phone Case", 2, "$12.50"), ("2026-11-03", "Desk Lamp", 3, "$25.00")],
+            )
+            self.assertEqual(
+                [event["raw_ref"] for event in extraction.events],
+                [f"{HISTORY}#2026-12-01", f"{HISTORY}#2026-12-01", f"{HISTORY}#2026-11-03"],
+            )
+            self.assertEqual(extraction.events[2]["item_ref"], item_key(f"{HISTORY}#2026-11-03", "Desk Lamp"))
+            self.assertEqual(len(set(keys(extraction))), 3)
+
+    def test_a_value_of_another_purchase_drops_the_item(self):
+        for page in (STACKED, TABLE):
+            for wrong in (
+                bought("November 3, 2026", "Phone Case", 2, "$12.50"),  # another order's date
+                bought("December 1, 2026", "Phone Case", 2, "$30.00"),  # another product's price
+                bought("November 3, 2026", "Desk Lamp", 3, "$30.00"),  # the same product's other price
+                bought("December 1, 2026", "Phone Case", 3, "$12.50"),  # another product's quantity
+                bought("December 1, 2026", "Phone Case", "2", "$12.50"),
+                bought("December 1, 2026", "Not On The Page", 1, "$30.00"),
+                bought("December 2, 2026", "Desk Lamp", 1, "$30.00"),  # a date the page does not show
+                bought(None, "Desk Lamp", 1, "$30.00"),
+                "Desk Lamp",
+            ):
+                extraction = self.read([wrong], page)
+                self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1), wrong)
+
+    def test_a_product_the_page_shows_no_price_for_is_kept_without_one(self):
+        extraction = self.read([bought("November 3, 2026", "USB Cable", None, None)])
+        self.assertEqual([event["payload"] for event in extraction.events], [{"name": "USB Cable", "quantity": 1, "price": None}])
+        self.assertEqual(self.read([bought("November 3, 2026", "USB Cable", None, "$25.00")]).events, [])
+
+    def test_a_product_shown_twice_on_one_day_is_one_purchase(self):
+        extraction = self.read([self.RIGHT[0], self.RIGHT[0]], STACKED + TABLE)
+        self.assertEqual((extraction.items_kept, extraction.items_dropped), (1, 1))
+
+
 class CallTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -461,6 +543,20 @@ class CallTest(unittest.TestCase):
         self.assertEqual(messages[0]["content"], SYSTEM_MESSAGE)
         self.assertEqual(messages[1]["content"], f"<page_text>\n{PAGE}\n</page_text>")
         self.assertNotIn(PAGE_URL, json.dumps(messages))  # the address is not sent
+
+    def test_a_purchase_history_is_asked_for_each_items_own_date(self):
+        page = "November 3, 2026\nThor Hammer\n$11.14\n"
+        answer = json.dumps({"items": [bought("November 3, 2026", "Thor Hammer", None, "$11.14")]})
+        call = extract_page(self.guard, self.model, self.caller(answer), HISTORY, page, TODAY)
+        self.assertEqual((call.code, call.extraction.items_kept), (None, 1))
+        self.assertAlmostEqual(self.guard.total_today(), self.model.cost_usd(400, 90))  # through the spend guard
+        (_, messages, schema, _), = self.asked
+        self.assertEqual(messages, messages_for(page, HISTORY_SYSTEM_MESSAGE))
+        self.assertIs(schema, HISTORY_ITEMS_SCHEMA)
+        self.assertEqual(schema["required"], ["items"])
+        one = schema["properties"]["items"]["items"]
+        self.assertEqual(one["required"], ["order_date", "name", "quantity", "price"])
+        self.assertEqual(one["properties"]["quantity"], {"type": ["integer", "null"]})
 
     def test_the_schema(self):
         self.assertEqual(ORDER_ITEMS_SCHEMA["required"], ["order_date", "items"])
@@ -518,6 +614,14 @@ class CollectorTest(unittest.TestCase):
         self.assertIs(order_page(INVOICES, [INVOICES]), False)  # a list with no pattern has no order page
         self.assertIs(PageCollector([INVOICES]).take(INVOICES, PAGE), False)
         self.assertEqual(collector.pages(), [])
+
+    def test_an_approved_purchase_history_is_taken_only_on_a_list_with_no_pattern(self):
+        self.assertIs(order_page(HISTORY, [HISTORY]), True)
+        self.assertIs(PageCollector([HISTORY]).take(HISTORY, PAGE), True)
+        for address in (f"{HISTORY}?page=2", f"{HISTORY}/1", "https://other.example/purchasehistory/purchases"):
+            self.assertIs(order_page(address, [HISTORY]), False, address)
+        self.assertIs(order_page(HISTORY, ["https://shop.example/account"]), False)  # the name approves nothing
+        self.assertIs(order_page(HISTORY, [HISTORY, f"{HISTORY}/*"]), False)  # the order pages are read instead
 
     def test_a_text_that_is_empty_too_long_or_not_text_is_not_taken(self):
         collector = PageCollector(ADDRESSES)
