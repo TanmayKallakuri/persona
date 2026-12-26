@@ -78,18 +78,24 @@ class ModelsTest(unittest.TestCase):
         self.assertIn("trait_maker", ROLES)
         self.assertEqual(models.private_only_roles, ("account_reader", "extractor", "trait_maker"))
         self.assertTrue(models.provider_for("account_reader").private)
-        # Claude's provider is not private: a file that lists it and names it is refused.
+        # A committed file that lists a model on a provider that is not private and names it is refused.
         with MODELS_PATH.open("rb") as file:
             data = tomllib.load(file)
-        data["models"]["claude-opus-5-6"] = {
-            "provider": "anthropic", "input_usd_per_million": 4.0, "output_usd_per_million": 20.0,
-        }  # fmt: skip
+        data["models"]["model-open"] = GOOD["models"]["model-open"]
         with self.assertRaisesRegex(ModelsError, "not private"):
-            build_models({**data, "model": "claude-opus-5-6"}, environ={})
+            build_models({**data, "model": "model-open"}, environ={})
         for role in ("extractor", "trait_maker"):
             self.assertTrue(models.provider_for(role).private)
             with self.assertRaisesRegex(ModelsError, "not private"):
-                build_models(data, environ={f"PERSONA_MODEL_{role.upper()}": "claude-opus-5-6"})
+                build_models(data, environ={f"PERSONA_MODEL_{role.upper()}": "model-open"})
+
+    def test_the_only_provider_of_a_model_is_the_private_one(self):
+        with MODELS_PATH.open("rb") as file:
+            data = tomllib.load(file)
+        self.assertEqual(set(PROVIDERS) - {"open"}, {"tinfoil", "rule"})
+        data["models"]["claude-opus-5-6"] = {**GOOD["models"]["model-b"], "provider": "anthropic"}
+        with self.assertRaisesRegex(ModelsError, "unknown provider"):
+            build_models({**data, "model": "claude-opus-5-6"}, environ={})
         # A file that asks for a private-only trait maker is still held to it.
         with self.assertRaises(ModelsError):
             build_models(

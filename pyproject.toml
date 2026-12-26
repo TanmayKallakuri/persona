@@ -11,7 +11,6 @@ requires-python = ">=3.11"
 dependencies = [
     "kernel==0.160.0",     # Kernel SDK: creates and deletes cloud browsers
     "playwright==1.65.3",  # drives the Kernel browser over CDP, as Kernel's docs show
-    "anthropic==2.25.0",   # Anthropic's SDK: the provider `anthropic`, which models.toml does not use
     "tinfoil==0.15.0",     # calls the one model: Tinfoil's OpenAI-compatible client, which verifies the enclave
     "httpx==0.29.0",       # sends results to the ingest endpoint
     "keyring==25.7.0",     # keeps saved logins in the operating system's credential store

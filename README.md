@@ -272,7 +272,7 @@ To move Persona to another model, list it under `[models]` and change that one l
 
 The `main` role, which picks a dream's next job, and the signed-in reader (`account_reader`) are rules, code that sends nothing anywhere. They are the two lines under `[roles]`.
 
-The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `tinfoil`, which the one model is on, `anthropic` (no enclave, so the checks refuse it for the one model), and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
+The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `tinfoil`, which the one model is on, and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
 
 The file is checked at start-up, before any browser starts. Every role must name a listed model or a registered rule, every model needs a provider from the list in code and both prices, and the roles in `private_only_roles` must use a private provider. A `providers` section in the file is an error.
 
