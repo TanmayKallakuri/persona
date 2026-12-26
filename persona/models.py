@@ -42,7 +42,7 @@ RULE_PROVIDER = "rule"
 RULE_PREFIX = "rule:"
 
 PROVIDERS: dict[str, Provider] = {
-    # No model in models.toml is on Tinfoil now. The provider stays for one that is put back.
+    # Tinfoil runs the one model in an attested enclave.
     "tinfoil": Provider("tinfoil", private=True, api_key_setting="tinfoil_api_key"),
     # A rule is code in this process: nothing leaves the laptop, and it has no key.
     RULE_PROVIDER: Provider(RULE_PROVIDER, private=True, api_key_setting=None),
