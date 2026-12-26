@@ -184,7 +184,7 @@ _MONTHS = {
         (
             ("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"),
             ("may",), ("june", "jun"), ("july", "jul"), ("august", "aug"),
-            ("september", "sep"), ("october", "oct"), ("november", "nov"), ("december", "dec"),
+            ("september", "sept", "sep"), ("october", "oct"), ("november", "nov"), ("december", "dec"),
         ),
         start=1,
     )
@@ -192,8 +192,11 @@ _MONTHS = {
 }  # fmt: skip
 _AMOUNT = re.compile(r"[$€£¥₹]\s?[0-9]|[0-9][.,][0-9]{2}(?![0-9])")  # a line that speaks of money
 _YEAR_FIRST = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?![0-9])")
-_MONTH_FIRST = re.compile(r"([A-Za-z]+) ([0-9]{1,2}),? ([0-9]{4})")
-_DAY_FIRST = re.compile(r"([0-9]{1,2}) ([A-Za-z]+) ([0-9]{4})")
+_MONTH = "|".join(sorted(_MONTHS, key=len, reverse=True))  # found also when glued to a label: "PLACEDNovember"
+_MONTH_FIRST = re.compile(rf"({_MONTH}) ([0-9]{{1,2}}),? ([0-9]{{4}})", re.IGNORECASE)
+_DAY_FIRST = re.compile(rf"([0-9]{{1,2}}) ({_MONTH}) ([0-9]{{4}})", re.IGNORECASE)
+# One price that a shop writes twice in a cell: "$59.99$5999", "$59.99 $59.99".
+_TWICE = re.compile(r"^(([$€£¥₹])([0-9,]+)\.([0-9]{2}))(?: ?\2\3\.\4|\2\3\4)$")
 
 
 def _clean(text: str) -> str:
@@ -314,7 +317,7 @@ def _listed_purchase(
                 beside += line
             below = (at for at, cell in enumerate(beside) if _AMOUNT.search(cell) or re.findall("[0-9]+", cell) != said)
             price = next(below, len(beside))
-            row, beside = cells + beside[price : price + 1], beside[: price + 2]
+            row, beside = cells + [_TWICE.sub(r"\1", cell) for cell in beside[price : price + 1]], beside[: price + 2]
         found = _cells_for(item, [row])
         counts = [re.findall("[0-9]+", cell) for cell in beside if cell.casefold() != name and not _AMOUNT.search(cell)]
         if found and (quantity is None or quantity in range(1, MAX_QUANTITY + 1) and said in counts):
