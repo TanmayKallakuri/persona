@@ -266,17 +266,17 @@ An event's `amount` is the line's price, the price of one unit times the quantit
 
 ## Models
 
-`models.toml` lists the models with their prices and which model each role uses. The roles are `main`, `site_mapper`, `account_reader`, `extractor` and `trait_maker`. To move a role to another model, change its line under `[roles]`. No code changes.
+One model does every model job: `kimi-k3-1-pro`, Kimi K3.1 Pro, on Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the extractor, the trait maker and the chat's model. `models.toml` names it once, in the line `model = "..."`, with its price below. There is no second model, no router and no fallback: a file or an override that would put two models to work is refused before anything starts.
 
-One model does every model job: `claude-opus-5-6`, Claude, through Anthropic's API (a founder's word of 24 December 2026). It is the site mapper, the extractor, the trait maker and the chat's model. Its key is `ANTHROPIC_API_KEY`, in `.env` or in the host's secret store. Anthropic's API is not a private provider, so what those jobs are given is sent to Anthropic: page text, mail receipts, the words behind traits and chat messages. The signed-in reader (`account_reader`) and the `main` role are rules, code that sends nothing anywhere.
+To move Persona to another model, list it under `[models]` and change that one line. No code changes. It has to be on a private provider, because one model reads a user's pages, mail and notes and answers the chat: `private_only_roles` holds it to that. A model on a provider the code does not know yet needs one caller function in `persona/gateway.py` and one line in `PROVIDERS`. Every caller takes and gives the same shapes, so nothing else changes. Labels are stored per model, so the first dream after a change labels every stored event once more.
 
-To put another model in, add its `[models]` entry and name it in `[roles]` and `chat_models`. A model on a provider the code does not know yet needs one caller function in `persona/gateway.py` and one line in `PROVIDERS`. Every caller takes and gives the same shapes, so nothing else changes.
+The `main` role, which picks a dream's next job, and the signed-in reader (`account_reader`) are rules, code that sends nothing anywhere. They are the two lines under `[roles]`.
 
-The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `anthropic`, `tinfoil` (kept for a model that is put back; none is on it now), and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
+The providers are listed in code, in `PROVIDERS` in `persona/models.py`: `tinfoil`, which the one model is on, `anthropic` (no enclave, so the checks refuse it for the one model), and `rule`. A role may name a rule from `persona/rules.py` in place of a model, as `rule:<name>`. A rule needs no `[models]` entry, costs nothing, and goes through the spend guard as a model does. The `main` role is `rule:first_job`.
 
 The file is checked at start-up, before any browser starts. Every role must name a listed model or a registered rule, every model needs a provider from the list in code and both prices, and the roles in `private_only_roles` must use a private provider. A `providers` section in the file is an error.
 
-To try another listed model for one command, set `PERSONA_MODEL_<ROLE>` to its id, for example `PERSONA_MODEL_SITE_MAPPER=<model id>`. It goes through the same checks.
+To try another listed model for one command, set `PERSONA_MODEL_<ROLE>` to its id for each role a model does (`SITE_MAPPER`, `EXTRACTOR` and `TRAIT_MAKER`). It goes through the same checks, so one role alone is refused.
 
 ### Comparing models
 

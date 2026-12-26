@@ -34,7 +34,8 @@ script = load_script("traits")
 USER = "11111111-1111-1111-1111-111111111111"
 TZ = "America/Los_Angeles"
 CONFIG = Config("made-up-key", "made-up-key", "https://backend.example/functions/v1/ingest", "made-up-token")
-MODEL_ID = "deepseek-v4-1-flash"
+MODEL = load_models(environ={}).model_for("trait_maker")  # what models.toml names
+MODEL_ID = MODEL.id
 MAKER = f"model:{MODEL_ID}"
 PAGE = 200
 
@@ -217,7 +218,7 @@ class TraitsScriptTest(ScriptCase):
                 "Labelled now: 3 in 1 calls, sensitive: 1, not labelled: 1",
                 "Subject traits: 1, brand traits: 1",
                 "Published: 6 counted and 2 labelled traits from 5 searches and 0 purchases in 0 orders, 2 left out",
-                f"Model: {MODEL_ID}, tokens 2000 in 500 out, cost $0.001925",
+                f"Model: {MODEL_ID}, tokens 2000 in 500 out, cost ${MODEL.cost_usd(2000, 500):.6f}",
             ],
         )
         self.assertEqual(store.names(), ["inputs", "labels", "publish"])
@@ -429,10 +430,10 @@ class TraitsScriptTest(ScriptCase):
                 "Labelled now: 165 in 5 calls, sensitive: 0, not labelled: 0",
                 "Subject traits: 1, brand traits: 1",
                 "Published: 6 counted and 2 labelled traits from 165 searches and 0 purchases in 0 orders, 2 left out",
-                f"Model: {MODEL_ID}, tokens 10000 in 2500 out, cost $0.009625",
+                f"Model: {MODEL_ID}, tokens 10000 in 2500 out, cost ${MODEL.cost_usd(10000, 2500):.6f}",
             ],
         )
-        self.assertAlmostEqual(SpendGuard(path=self.spend_path).total_today(), 0.009625)
+        self.assertAlmostEqual(SpendGuard(path=self.spend_path).total_today(), MODEL.cost_usd(10000, 2500))
 
     def test_no_searches_make_no_call_and_an_empty_list_is_still_published(self):
         store = FakeStore(searches=[], left_out=0)

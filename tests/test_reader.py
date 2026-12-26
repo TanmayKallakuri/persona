@@ -615,7 +615,7 @@ class ReadingJobTest(ReadingCase):
         self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
 
     def test_a_role_that_names_a_model_ends_the_job_before_anything_starts(self):
-        # Claude is on no private provider, so the file itself refuses it here.
+        # A model the file does not list is refused by the file itself.
         with self.assertRaises(ModelsError):
             load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "claude-opus-5-6"})
         # A model on a private provider passes the file, and the job refuses it.
@@ -915,7 +915,7 @@ class ExtractingJobTest(ReadingCase):
             self.assert_rows_hold_no_page_text(job)
             reads.append(job.events)
         self.assertEqual([asked[1][0]["content"] for asked in self.asked], [HISTORY_SYSTEM_MESSAGE] * 2)
-        self.assertEqual({asked[0] for asked in self.asked}, {"deepseek-v4-1-flash"})
+        self.assertEqual({asked[0] for asked in self.asked}, {self.models.model_for("extractor").id})
         # The database keeps one row for each item_ref: the hammer is a duplicate the second time.
         self.assertEqual(reads[0], [reads[1][1]])
         self.assertEqual(len({event["item_ref"] for event in reads[1]}), 2)

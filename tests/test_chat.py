@@ -5,31 +5,26 @@ import asyncio
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from persona import chat
 from persona.gateway import ModelCallTimeout
-from persona.models import ModelsError, build_models, load_models
+from persona.models import load_models
 from persona.spend import SpendGuard
 
 TOKEN = "made-up-token"
 MODELS = load_models(environ={})
 DEFAULT, OTHER = MODELS.chat_models[0], "made-up-second"
-# The committed file lists one chat model. A list of two shows that a person's pick is taken.
-ROLES = {**MODELS.roles, "extractor": OTHER, "trait_maker": OTHER}  # these two need a private provider
-TWO = build_models(
-    {
-        "roles": ROLES, "private_only_roles": list(MODELS.private_only_roles),
-        "models": {
-            DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1},
-            OTHER: {"provider": "tinfoil", "input_usd_per_million": 1, "output_usd_per_million": 1},
-        },
-        "chat_models": [DEFAULT, OTHER],
-    },
-    {},
-)  # fmt: skip
+# The file gives the chat one model. A list of two, which no file can give, shows that only a
+# model on the list is taken.
+TWO = replace(
+    MODELS,
+    models={**MODELS.models, OTHER: replace(MODELS.models[DEFAULT], id=OTHER)},
+    chat_models=(DEFAULT, OTHER),
+)
 MARKER = "WORDS-OF-THE-PERSON-7f3a"
 TRAIT = "A-TRAIT-OF-THE-PERSON-91c2"
 
@@ -68,21 +63,10 @@ class ChatCase(unittest.TestCase):
 
 
 class ChatTest(ChatCase):
-    def test_the_models_file_lists_the_chat_models_and_the_roles_are_unchanged(self):
-        self.assertEqual(MODELS.chat_models, ("claude-opus-5-6",))
+    def test_the_chat_is_on_the_model_of_the_roles_and_its_provider_is_private(self):
+        self.assertEqual(MODELS.chat_models, (MODELS.model_for("extractor").id,))
         self.assertNotIn("chat", MODELS.roles)
-        self.assertEqual({MODELS.models[model_id].provider for model_id in MODELS.chat_models}, {"anthropic"})
-        base = {
-            "roles": ROLES, "private_only_roles": list(MODELS.private_only_roles),
-            "models": {
-                DEFAULT: {"provider": "anthropic", "input_usd_per_million": 1, "output_usd_per_million": 1},
-                OTHER: {"provider": "tinfoil", "input_usd_per_million": 1, "output_usd_per_million": 1},
-            },
-        }  # fmt: skip
-        self.assertEqual(build_models(base, {}).chat_models, ())  # a file with no list has no chat
-        for bad in ("x", ["not-listed"], [DEFAULT, DEFAULT], [5], ["rule:first_job"]):
-            with self.assertRaises(ModelsError):
-                build_models({**base, "chat_models": bad}, {})
+        self.assertTrue(MODELS.provider_for("extractor").private)
 
     def test_an_answer_and_its_notes_come_back_and_the_call_goes_through_the_guard(self):
         notes = [{"text": " The person  runs every morning. ", "sensitive": False}, {"text": "The person has asthma.", "sensitive": True}]
