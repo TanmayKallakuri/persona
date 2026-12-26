@@ -95,50 +95,69 @@ def stored_label(item: dict) -> tuple[str, str | None, str | None] | None:
     return state, subject, brand if brand is not None and len(brand) <= MAX_BRAND_CHARS else None
 
 
+def too_few(items: list[dict], labels: Labels) -> bool:
+    """Whether the labels cover less than 80% of the items. Then nothing is published."""
+    covered = len(labels.subjects) + len(labels.sensitive)
+    if covered * 5 >= len(items) * 4:
+        return False
+    print(f"Not published: labels cover {covered} of {len(items)} searches and purchases")
+    return True
+
+
 def join(
     store: PersonaStore, user_id: str, tz: str, maker: str, items: list[dict], labels: Labels,
     ask: Callable[[set[str]], JoinCall],
-) -> tuple[Labels, int, set[int], JoinCall]:  # fmt: skip
-    """The labels to publish, their version, the purchases an interest does not count again,
-    and the joining call. The joined labels are stored beside the first ones, as a version
-    of their own, so a first label is never changed. ask makes the call. It is made only
-    when an item has no joined label yet. When it fails, the interests found before are
-    kept, and with none the first labels are published."""
+) -> tuple[Labels, int, JoinCall]:  # fmt: skip
+    """The labels to publish, their version, and the joining call. The joined labels are
+    stored beside the first ones, as a version of their own, so a first label is never
+    changed. ask makes the call. It is made only when an item has no joined label yet.
+    When it fails, no joined label is written: the joined labels stored before are
+    published as they are, and an item without one is left out and asked about on the next
+    run. With no interest joined before, the first labels are published."""
     call = JoinCall(None)
     subjects = set(labels.subjects.values())
     if len(subjects) < 2:
-        return labels, LABEL_VERSION, set(), call  # nothing to join
-    before = {item["id"]: stored_label(item) for item in read_items(store, user_id, tz, maker, JOINED_VERSION)}
-    broader: dict[str, str] = {}
-    new = False
-    for i, subject in labels.subjects.items():
-        stored = before.get(items[i]["id"])
-        if stored is None or stored[1] is None:
-            new = True
-        elif stored[1] != subject:
-            broader[subject] = stored[1]
+        return labels, LABEL_VERSION, call  # nothing to join
+    stored = {item["id"]: stored_label(item) for item in read_items(store, user_id, tz, maker, JOINED_VERSION)}
+    before = [stored.get(item["id"]) for item in items]
+    # What the last joining that worked made of the items it saw, and their first labels.
+    earlier, first = Labels(), Labels()
+    for i, label in enumerate(before):
+        state, subject, brand = label or ("unknown", None, None)
+        if state == "sensitive":
+            earlier.sensitive.add(i)
+        elif subject is not None and i in labels.subjects:
+            earlier.subjects[i], first.subjects[i] = subject, labels.subjects[i]
+            if brand is not None:
+                earlier.brands[i] = brand
+    broader = {first.subjects[i]: name for i, name in earlier.subjects.items() if first.subjects[i] != name}
     # A subject that has the interest's own name carries it as its first label.
-    broader.update({name: name for name in set(broader.values()) if name in subjects})
-    if new:
+    broader.update({name: name for name in set(broader.values()) if name in first.subjects.values()})
+    if len(first.subjects) < len(labels.subjects):
         call = ask(set(broader.values()))
-        if call.code is None:
-            broader = call.broader
-        else:
+        if call.code is not None:
             print(f"Joining failed: {call.code}")
             if not broader:
-                return labels, LABEL_VERSION, set(), call
-    joined, repeats = join_labels(items, labels, broader)
+                return labels, LABEL_VERSION, call
+            # Only an interest that its items still support, should some of them be gone.
+            still = join_labels(first, broader).subjects
+            for i in [i for i, name in earlier.subjects.items() if still[i] != name]:
+                del earlier.subjects[i]
+                earlier.brands.pop(i, None)
+            return earlier, JOINED_VERSION, call
+        broader = call.broader
+    joined = join_labels(labels, broader)
     to_store = []
     for i, item in enumerate(items):
         state = "labelled" if i in joined.subjects else "sensitive" if i in joined.sensitive else "unknown"
         subject, brand = joined.subjects.get(i), joined.brands.get(i)
-        if before.get(item["id"]) != (state, subject, brand):
+        if before[i] != (state, subject, brand):
             to_store.append({"id": item["id"], "state": state, "subject": subject, "brand": brand})
     for start in range(0, len(to_store), STORED_AT_ONCE):
         store.labels(user_id, maker, JOINED_VERSION, to_store[start : start + STORED_AT_ONCE])
-    moved = {labels.subjects[i] for i in labels.subjects if labels.subjects[i] != joined.subjects[i]}
+    moved = {subject for i, subject in labels.subjects.items() if joined.subjects[i] != subject}
     print(f"Joined: {len(moved)} subjects into {len({broader[subject] for subject in moved})} interests")
-    return joined, JOINED_VERSION, repeats, call
+    return joined, JOINED_VERSION, call
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -231,18 +250,18 @@ def main(argv: list[str] | None = None) -> int:
             f"not labelled: {unknown_now}"
         )
 
-        covered = len(labels.subjects) + len(labels.sensitive)
-        if covered * 5 < len(items) * 4:  # less than 80%
-            print(f"Not published: labels cover {covered} of {len(items)} searches and purchases")
+        if too_few(items, labels):
             return 1
-        labels, version, repeats, call = join(
+        labels, version, call = join(
             store, args.user, args.tz, maker, items, labels,
             lambda known: join_subjects(guard, model, caller, in_use, known),
         )  # fmt: skip
         tokens_in += call.tokens_in
         tokens_out += call.tokens_out
         cost_usd += call.cost_usd
-        traits = traits_from_labels(items, labels, repeats)
+        if too_few(items, labels):  # a joining that failed left out too many
+            return 1
+        traits = traits_from_labels(items, labels)
         interests = sum(1 for trait in traits if trait["kind"] == "interest")
         print(f"Subject traits: {interests}, brand traits: {len(traits) - interests}")
         # An empty list is still published: the new set replaces the old.

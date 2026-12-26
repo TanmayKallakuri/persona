@@ -815,15 +815,24 @@ class JoinedInterestsTest(unittest.TestCase):
         found = self.read(interest("Running", ["running shoes", "running vests"]), interest("sport", ["running vests", "fitness watches"]))
         self.assertEqual(found, {"running shoes": "running", "running vests": "running"})
 
-    def test_a_subject_with_the_interests_own_name_is_part_of_it(self):
-        self.assertEqual(self.read(interest("running shoes", ["running vests"])),
-                         {"running shoes": "running shoes", "running vests": "running shoes"})  # fmt: skip
+    def test_the_interests_own_name_is_no_support_unless_the_reply_names_that_subject(self):
+        sent = ["running", "running vests"]
+        for subjects in (["running vests", "invented"], ["running vests"]):
+            self.assertEqual(interests_from_reply({"interests": [interest("running", subjects)]}, sent), {}, subjects)
+        found = interests_from_reply({"interests": [interest("running", sent)]}, sent)
+        self.assertEqual(found, {"running": "running", "running vests": "running"})
+
+    def test_an_interest_with_the_name_of_a_subject_it_does_not_name_is_not_joined(self):
+        first = labelled({0: "running", 1: "running vests", 2: "running shoes", 3: "running shoes"})
+        named = {"running vests": "running", "running shoes": "running"}
+        self.assertEqual(join_labels(first, named).subjects, first.subjects)
+        self.assertEqual(set(join_labels(first, {**named, "running": "running"}).subjects.values()), {"running"})
 
     def joined(self, items, subjects, brands=None):
         first = labelled(dict(enumerate(subjects)), brands)
-        labels, repeats = join_labels(items, first, {s: "running" for s in self.SENT[:3]})
+        labels = join_labels(first, {s: "running" for s in self.SENT[:3]})
         self.assertEqual(first.subjects, dict(enumerate(subjects)))  # the first labels are not changed
-        return labels, traits_from_labels(items, labels, repeats)
+        return labels, traits_from_labels(items, labels)
 
     def test_three_items_of_two_subjects_make_the_joined_interest(self):
         items = [bought(0), search(1, month="2026-02"), viewed(2, month="2026-03"), search(3)]
@@ -831,20 +840,16 @@ class JoinedInterestsTest(unittest.TestCase):
         self.assertEqual([(t["name"], t["evidence"]) for t in traits], [("interest:running", ["id-2", "id-1", "id-0"])])
         self.assertEqual((traits[0]["value"]["purchases"], traits[0]["value"]["months"]), (1, 3))
 
-    def test_a_receipt_of_a_purchase_does_not_make_or_strengthen_a_joined_interest(self):
-        # The shop's site and its receipt word one purchase differently: the brand is what they share.
-        items = [bought(0), bought(1), search(2)]
-        labels, traits = self.joined(items, ["running shoes", "fitness watches", "running vests"], {0: "zorblat", 1: "zorblat"})
-        self.assertEqual(labels.subjects[0], "running shoes")
-        self.assertEqual([t["name"] for t in traits], ["brand:zorblat"])
-        items.append(viewed(3))
-        labels, traits = self.joined(items, ["running shoes", "running shoes", "running vests", "fitness watches"])
-        self.assertEqual([(t["name"], t["evidence"]) for t in traits], [("interest:running", ["id-3", "id-2", "id-0"])])
-        self.assertEqual(labels.subjects[1], "running")
-        # In another month it is a purchase of its own.
-        items[1] = bought(1, month="2026-05")
-        _, traits = self.joined(items, ["running shoes", "running shoes", "running vests", "fitness watches"])
-        self.assertEqual(len(traits[0]["evidence"]), 4)
+    def test_two_items_of_two_subjects_are_too_few(self):
+        labels, traits = self.joined([bought(0), search(1)], ["running shoes", "running vests"])
+        self.assertEqual((labels.subjects, traits), ({0: "running shoes", 1: "running vests"}, []))
+
+    def test_purchases_of_one_month_and_one_brand_or_subject_are_each_counted(self):
+        # Neither says that two rows are one purchase. What would say so is not in the items.
+        items = [bought(0), bought(1), bought(2), bought(3)]
+        subjects = ["running shoes", "running shoes", "running vests", "fitness watches"]
+        _, traits = self.joined(items, subjects, {0: "zorblat", 2: "zorblat"})
+        self.assertEqual([(t["name"], len(t["evidence"])) for t in traits], [("interest:running", 4), ("brand:zorblat", 2)])
 
     def test_items_of_one_subject_alone_keep_their_own_interest(self):
         items = [search(n) for n in range(3)]

@@ -740,12 +740,59 @@ class JoiningTest(ScriptCase):
             self.assertEqual((store.calls[-1][0], store.calls[-1][4]), ("publish", 3))
             self.assertEqual([t["name"] for t in store.calls[-1][5]], ["interest:camping lanterns", "brand:zorblat"])
 
-    def test_a_failed_call_keeps_the_interests_found_before(self):
+    def test_a_failed_call_keeps_the_interests_found_before_and_marks_nothing_as_done(self):
         new = {"id": "id-5", "kind": "purchased", "words": "tent pegs, ten", "month": "2026-04", "label": stored("tent pegs")}
-        store = FakeStore(searches=[*self.ITEMS, new], joined=self.JOINED)
+        for answer in (ModelCallTimeout(), RuntimeError("x"), "not json"):
+            store = FakeStore(searches=[new, *self.ITEMS], joined=self.JOINED)
+            code, printed = self.run_script(store, interests=answer)
+            # Nothing is written. The new item has no joined label, so it is left out and asked about again.
+            self.assertEqual((code, store.names()), (0, ["inputs", "inputs", "publish"]))
+            self.assertEqual(store.calls[-1][4], 103)
+            self.assertEqual([(t["name"], t["evidence"]) for t in store.calls[-1][5]],
+                             [("interest:camping", ["id-2", "id-1", "id-0"])])  # fmt: skip
+            self.assertIn("Joining failed: ", printed)
+        store = FakeStore(searches=[new, *self.ITEMS], joined=self.JOINED)
+        self.run_script(store, interests=[self.CAMPING])
+        self.assertEqual(len(self.joining), 1)
+        self.assertEqual([len(t["evidence"]) for t in store.calls[-1][5]], [4])
+
+    # Three purchases of one month, joined as running on an earlier run, and an older one that is new.
+    BOUGHT = [
+        {"id": f"id-{n}", "kind": "purchased", "words": f"{brand} {subject}", "month": "2026-03", "label": stored(subject, brand)}
+        for n, (subject, brand) in enumerate((("shoes", "second"), ("shoes", "first"), ("vest", "second"), ("watch", "third")))
+    ]
+    RUNNING = {item["id"]: stored("running", item["label"]["brand"]) for item in BOUGHT[1:]}
+
+    def test_an_older_purchase_and_a_timeout_do_not_undo_an_interest(self):
+        store = FakeStore(searches=self.BOUGHT, joined=self.RUNNING)
+        code, printed = self.run_script(store, interests=ModelCallTimeout())
+        # Three of four items have joined labels, under 80%: the persona of the last run stays as it is.
+        self.assertEqual((code, store.names()), (1, ["inputs", "inputs"]))
+        self.assertIn("Not published: labels cover 3 of 4 searches and purchases", printed.splitlines())
+        # With enough of them the same interest is published again, from the same three purchases.
+        rest = {"id": "id-9", "kind": "searched", "words": "desk lamp", "month": "2026-03", "label": stored("desk lamps")}
+        store = FakeStore(searches=[*self.BOUGHT, rest], joined={**self.RUNNING, "id-9": stored("desk lamps")})
         self.assertEqual(self.run_script(store, interests=ModelCallTimeout())[0], 0)
-        self.assertEqual(store.calls[-1][4], 103)
-        self.assertEqual([(t["name"], len(t["evidence"])) for t in store.calls[-1][5]], [("interest:camping", 4)])
+        self.assertEqual(store.names(), ["inputs", "inputs", "publish"])
+        self.assertEqual([(t["name"], t["evidence"]) for t in store.calls[-1][5]], [("interest:running", ["id-3", "id-2", "id-1"])])
+
+    def test_a_joining_that_works_takes_the_older_purchase_in(self):
+        store = FakeStore(searches=self.BOUGHT, joined=self.RUNNING)
+        interests = [{"interest": "running", "subjects": ["shoes", "vest", "watch"], "sensitive": False}]
+        self.assertEqual(self.run_script(store, interests=interests)[0], 0)
+        self.assertEqual([e["id"] for e in store.calls[2][4]], ["id-0"])
+        self.assertEqual([(t["name"], len(t["evidence"])) for t in store.calls[-1][5]],
+                         [("interest:running", 4), ("brand:second", 2)])  # fmt: skip
+
+    def test_a_failed_call_does_not_keep_an_interest_whose_items_are_gone(self):
+        # Of the three subjects behind camping only the lanterns are left.
+        left = [{**self.ITEMS[0], "id": f"id-0{n}"} for n in range(3)]
+        others = [{**self.ITEMS[3], "id": f"id-3{n}"} for n in range(20)]
+        new = {**self.ITEMS[1], "id": "id-5"}
+        joined = {item["id"]: stored("camping") for item in left} | {item["id"]: stored("desk lamps") for item in others}
+        store = FakeStore(searches=[*left, *others, new], joined=joined)
+        self.assertEqual(self.run_script(store, interests=ModelCallTimeout())[0], 0)
+        self.assertEqual([(t["name"], len(t["evidence"])) for t in store.calls[-1][5]], [("interest:desk lamps", 20)])
 
     def test_one_subject_is_not_joined_and_costs_no_call(self):
         store = FakeStore(searches=many(5, label=stored()))
