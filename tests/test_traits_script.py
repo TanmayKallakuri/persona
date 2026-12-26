@@ -100,6 +100,8 @@ class FakeStore:
         self.fail_at = fail_at
         self.left_out = left_out
         self.orders = orders
+        self.sites: dict[str, str] = {}  # item id -> its site: the read gives it, the inputs do not
+        self.persona = {"traits": []}  # what is published now
 
     def _do(self, name, *args):
         self.calls.append((name, *args))
@@ -130,8 +132,17 @@ class FakeStore:
         self._do("labels", user_id, maker, version, labels)
         return {"stored": len(labels)}
 
+    def read(self, user_id):
+        return self.persona
+
     def publish(self, user_id, tz, maker, version, traits):
         self._do("publish", user_id, tz, maker, version, traits)
+        self.persona = {
+            "traits": [
+                {**t, "maker": maker, "evidence": [{"id": i, "site": self.sites.get(i, "shop-a")} for i in t["evidence"][:12]]}
+                for t in traits
+            ]
+        }
         return {
             "maker": maker,
             "counted": 6,
@@ -217,6 +228,7 @@ class TraitsScriptTest(ScriptCase):
                 "Labelled now: 3 in 1 calls, sensitive: 1, not labelled: 1",
                 "Subject traits: 1, brand traits: 1",
                 "Published: 6 counted and 2 labelled traits from 5 searches and 0 purchases in 0 orders, 2 left out",
+                "Since the last publish: 2 new, 0 with more evidence, 0 with less, 0 unchanged, 0 gone; 0 seen on more than one site",
                 f"Model: {MODEL_ID}, tokens 2000 in 500 out, cost $0.001925",
             ],
         )
@@ -258,7 +270,7 @@ class TraitsScriptTest(ScriptCase):
         code, printed = self.run_script(store)
         self.assertEqual(code, 0)
         self.assertEqual(self.notes_line, "Notes: 7 kept, 2 made events now")
-        self.assertEqual(len(printed.splitlines()), 5)
+        self.assertEqual(len(printed.splitlines()), 6)
         # One call, for the user, before the first page was asked for.
         self.assertEqual(store.noted, [("notes", USER, 0)])
         self.assertEqual(store.names(), ["inputs", "labels", "publish"])
@@ -329,6 +341,28 @@ class TraitsScriptTest(ScriptCase):
             store.calls[1][4], [{"id": "id-20", "state": "labelled", "subject": "camping lanterns", "brand": "zorblat"}]
         )
         self.assertIn("Labelled now: 1 in 1 calls, sensitive: 0, not labelled: 0", printed)
+
+    def test_what_changed_between_dreams_is_counted_and_a_dream_with_nothing_new_says_so(self):
+        """Two items of shop-a, then one of shop-b, then the same list again."""
+        items = [dict(SEARCHES[1]), dict(SEARCHES[2])]
+        store = FakeStore(searches=items)
+        store.sites = {"id-1": "shop-a", "id-2": "shop-a", "id-9": "shop-b"}
+        said = []
+        for more in ([], [{**SEARCHES[0], "id": "id-9", "words": "lantern", "kind": "purchased"}], [], [{**SEARCHES[0], "id": "id-10", "words": "lantern"}]):
+            items.extend(more)
+            code, printed = self.run_script(store)
+            self.assertEqual(code, 0)
+            said.append(next(line for line in printed.splitlines() if line.startswith("Since")))
+            for hidden in NEVER_PRINTED + ("shop-",):
+                self.assertNotIn(hidden, printed.lower())
+        line = "Since the last publish: {} new, {} with more evidence, 0 with less, {} unchanged, 0 gone; {} seen on more than one site"
+        self.assertEqual(said, [line.format(*n) for n in ((0, 0, 0, 0), (1, 0, 0, 1), (0, 0, 1, 1), (0, 1, 0, 1))])
+        # Traits of another maker are not compared, and a read that is refused stops nothing.
+        store.persona = {"traits": [{"kind": "interest", "name": "interest:x", "maker": "model:other", "value": {}, "evidence": []}]}
+        self.assertIn("Since the last publish: not known", self.run_script(store)[1])
+        store.read = mock.Mock(side_effect=PersonaStoreError(403, "made-up-error-text"))
+        code, printed = self.run_script(store)
+        self.assertEqual((code, "Since the last publish: not known" in printed, store.names()[-1]), (0, True, "publish"))
 
     def test_the_role_used_is_trait_maker(self):
         self.run_script(FakeStore())
@@ -429,6 +463,7 @@ class TraitsScriptTest(ScriptCase):
                 "Labelled now: 165 in 5 calls, sensitive: 0, not labelled: 0",
                 "Subject traits: 1, brand traits: 1",
                 "Published: 6 counted and 2 labelled traits from 165 searches and 0 purchases in 0 orders, 2 left out",
+                "Since the last publish: 2 new, 0 with more evidence, 0 with less, 0 unchanged, 0 gone; 0 seen on more than one site",
                 f"Model: {MODEL_ID}, tokens 10000 in 2500 out, cost $0.009625",
             ],
         )
@@ -447,6 +482,7 @@ class TraitsScriptTest(ScriptCase):
                 "Labelled now: 0 in 0 calls, sensitive: 0, not labelled: 0",
                 "Subject traits: 0, brand traits: 0",
                 "Published: 6 counted and 0 labelled traits from 0 searches and 0 purchases in 0 orders, 0 left out",
+                "Since the last publish: 0 new, 0 with more evidence, 0 with less, 0 unchanged, 0 gone; 0 seen on more than one site",
                 f"Model: {MODEL_ID}, tokens 0 in 0 out, cost $0.000000",
             ],
         )
@@ -547,7 +583,7 @@ class TraitsScriptTest(ScriptCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines[1], "Labelled now: 70 in 3 calls, sensitive: 10, not labelled: 20")
         self.assertEqual(lines[2], "Subject traits: 1, brand traits: 1")
-        self.assertEqual(len(lines), 5)
+        self.assertEqual(len(lines), 6)
         self.assertEqual(store.names(), ["inputs", "labels", "labels", "labels", "publish"])
         (interest, brand) = store.calls[-1][5]
         self.assertEqual(interest["value"]["searches"], 70)

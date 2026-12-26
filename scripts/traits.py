@@ -29,6 +29,7 @@ from persona.traits import (
     clean_label,
     label_items,
     most_used,
+    trait_changes,
     traits_from_labels,
 )
 
@@ -85,6 +86,14 @@ def stored_label(item: dict) -> tuple[str, str | None, str | None] | None:
         return None
     brand = clean_label(label.get("brand"))
     return state, subject, brand if brand is not None and len(brand) <= MAX_BRAND_CHARS else None
+
+
+def read_persona(store: PersonaStore, user_id: str) -> dict | None:
+    """The persona as it is published now, or None: a comparison never stops a publish."""
+    try:
+        return store.read(user_id)
+    except PersonaStoreError:
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         traits = traits_from_labels(items, labels)
         interests = sum(1 for trait in traits if trait["kind"] == "interest")
         print(f"Subject traits: {interests}, brand traits: {len(traits) - interests}")
+        before = read_persona(store, args.user)
         # An empty list is still published: the new set replaces the old.
         published = store.publish(args.user, args.tz, maker, LABEL_VERSION, traits)
         print(
@@ -193,6 +203,15 @@ def main(argv: list[str] | None = None) -> int:
             f"{count(published.get('purchases'))} purchases in "
             f"{count(published.get('orders'))} orders, {left_out(published.get('left_out'))} left out"
         )
+        after = read_persona(store, args.user)
+        changed = trait_changes(before, after, maker) if before and after else None
+        if changed is None:
+            print("Since the last publish: not known")
+        else:
+            print(
+                "Since the last publish: {new} new, {more} with more evidence, {less} with less, "
+                "{same} unchanged, {gone} gone; {sources} seen on more than one site".format(**changed)
+            )
     except PersonaStoreError as error:
         print(f"The backend refused the call: {error.status}")
         return 1

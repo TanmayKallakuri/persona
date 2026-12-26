@@ -277,6 +277,33 @@ def traits_from_labels(items: list, labelled: Labels) -> list[dict]:
     )
 
 
+def trait_changes(before: dict, after: dict, maker: str) -> dict[str, int] | None:
+    """What one publish changed in the labelled traits, as counts: two replies of the read
+    op, from before and after it. None when the earlier traits are another maker's: their
+    names are not comparable. The evidence a trait names is a sample of 12 at most, so
+    sources is how many traits are seen to have more than one site, never how many have
+    not. Two sites can still tell of one purchase: nothing stored links them."""
+    old, now = (
+        {t["name"]: t for t in read.get("traits") or [] if t.get("kind") in ("interest", "brand")}
+        for read in (before, after)
+    )
+    if any(trait.get("maker") != maker for trait in old.values()):
+        return None
+
+    def items(trait: dict) -> int:
+        return sum(trait["value"].get(name, 0) for name in ("searches", "purchases"))
+
+    grown = [items(now[name]) - items(old[name]) for name in now.keys() & old.keys()]
+    return {
+        "new": len(now.keys() - old.keys()),
+        "more": sum(1 for n in grown if n > 0),
+        "less": sum(1 for n in grown if n < 0),
+        "same": grown.count(0),
+        "gone": len(old.keys() - now.keys()),
+        "sources": sum(1 for t in now.values() if len({e["site"] for e in t["evidence"]}) > 1),
+    }
+
+
 @dataclass
 class LabelCall:
     """The one label call for a chunk of items."""
