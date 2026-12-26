@@ -496,6 +496,87 @@ class HistoryTest(unittest.TestCase):
         extraction = self.read([bought("December 1, 2026", "Morgan Example", None, None)], page)
         self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1))
 
+    def shown(self, page, *item) -> list[tuple]:
+        """What is kept of one item, as (day, name, quantity, price)."""
+        return [
+            (e["occurred_at"][:10], e["payload"]["name"], e["payload"]["quantity"], e["payload"]["price"])
+            for e in self.read([bought(*item)], page).events
+        ]
+
+    def test_a_name_with_its_price_straight_behind_it_in_one_cell_is_kept(self):
+        for line, name, quantity, price in (
+            ("Garden Hose 15 m $32.00", "Garden Hose 15 m", None, "$32.00"),
+            ("Pour-Over DripperQty: 1$24.00Buy it again", "Pour-Over Dripper", 1, "$24.00"),
+            ("Beeswax Candles 2 × $8.20", "Beeswax Candles", 2, "$8.20"),
+            ("Beeswax Candles $8.20 x 2", "Beeswax Candles", 2, "$8.20"),
+        ):
+            page = f"Order placed December 1, 2026\n{line}\n"
+            self.assertEqual(self.shown(page, "December 1, 2026", name, quantity, price), [("2026-12-01", name, quantity or 1, price)], line)
+
+    def test_a_shortened_name_or_another_number_in_the_cell_drops_the_item(self):
+        for line, name, quantity, price in (
+            ("Oat Milk, 6 pack $15.00", "Oat Milk", None, "$15.00"),
+            ("Oat Milk, 6 pack $15.00", "Oat Milk", 1, "$15.00"),
+            ("Beeswax Candles 2 × $8.20", "Beeswax", 2, "$8.20"),  # the rest of the name is no count's label
+            ("Pour-Over DripperQty: 1$24.00", "Pour-Over", 1, "$24.00"),
+            ("Beeswax Candles 2 × $8.20", "Beeswax Candles", None, "$8.20"),  # a count the reply does not know
+            ("Beeswax Candles 2 × $8.20", "Beeswax Candles", 1, "$8.20"),
+            ("Trail Mug $22.00 $16.50", "Trail Mug", None, "$16.50"),  # which of two prices was paid is not known
+            ("Trail Mug $116.50", "Trail Mug", None, "$16.50"),
+            ("Trail Mug $16.50.10", "Trail Mug", None, "$16.50"),
+            ("On that day you bought Trail Mug for $16.50", "Trail Mug", None, "$16.50"),
+        ):
+            page = f"Order placed December 1, 2026\n{line}\n"
+            self.assertEqual(self.shown(page, "December 1, 2026", name, quantity, price), [], line)
+
+    def test_a_price_and_a_count_in_the_line_straight_below_are_kept(self):
+        for line, quantity, price in (
+            ("2 × $7.50", 2, "$7.50"), ("3 at $4.25 each", 3, "$4.25"), ("Quantity 2 · $12.00 each", 2, "$12.00"),
+            ("2 @ $6.40\n$12.80", 2, "$6.40"), ("$59.99$5999", None, "$59.99"), ("$59.99 $59.99", None, "$59.99"),
+        ):  # fmt: skip
+            page = f"Order placed December 1, 2026\nDesk Lamp\n{line}\n"
+            self.assertEqual(self.shown(page, "December 1, 2026", "Desk Lamp", quantity, price),
+                             [("2026-12-01", "Desk Lamp", quantity or 1, price)], line)  # fmt: skip
+
+    def test_a_line_below_that_may_be_about_something_else_drops_the_item(self):
+        for line, quantity, price in (
+            ("Phone Case 1 × $12.50", 1, "$12.50"),  # another product, with its own count
+            ("Phone Case $12.50", None, "$12.50"),
+            ("Order total $55.00", None, "$55.00"),
+            ("Order total for 1 $55.00", 1, "$55.00"),
+            ("Regular $22.00 · Paid $16.50", None, "$16.50"),
+            ("2 × $7.50", 1, "$7.50"),
+            ("2 × $7.50", None, "$7.50"),
+            ("Case 1 × $12.50", 1, "$12.50"),
+        ):
+            page = f"Order placed December 1, 2026\nDesk Lamp\n{line}\n"
+            items = [bought("December 1, 2026", "Desk Lamp", quantity, price), bought("December 1, 2026", "Case", 1, "$12.50")]
+            self.assertNotIn("Desk Lamp", [event["payload"]["name"] for event in self.read(items, page).events], line)
+
+    def test_a_later_date_with_words_of_its_own_does_not_hide_the_orders_date(self):
+        stacked = "Order placed October 9, 2026\nDelivered October 12, 2026\nDesk Lamp\n$30.00\n"
+        row = "Oct 9, 2026\tDesk Lamp\t1\t$30.00\tDelivered Oct 12, 2026\n"
+        for page, day, quantity in ((stacked, "October 9, 2026", None), (row, "Oct 9, 2026", 1)):
+            self.assertEqual(self.shown(page, day, "Desk Lamp", quantity, "$30.00"), [("2026-10-09", "Desk Lamp", 1, "$30.00")])
+        self.assertEqual(self.shown(row, "Oct 12, 2026", "Desk Lamp", 1, "$30.00"), [])  # the delivery's date
+
+    def test_another_orders_date_still_drops_the_item(self):
+        lamp = "Desk Lamp\n$30.00\n"
+        for page in (
+            f"Order placed December 1, 2026\nOrder placed October 9, 2026\n{lamp}",  # the next order
+            f"Order placed December 1, 2026\nBought October 9, 2026\n{lamp}",  # an earlier date is no delivery
+            f"Order placed December 1, 2026\nOrder placed December 5, 2026\n{lamp}",  # the oldest order first
+            f"Order placed\nDecember 1, 2026\nDelivered\nDecember 5, 2026\n{lamp}",  # nothing says what each is
+            f"Order placed December 1, 2026\nDelivered December 5, 2026\nOrder placed October 9, 2026\n{lamp}",
+            f"{lamp}Order placed December 1, 2026\n",
+        ):
+            self.assertEqual(self.shown(page, "December 1, 2026", "Desk Lamp", None, "$30.00"), [], page)
+
+    def test_a_month_written_sept_or_glued_to_its_label_is_read(self):
+        for line, said in (("14 Sept 2026", "14 Sept 2026"), ("ORDER PLACEDSeptember 14, 2026", "September 14, 2026")):
+            self.assertEqual(self.shown(f"{line}\nDesk Lamp\n$30.00\n", said, "Desk Lamp", None, "$30.00"),
+                             [("2026-09-14", "Desk Lamp", 1, "$30.00")], line)  # fmt: skip
+
     def test_a_product_shown_twice_on_one_day_is_one_purchase(self):
         extraction = self.read([self.RIGHT[0], self.RIGHT[0]], STACKED + TABLE)
         self.assertEqual((extraction.items_kept, extraction.items_dropped), (1, 1))
