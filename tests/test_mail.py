@@ -444,6 +444,18 @@ class ReadOnceTest(World):
             raise RuntimeError("the backend is away")
 
         self.assertEqual(self.run_read(limit=50, mark=broken).opened, run.opened)
+        # One mark that fails: its ids are handed over again at the end, so those mails are not opened next time.
+        self.marked.clear()
+        answers = iter([RuntimeError("away"), None, None])
+
+        def once_broken(ids):
+            if error := next(answers):
+                raise error
+            self.marked.append(ids)
+
+        self.run_read(limit=50, mark=once_broken)
+        self.assertEqual([len(batch) for batch in self.marked], [mail.MARK_EVERY, mail.MARK_EVERY + 3])
+        self.assertEqual(sorted(sum(self.marked, [])), sorted(self.listed))
         # No mark at all is the read as it was before the step.
         self.assertEqual(self.run_read(limit=50).opened, run.opened)
 
@@ -654,12 +666,13 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.store.asked, [(USER, "test-model")])
         self.assertEqual(self.store.marked, [(USER, "test-model", ["m7", "m8"])])
 
-    def test_when_the_list_cannot_be_had_every_mail_is_opened_as_before(self):
-        code, printed, _ = self.run_script(["--user", USER], MailRun(), store=Store(refuses=400))
-        self.assertEqual((code, self.known), (0, set()))
-        self.assertEqual(
-            printed[0], "The mails read before could not be asked for (the dream endpoint replied 400): every mail is opened."
-        )
+    def test_when_the_list_cannot_be_had_no_mail_is_opened(self):
+        for status in (0, 200, 400, 503):  # 200: the reply was malformed
+            code, printed, calls = self.run_script(["--user", USER], MailRun(), store=Store(refuses=status))
+            self.assertEqual((code, calls, self.store.marked), (1, [], []))
+            self.assertEqual(printed, [
+                f"The list of the mails read before could not be had (the dream endpoint replied {status}). No mail was opened."
+            ])  # fmt: skip
 
     def test_a_read_that_did_not_start_says_why_in_fixed_words(self):
         code, printed, _ = self.run_script(["--user", USER], MailError(409, "Google is not connected for this user"))

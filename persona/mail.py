@@ -465,7 +465,7 @@ def read_purchases(
     handed the ids of the mails this run has dealt with, a few at a time: a mail about
     signing in, and a mail whose model call answered and whose items, if any, were stored.
     A mail whose call failed or whose items were not stored is not handed over, so the
-    next run opens it again. A mark that fails changes nothing of this run."""
+    next run opens it again. Ids whose mark failed are handed over once more at the end."""
     from persona.dream_store import http_post
 
     today = today or datetime.now(timezone.utc).date()
@@ -475,13 +475,14 @@ def read_purchases(
     run.listed = len(ids)
     first = True
     dealt: list[str] = []
+    unmarked: list[str] = []
 
     def hand_over(least: int) -> None:
         if mark is not None and len(dealt) >= least:
             try:
                 mark(list(dealt))
-            except Exception:  # the mails stay unmarked and are opened again next time
-                pass
+            except Exception:
+                unmarked.extend(dealt)
             dealt.clear()
 
     for found in ids:
@@ -538,5 +539,6 @@ def read_purchases(
         hand_over(MARK_EVERY)
         if progress:
             progress(run)
+    dealt[:0] = unmarked
     hand_over(1)
     return run

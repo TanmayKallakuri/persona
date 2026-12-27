@@ -302,9 +302,17 @@ class DreamStore:
         return str(reply["state"])
 
     def mail_known(self, user_id: str, maker: str) -> set[str]:
-        """The ids of the user's mails this model has already dealt with."""
-        ids = self._object({"op": "mail_known", "user_id": user_id, "maker": maker}, "ids")["ids"]
-        return {found for found in ids if isinstance(found, str)} if isinstance(ids, list) else set()
+        """The ids of the user's mails that were dealt with before, by whichever model. A
+        reply that is not a list of ids is an error and never an empty list. So is one that
+        does not say it holds the ids of every model: a backend from before that change
+        leaves out what another model read, and those mails would be opened again."""
+        reply = self._object({"op": "mail_known", "user_id": user_id, "maker": maker}, "ids")
+        ids = reply["ids"]
+        if not isinstance(ids, list) or not all(isinstance(found, str) and found for found in ids):
+            raise DreamStoreError(200, "the reply holds no list of mail ids")
+        if reply.get("every_model") is not True:
+            raise DreamStoreError(200, "the reply does not say that the ids are those of every model")
+        return set(ids)
 
     def mail_read(self, user_id: str, maker: str, ids: list[str]) -> None:
         """Mark mails as dealt with: ids and nothing else of a mail. Tried again like
