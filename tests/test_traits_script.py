@@ -13,9 +13,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from persona.config import Config
-from persona.gateway import ModelCallTimeout
+from persona.gateway import MODEL_CALL_TIMEOUT_SECONDS, ModelCallTimeout
 from persona.models import load_models
 from persona.persona_store import PersonaStoreError
+from persona.pickup import READS
 from persona.spend import SpendGuard
 from persona.traits import INTERESTS_MESSAGE, JOIN_SCHEMA_NAME, JOINED_VERSION, SUBJECTS_MESSAGE, SYSTEM_MESSAGE
 
@@ -173,6 +174,7 @@ class ScriptCase(unittest.TestCase):
         self.joining: list[tuple] = []
         self.roles: list[tuple] = []
         self.caps: list[float] = []
+        self.limits: list[int] = []
 
         def caller(model_id, messages, schema, schema_name):
             if schema_name == JOIN_SCHEMA_NAME:
@@ -200,7 +202,7 @@ class ScriptCase(unittest.TestCase):
         with (
             mock.patch.object(script, "load_config", lambda: config),
             mock.patch.object(script, "load_models", lambda: Models(self.roles)),
-            mock.patch.object(script, "caller_for", lambda provider, config: caller),
+            mock.patch.object(script, "caller_for", lambda provider, config, seconds: self.limits.append(seconds) or caller),
             mock.patch.object(script, "PersonaStore", lambda url, token: store),
             mock.patch.object(script, "SpendGuard", guard),
             contextlib.redirect_stdout(out),
@@ -506,6 +508,14 @@ class TraitsScriptTest(ScriptCase):
         self.assertEqual(code, 0)
         ((_, messages),) = self.asked
         self.assertEqual(messages[1], {"role": "system", "content": SUBJECTS_MESSAGE + "desk lamps; garden hoses"})
+
+    def test_a_call_has_longer_than_a_workers_call_and_three_fit_in_the_time_of_the_read(self):
+        # The first dream on Kimi, 27 December 2026: 40 items were not labelled within 75 seconds.
+        self.run_script(FakeStore())
+        (limit,) = self.limits
+        self.assertGreater(limit, MODEL_CALL_TIMEOUT_SECONDS)
+        (seconds,) = [seconds for name, _, _, _, seconds in READS if name == "traits"]
+        self.assertLess(3 * limit, seconds)
 
     def test_a_failed_third_chunk_leaves_two_labels_calls_made_and_no_publish(self):
         for failure, label_code in (
