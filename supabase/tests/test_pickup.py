@@ -208,18 +208,19 @@ class Pickup(unittest.TestCase):
 
     # -- a mail is read once (step BN) --------------------------------------------------
 
-    def test_the_mails_read_are_kept_by_id_for_the_user_and_the_model_that_read_them(self):
+    def test_the_mails_read_are_kept_by_id_for_the_user_and_known_to_every_model(self):
         user, other = self.new_user(), self.new_user()
         known = lambda who, maker: self.one("select public.mail_reads_known(%s, %s)", who, maker)["ids"]  # noqa: E731
         self.assertEqual(known(user, "model-a"), [])
         marked = self.one("select public.mail_reads_add(%s, %s, %s::jsonb)", user, "model-a", json.dumps(["m2", "m1", "m2"]))
         self.assertEqual(marked, {"marked": 2})
         self.assertEqual(known(user, "model-a"), ["m1", "m2"])
-        # Another user has read nothing, and another model reads every mail anew.
-        self.assertEqual((known(other, "model-a"), known(user, "model-b")), ([], []))
+        # Another user has read nothing. Another model is told of the same mails.
+        self.assertEqual((known(other, "model-a"), known(user, "model-b")), ([], ["m1", "m2"]))
+        self.assertIs(self.one("select public.mail_reads_known(%s, %s)", other, "model-a")["every_model"], True)
         # Marking again changes nothing but the model named.
         self.one("select public.mail_reads_add(%s, %s, %s::jsonb)", user, "model-b", json.dumps(["m1"]))
-        self.assertEqual((known(user, "model-a"), known(user, "model-b")), (["m2"], ["m1"]))
+        self.assertEqual((known(user, "model-a"), known(user, "model-b")), (["m1", "m2"], ["m1", "m2"]))
         self.assertEqual(self.one("select count(*) from public.mail_reads where user_id = %s", user), 2)
         # An id and nothing else: the table has no other column that could hold a mail's words.
         columns = self.db.execute(
