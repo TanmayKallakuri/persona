@@ -67,102 +67,6 @@ def tinfoil_caller(api_key: str) -> ModelCaller:
     return call
 
 
-# What a Claude call is given beyond its messages. Thinking cannot be switched off on
-# these models and counts toward the reply's tokens, so the reply is given room for both.
-# The effort is the lowest: a call has MODEL_CALL_TIMEOUT_SECONDS to answer in.
-ANTHROPIC_MAX_TOKENS = 16000
-ANTHROPIC_EFFORT = "low"
-
-
-def _anthropic_part(part: Any) -> dict | None:
-    """One part of an OpenAI-style message as a Claude content block, or None for an
-    empty one (Claude refuses an empty text block)."""
-    if isinstance(part, dict) and part.get("type") == "image_url":
-        image = part.get("image_url")
-        url = image.get("url") if isinstance(image, dict) else image
-        if isinstance(url, str) and url.startswith("data:") and ";base64," in url:
-            kind, _, data = url[len("data:"):].partition(";base64,")
-            return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}}
-        if isinstance(url, str) and url:
-            return {"type": "image", "source": {"type": "url", "url": url}}
-        return None
-    if isinstance(part, dict) and part.get("type") == "text":
-        part = part.get("text")
-    text = part if isinstance(part, str) else json.dumps(part, default=str)
-    return {"type": "text", "text": text} if text.strip() else None
-
-
-def anthropic_messages(messages: list) -> tuple[str, list[dict]]:
-    """OpenAI-style chat messages as Claude takes them: the system text on its own, and
-    turns that start with the user, end with the user and never repeat a role."""
-    system: list[str] = []
-    turns: list[dict] = []
-    for message in messages:
-        role, content = message.get("role"), message.get("content")
-        if content is None:  # an assistant turn that only called tools
-            content = json.dumps(message.get("tool_calls") or "", default=str)
-        parts = content if isinstance(content, list) else [content]
-        blocks = [block for block in map(_anthropic_part, parts) if block is not None]
-        if role in ("system", "developer"):
-            system.extend(block["text"] for block in blocks if block["type"] == "text")
-            continue
-        role = "assistant" if role == "assistant" else "user"
-        if not blocks:
-            continue
-        if turns and turns[-1]["role"] == role:
-            turns[-1]["content"].extend(blocks)
-        else:
-            turns.append({"role": role, "content": blocks})
-    go_on = {"type": "text", "text": "Go on."}
-    if not turns or turns[0]["role"] == "assistant":
-        turns.insert(0, {"role": "user", "content": [dict(go_on)]})
-    if turns[-1]["role"] == "assistant":  # a reply cannot be started for Claude
-        turns.append({"role": "user", "content": [dict(go_on)]})
-    return "\n\n".join(system), turns
-
-
-def anthropic_caller(api_key: str) -> ModelCaller:
-    """A caller backed by Anthropic's API, which runs Claude. It takes and gives what
-    every caller does: OpenAI-style messages in, a reply shaped like a chat completion out.
-    A schema is asked for as Claude's JSON output, since Claude takes no forced tool call."""
-    import anthropic
-
-    if not api_key:
-        raise ModelsError(
-            "ANTHROPIC_API_KEY is not set. Put it in .env, or in the host's secret store."
-        )
-    client = anthropic.Anthropic(api_key=api_key, timeout=MODEL_CALL_TIMEOUT_SECONDS, max_retries=0)
-
-    def call(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
-        system, turns = anthropic_messages(messages)
-        output: dict[str, Any] = {"effort": ANTHROPIC_EFFORT}
-        if schema is not None:
-            # The SDK's own helper puts a schema into the form the API takes.
-            output["format"] = {"type": "json_schema", "schema": anthropic.transform_schema(schema)}
-        extra: dict[str, Any] = {"system": system} if system else {}
-        try:
-            reply = client.messages.create(
-                model=model_id,
-                max_tokens=ANTHROPIC_MAX_TOKENS,
-                messages=turns,
-                output_config=output,
-                **extra,
-            )
-        except anthropic.APITimeoutError:
-            raise ModelCallTimeout from None
-        text = "".join(block.text for block in reply.content if block.type == "text")
-        usage = reply.usage
-        cached = (usage.cache_creation_input_tokens or 0) + (usage.cache_read_input_tokens or 0)
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
-            usage=SimpleNamespace(
-                prompt_tokens=usage.input_tokens + cached, completion_tokens=usage.output_tokens
-            ),
-        )
-
-    return call
-
-
 def _rule_completion(text: str) -> Any:
     """A rule's text shaped like a chat completion, with no tokens used."""
     return SimpleNamespace(
@@ -191,7 +95,6 @@ def job_rule_caller(rule: Callable[[list], str]) -> ModelCaller:
 
 # One caller function per provider: provider name -> (api key or None -> ModelCaller).
 PROVIDER_CALLERS: dict[str, Callable[[Any], ModelCaller]] = {
-    "anthropic": anthropic_caller,
     "tinfoil": tinfoil_caller,
     "rule": lambda _no_key: rule_caller,
 }

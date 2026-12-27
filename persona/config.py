@@ -11,9 +11,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = REPO_ROOT / ".env"
 
 REQUIRED_KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY", "INGEST_URL", "INGEST_TOKEN")
-# Read when it is set. A model call names it when it is missing (persona/gateway.py), so a
-# script that calls no model runs without it.
-OPTIONAL_KEYS = ("ANTHROPIC_API_KEY",)
 DEFAULT_DAILY_CAP_USD = 5.0
 
 
@@ -28,7 +25,6 @@ class Config:
     ingest_url: str
     ingest_token: str = field(repr=False)
     daily_cap_usd: float = DEFAULT_DAILY_CAP_USD
-    anthropic_api_key: str = field(default="", repr=False)
 
 
 def settings_held(environ) -> list[str]:
@@ -56,7 +52,7 @@ def read_env_file(path: Path) -> dict[str, str]:
 def load_config(env_path: Path = ENV_PATH) -> Config:
     """Read settings from .env; a variable set in the process environment wins."""
     values = read_env_file(env_path)
-    for name in (*REQUIRED_KEYS, *OPTIONAL_KEYS, "DAILY_CAP_USD"):
+    for name in (*REQUIRED_KEYS, "DAILY_CAP_USD"):
         if os.environ.get(name, "").strip():
             values[name] = os.environ[name].strip()
 
@@ -84,5 +80,4 @@ def load_config(env_path: Path = ENV_PATH) -> Config:
         ingest_url=values["INGEST_URL"],
         ingest_token=values["INGEST_TOKEN"],
         daily_cap_usd=cap,
-        anthropic_api_key=values.get("ANTHROPIC_API_KEY", ""),
     )
