@@ -204,9 +204,13 @@ def _delete(kernel, session_id: str) -> None:
         pass
 
 
-# The window of a browser a person signs in with: the size of a phone's screen, one of the
-# sizes Kernel names as known to work, so the site's page fits the phone it is shown on.
-SHOWN_WINDOW = {"width": 390, "height": 844}
+# The window of a browser a person signs in with: Kernel's tablet size, one of the sizes it
+# names as known to work. The browser is a desktop Chrome and says so, and a site that sends
+# its desktop page to one does not shrink it to a phone's width: on 21 December 2026 Best
+# Buy's sign-in form sat 300 pixels in from the left of a window 390 wide, and the person
+# had to scroll sideways on every step. At 768 such a page shows its form whole. Kernel's
+# viewer then shrinks the screen to the phone's, so the page is small but all there.
+SHOWN_WINDOW = {"width": 768, "height": 1024}
 
 
 def _create_restricted(

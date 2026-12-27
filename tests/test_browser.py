@@ -629,7 +629,7 @@ class SigninBrowserTest(KernelBrowserTest):
                 {
                     "headless": False,
                     "kiosk_mode": True,
-                    "viewport": {"width": 390, "height": 844},
+                    "viewport": {"width": 768, "height": 1024},
                     "captcha_solver": {"enabled": False},
                     "network": {"allowed_hosts": HOSTS, "private_hosts": []},
                 }
