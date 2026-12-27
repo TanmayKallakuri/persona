@@ -39,6 +39,9 @@ from persona.traits import (
 )
 
 STORED_AT_ONCE = 200  # how many labels the backend takes in one call
+# How long one call may take. A reply holds a label for each of up to 40 items, and no worker
+# waits for it. Three such calls fit in the time the pickup gives this script.
+CALL_SECONDS = 240
 
 
 def uuid_text(value: str) -> str:
@@ -176,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         models = load_models()
         model = models.model_for(ROLE)
-        caller = caller_for(models.provider_for(ROLE), config)
+        caller = caller_for(models.provider_for(ROLE), config, CALL_SECONDS)
     except ModelsError as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1

@@ -36,18 +36,18 @@ MODEL_CALL_TIMEOUT_SECONDS = 75
 
 
 class ModelCallTimeout(Exception):
-    """The model did not reply within MODEL_CALL_TIMEOUT_SECONDS."""
+    """The model did not reply within the caller's time limit."""
 
 # (model id, messages, schema or None, schema name) -> an OpenAI-style chat completion
 ModelCaller = Callable[[str, list, dict | None, str], Any]
 
 
-def tinfoil_caller(api_key: str) -> ModelCaller:
+def tinfoil_caller(api_key: str, seconds: int = MODEL_CALL_TIMEOUT_SECONDS) -> ModelCaller:
     """A caller backed by Tinfoil's verified client. Creating it checks the enclave."""
     import openai
     from tinfoil import TinfoilAI
 
-    client = TinfoilAI(api_key=api_key, timeout=MODEL_CALL_TIMEOUT_SECONDS)
+    client = TinfoilAI(api_key=api_key, timeout=seconds)
     # No retries by the SDK. Set on the OpenAI client that TinfoilAI wraps, which reads it
     # at request time. The client is never copied: it carries the verified connection.
     client.client.max_retries = 0
@@ -93,19 +93,21 @@ def job_rule_caller(rule: Callable[[list], str]) -> ModelCaller:
     return call
 
 
-# One caller function per provider: provider name -> (api key or None -> ModelCaller).
-PROVIDER_CALLERS: dict[str, Callable[[Any], ModelCaller]] = {
+# One caller function per provider: provider name -> (api key or None, and a time limit when
+# one is given -> ModelCaller).
+PROVIDER_CALLERS: dict[str, Callable[..., ModelCaller]] = {
     "tinfoil": tinfoil_caller,
-    "rule": lambda _no_key: rule_caller,
+    "rule": lambda *_no_key: rule_caller,
 }
 
 
-def caller_for(provider: Provider, config: Config) -> ModelCaller:
-    """The caller for a provider, given its key from the Config field the provider names."""
+def caller_for(provider: Provider, config: Config, seconds: int = MODEL_CALL_TIMEOUT_SECONDS) -> ModelCaller:
+    """The caller for a provider, given its key from the Config field the provider names.
+    seconds is how long one call may take."""
     if provider.name not in PROVIDER_CALLERS:
         raise ModelsError(f"There is no caller function for the provider {provider.name!r}.")
     key = getattr(config, provider.api_key_setting) if provider.api_key_setting else None
-    return PROVIDER_CALLERS[provider.name](key)
+    return PROVIDER_CALLERS[provider.name](key, seconds)
 
 
 class Gateway:

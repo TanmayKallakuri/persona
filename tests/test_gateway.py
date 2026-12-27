@@ -158,6 +158,11 @@ class TinfoilCallerTest(unittest.TestCase):
         self.assertEqual(fake.requests, [{"model": "model-a", "messages": messages}])
         self.assertEqual(len(FakeTinfoil.built), 1)  # no second client was built
 
+    def test_a_caller_can_be_given_a_time_limit_of_its_own(self):
+        config = Config("dummy-key", "kernel-made-up", "https://backend.invalid/ingest", "token")
+        caller_for(PROVIDERS["tinfoil"], config, 240)
+        self.assertEqual(FakeTinfoil.built[0].kwargs, {"api_key": "dummy-key", "timeout": 240})
+
     def test_an_sdk_timeout_comes_out_as_model_call_timeout(self):
         call = tinfoil_caller("dummy-key")
         fake = FakeTinfoil.built[0]
@@ -171,9 +176,9 @@ class CallerForTest(unittest.TestCase):
     def test_the_provider_gets_its_own_key_from_the_settings(self):
         config = Config("tinfoil-made-up", "kernel-made-up", "https://backend.invalid/ingest", "token")
         seen: list = []
-        with mock.patch.dict(PROVIDER_CALLERS, {"tinfoil": lambda key: seen.append(key) or "the caller"}):
+        with mock.patch.dict(PROVIDER_CALLERS, {"tinfoil": lambda key, seconds: seen.append((key, seconds)) or "the caller"}):
             self.assertEqual(caller_for(PROVIDERS["tinfoil"], config), "the caller")
-        self.assertEqual(seen, ["tinfoil-made-up"])
+        self.assertEqual(seen, [("tinfoil-made-up", MODEL_CALL_TIMEOUT_SECONDS)])
         self.assertNotIn("tinfoil-made-up", repr(config))
 
 
