@@ -7,8 +7,8 @@ extractor (the private model set in models.toml) and stores what was bought as e
 It prints counts and what the run cost. It never prints a mail, a token or a key.
 
 A mail is shown to the extractor once (step BN). The backend keeps the ids of the mails
-this model has dealt with, and a run opens only the others. When that list cannot be
-had, every mail is opened, as before the step.
+dealt with, whichever model read them, and a run opens only the others. When that list
+cannot be had, no mail is opened. When the ids of this run cannot be saved, it ends as failed.
 """
 
 from __future__ import annotations
@@ -76,8 +76,8 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
     try:
         known = store.mail_known(args.user, model.id)
     except DreamStoreError as error:
-        out(f"The mails read before could not be asked for (the dream endpoint replied {error.status}): every mail is opened.")
-        known = set()
+        out(f"The list of the mails read before could not be had (the dream endpoint replied {error.status}). No mail was opened.")
+        return 1
 
     try:
         run = read(
@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         out("The day's spend cap was reached: the run stopped there.")
     if run.token_ended:
         out("Google stopped taking the access token after its hour: run it again for the rest.")
+    if run.not_marked:
+        out(f"The mail read failed: the ids of {run.not_marked} mails it dealt with could not be saved, so the next run would open them again.")
+        return 1
     return 0
 
 

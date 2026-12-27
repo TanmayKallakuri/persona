@@ -170,7 +170,7 @@ class ReadMarksTest(unittest.TestCase):
 
     def test_the_mails_read_before_are_asked_for_and_the_new_ones_marked_by_id_alone(self):
         store, sent = store_answering(
-            (200, json.dumps({"ids": ["m1", "m2", 7, None]})), (200, json.dumps({"ids": "all"})),
+            (200, json.dumps({"every_model": True, "ids": ["m1", "m2"]})), (200, json.dumps({"every_model": True, "ids": []})),
             (503, "down"), (200, json.dumps({"marked": 2})),
         )  # fmt: skip
         self.assertEqual(store.mail_known(USER, "a-model"), {"m1", "m2"})
@@ -179,12 +179,19 @@ class ReadMarksTest(unittest.TestCase):
         self.assertEqual(sent[0], {"op": "mail_known", "user_id": USER, "maker": "a-model"})
         self.assertEqual(sent[2], sent[3])
         self.assertEqual(sent[3], {"op": "mail_read", "user_id": USER, "maker": "a-model", "ids": ["m3", "m4"]})
-        store, _ = store_answering((200, json.dumps({"other": 1})), (400, json.dumps({"error": "no such op"})))
-        with self.assertRaises(DreamStoreError):
-            store.mail_known(USER, "a-model")
-        with self.assertRaises(DreamStoreError) as caught:
-            store.mail_known(USER, "a-model")
-        self.assertEqual(caught.exception.status, 400)
+
+    def test_a_list_of_read_mails_that_cannot_be_trusted_is_an_error_and_not_an_empty_list(self):
+        for status, reply in (
+            (400, json.dumps({"error": "no such op"})), (503, "down"), (200, "not json"), (200, "[]"), (200, json.dumps({"every_model": True})),
+            (200, json.dumps({"every_model": True, "ids": "all"})), (200, json.dumps({"every_model": True, "ids": None})),
+            (200, json.dumps({"every_model": True, "ids": ["m1", 7]})), (200, json.dumps({"every_model": True, "ids": ["m1", ""]})),
+            # A backend that still hands out the ids of one model alone.
+            (200, json.dumps({"ids": ["m1"]})), (200, json.dumps({"ids": []})), (200, json.dumps({"every_model": "yes", "ids": []})),
+        ):  # fmt: skip
+            store, sent = store_answering((status, reply))
+            with self.subTest(reply=reply), self.assertRaises(DreamStoreError) as caught:
+                store.mail_known(USER, "a-model")
+            self.assertEqual((caught.exception.status, len(sent)), (status, 1))
 
     def test_only_a_plain_yes_is_a_yes(self):
         for reply in ({"start": "yes"}, {"start": 1}, {"start": None}):
