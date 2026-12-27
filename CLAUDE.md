@@ -133,8 +133,8 @@
     deleted then.
 20. The chat answers a signed-in user who has started a dream. The `chat` function asks
     Supabase Auth whose token it was handed, and only then passes the message on. The
-    model is called on the pipeline's host, with the model `chat_models` in `models.toml`
-    names (rule 21). The app names no model. The conversation is stored nowhere: the
+    model is called on the pipeline's host, with the one model `models.toml` names
+    (rule 21). The app names no model. The conversation is stored nowhere: the
     app holds it while it is open and sends it with each message. Nothing of a message,
     an answer or a note is printed, logged or put in an error. What is stored is a note
     the model chose as worth keeping about the person, in `chat_notes`: three a message
@@ -155,9 +155,10 @@
     It is never sent to the app, stored again, printed, logged
     or put in an error, and nothing of it becomes a note. The person hears of a trait
     only in an answer of the chat.
-21. One model does every model job: the one `models.toml` names, Claude through
-    Anthropic's API (a founder's word of 24 December 2026). It is the site mapper, the
-    extractor, the trait maker and the chat's model. Anthropic's API is not a private
-    provider: what those jobs are given goes to Anthropic. Rule 5 stands: no password and
-    no verification code is among it. The signed-in reader stays a rule, code that sends
-    nothing anywhere. The key is `ANTHROPIC_API_KEY`, kept like every other key (rule 1).
+21. One model does every model job: the one `model` names in `models.toml`, Kimi K3.1 Pro
+    on Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the
+    extractor, the trait maker and the chat's model. There is no router and no fallback to
+    another model. It has to be on a private provider. Rule 5 stands: no password and no
+    verification code is among what it is given. The signed-in reader and the choice of a
+    dream's next job stay rules, code that sends nothing anywhere. The key is
+    `TINFOIL_API_KEY`, kept like every other key (rule 1).
