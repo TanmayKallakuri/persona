@@ -443,7 +443,8 @@ class ReadOnceTest(World):
         def broken(ids):
             raise RuntimeError("the backend is away")
 
-        self.assertEqual(self.run_read(limit=50, mark=broken).opened, run.opened)
+        failed = self.run_read(limit=50, mark=broken)
+        self.assertEqual((failed.opened, failed.not_marked), (run.opened, len(self.listed)))  # each id once
         # One mark that fails: its ids are handed over again at the end, so those mails are not opened next time.
         self.marked.clear()
         answers = iter([RuntimeError("away"), None, None])
@@ -453,7 +454,7 @@ class ReadOnceTest(World):
                 raise error
             self.marked.append(ids)
 
-        self.run_read(limit=50, mark=once_broken)
+        self.assertEqual(self.run_read(limit=50, mark=once_broken).not_marked, 0)
         self.assertEqual([len(batch) for batch in self.marked], [mail.MARK_EVERY, mail.MARK_EVERY + 3])
         self.assertEqual(sorted(sum(self.marked, [])), sorted(self.listed))
         # No mark at all is the read as it was before the step.
@@ -673,6 +674,12 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual(printed, [
                 f"The list of the mails read before could not be had (the dream endpoint replied {status}). No mail was opened."
             ])  # fmt: skip
+
+    def test_a_read_whose_ids_could_not_be_saved_at_the_end_has_failed(self):
+        code, printed, _ = self.run_script(["--user", USER], MailRun(opened=12, events_new=30, not_marked=12))
+        self.assertEqual(code, 1)
+        self.assertIn("30 new events stored. Model calls that failed: 0. Mails not stored: 0.", printed)
+        self.assertEqual(printed[-1], "The mail read failed: the ids of 12 mails it dealt with could not be saved, so the next run would open them again.")
 
     def test_a_read_that_did_not_start_says_why_in_fixed_words(self):
         code, printed, _ = self.run_script(["--user", USER], MailError(409, "Google is not connected for this user"))

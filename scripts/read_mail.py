@@ -8,7 +8,7 @@ It prints counts and what the run cost. It never prints a mail, a token or a key
 
 A mail is shown to the extractor once (step BN). The backend keeps the ids of the mails
 dealt with, whichever model read them, and a run opens only the others. When that list
-cannot be had, no mail is opened.
+cannot be had, no mail is opened. When the ids of this run cannot be saved, it ends as failed.
 """
 
 from __future__ import annotations
@@ -97,6 +97,9 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         out("The day's spend cap was reached: the run stopped there.")
     if run.token_ended:
         out("Google stopped taking the access token after its hour: run it again for the rest.")
+    if run.not_marked:
+        out(f"The mail read failed: the ids of {run.not_marked} mails it dealt with could not be saved, so the next run would open them again.")
+        return 1
     return 0
 
 
