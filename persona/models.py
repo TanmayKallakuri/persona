@@ -1,8 +1,9 @@
-"""Loads and checks models.toml: which model each role uses and what each model costs.
+"""Loads and checks models.toml: the one model Persona uses and what it costs.
 
-No role is tied to a model in code. To try another model for one command, set
-PERSONA_MODEL_<ROLE> to the id of a model the file lists. The override
-goes through the same checks as the file.
+`model` in the file does every job that a role does not give to a rule, and the chat. No
+role is tied to a model in code. To try another model for one command, set
+PERSONA_MODEL_<ROLE> to the id of a model the file lists, for every role a model does. The
+override goes through the same checks as the file, so a second model is refused.
 
 The provider facts live here, in PROVIDERS, not in the file. A role may name a rule from
 persona/rules.py in place of a model: rule:<name>.
@@ -44,7 +45,7 @@ PROVIDERS: dict[str, Provider] = {
     # Anthropic's API, which runs Claude. It is no enclave: what a role sends there leaves
     # the private path.
     "anthropic": Provider("anthropic", private=False, api_key_setting="anthropic_api_key"),
-    # No model in models.toml is on Tinfoil now. The provider stays for one that is put back.
+    # Tinfoil runs the one model in an attested enclave.
     "tinfoil": Provider("tinfoil", private=True, api_key_setting="tinfoil_api_key"),
     # A rule is code in this process: nothing leaves the laptop, and it has no key.
     RULE_PROVIDER: Provider(RULE_PROVIDER, private=True, api_key_setting=None),
@@ -71,7 +72,7 @@ class Models:
     models: dict[str, Model]
     roles: dict[str, str]  # role -> model id
     private_only_roles: tuple[str, ...]
-    chat_models: tuple[str, ...] = ()  # what a person may pick for the chat, the default first
+    chat_models: tuple[str, ...] = ()  # the chat's model: the one the roles use
 
     def model_for(self, role: str) -> Model:
         if role not in self.roles:
@@ -134,7 +135,7 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
     roles: dict[str, str] = {}
     for role in ROLES:
         source = "models.toml"
-        model_id = file_roles.get(role)
+        model_id = file_roles.get(role, data.get("model"))
         override_name = OVERRIDE_PREFIX + role.upper()
         override = (environ.get(override_name) or "").strip()
         if override:
@@ -171,15 +172,12 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
                 f"is on the provider {provider.name!r}, which is not private."
             )
 
-    # The chat's models. A person's own words go to them, on whichever provider each is on.
-    chat = data.get("chat_models", [])
-    if not isinstance(chat, list) or not all(isinstance(m, str) for m in chat) or len(set(chat)) != len(chat):
-        raise ModelsError("chat_models must be a list of model ids, each named once.")
-    for model_id in chat:
-        if model_id not in models or model_id.startswith(RULE_PREFIX):
-            raise ModelsError(f"chat_models names {model_id!r}, which is not listed in models.toml.")
+    # One model does every job a rule does not, the chat too (a founder's word of 26 December 2026).
+    used = sorted({model_id for model_id in roles.values() if not model_id.startswith(RULE_PREFIX)})
+    if len(used) > 1:
+        raise ModelsError(f"One model does every job, but the roles name {', '.join(used)}.")
 
-    return Models(providers, models, roles, tuple(private_only), tuple(chat))
+    return Models(providers, models, roles, tuple(private_only), tuple(used))
 
 
 def load_models(path: Path = MODELS_PATH, environ: Mapping[str, str] | None = None) -> Models:

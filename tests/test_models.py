@@ -1,5 +1,6 @@
 import copy
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from unittest import mock
 from persona import models as models_module
 from persona.config import Config
 from persona.gateway import caller_for, rule_caller
-from persona.models import PROVIDERS, ROLES, ModelsError, Provider, build_models, load_models
+from persona.models import MODELS_PATH, PROVIDERS, ROLES, ModelsError, Provider, build_models, load_models
 from persona.rules import RULES, first_job
 from persona.spend import SpendGuard
 
@@ -60,24 +61,35 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual(main.cost_usd(1_000_000, 1_000_000), 0.0)
         provider = models.provider_for("main")
         self.assertEqual((provider.name, provider.private, provider.api_key_setting), ("rule", True, None))
-        mapper = models.provider_for("site_mapper")
-        self.assertEqual((mapper.name, mapper.private, mapper.api_key_setting), ("anthropic", False, "anthropic_api_key"))
 
-    def test_the_roles_that_read_a_users_data_are_private_only_and_the_chat_is_as_it_was(self):
+    def test_the_committed_file_names_one_private_model_for_every_model_job_and_the_chat(self):
+        models = load_models(environ={})
+        jobs = ("site_mapper", "extractor", "trait_maker")
+        self.assertEqual({models.model_for(role).id for role in jobs}, {"kimi-k3-1-pro"})
+        self.assertEqual(models.chat_models, ("kimi-k3-1-pro",))
+        # Nothing else is listed but the two rules, so no other model can be named.
+        self.assertEqual(set(models.models), {"kimi-k3-1-pro", "rule:first_job", "rule:reader_walk"})
+        model, provider = models.model_for("extractor"), models.provider_for("extractor")
+        self.assertEqual((model.input_usd_per_million, model.output_usd_per_million), (4.00, 20.00))
+        self.assertEqual((provider.name, provider.private, provider.api_key_setting), ("tinfoil", True, "tinfoil_api_key"))
+
+    def test_the_roles_that_read_a_users_data_are_private_only(self):
         models = load_models(environ={})
         self.assertIn("trait_maker", ROLES)
         self.assertEqual(models.private_only_roles, ("account_reader", "extractor", "trait_maker"))
         self.assertTrue(models.provider_for("account_reader").private)
+        # Claude's provider is not private: a file that lists it and names it is refused.
+        with MODELS_PATH.open("rb") as file:
+            data = tomllib.load(file)
+        data["models"]["claude-opus-5-6"] = {
+            "provider": "anthropic", "input_usd_per_million": 4.0, "output_usd_per_million": 20.0,
+        }  # fmt: skip
+        with self.assertRaisesRegex(ModelsError, "not private"):
+            build_models({**data, "model": "claude-opus-5-6"}, environ={})
         for role in ("extractor", "trait_maker"):
-            model = models.model_for(role)
-            self.assertEqual((model.id, model.provider), ("deepseek-v4-1-flash", "tinfoil"))
-            self.assertEqual((model.input_usd_per_million, model.output_usd_per_million), (0.60, 1.45))
             self.assertTrue(models.provider_for(role).private)
-            # Claude's provider is not private: neither role can be moved back to it.
-            with self.assertRaises(ModelsError):
-                load_models(environ={f"PERSONA_MODEL_{role.upper()}": "claude-opus-5-6"})
-        self.assertEqual(models.model_for("site_mapper").id, "claude-opus-5-6")
-        self.assertEqual(models.chat_models, ("claude-opus-5-6",))
+            with self.assertRaisesRegex(ModelsError, "not private"):
+                build_models(data, environ={f"PERSONA_MODEL_{role.upper()}": "claude-opus-5-6"})
         # A file that asks for a private-only trait maker is still held to it.
         with self.assertRaises(ModelsError):
             build_models(
@@ -130,14 +142,32 @@ class ModelsTest(unittest.TestCase):
     def test_a_private_only_role_on_a_non_private_provider_fails(self):
         with self.assertRaisesRegex(ModelsError, "not private"):
             build_models(changed(roles__extractor="model-open"), environ={})
-        # A role that is not private-only may use it.
-        models = build_models(changed(roles__site_mapper="model-open"), environ={})
+        # Roles that are not private-only may use it.
+        models = build_models(changed(private_only_roles=[], roles={role: "model-open" for role in ROLES}), environ={})
         self.assertEqual(models.model_for("site_mapper").id, "model-open")
 
-    def test_the_override_changes_one_role(self):
-        models = build_models(GOOD, environ={"PERSONA_MODEL_SITE_MAPPER": "model-b"})
-        self.assertEqual(models.model_for("site_mapper").id, "model-b")
-        self.assertEqual(models.model_for("main").id, "model-a")
+    def test_the_one_model_fills_every_role_that_names_nothing_and_the_chat(self):
+        rules = {"main": "rule:first_job", "account_reader": "rule:reader_walk"}
+        for name in ("model-a", "model-b"):
+            models = build_models({**changed(roles=rules), "model": name}, environ={})
+            self.assertEqual({models.model_for(role).id for role in ("site_mapper", "extractor", "trait_maker")}, {name})
+            self.assertEqual((models.model_for("main").provider, models.chat_models), ("rule", (name,)))
+        with self.assertRaisesRegex(ModelsError, "names no model for the role 'site_mapper'"):
+            build_models(changed(roles=rules), environ={})
+        with self.assertRaisesRegex(ModelsError, "not listed"):
+            build_models({**changed(roles=rules), "model": "no-such-model"}, environ={})
+
+    def test_a_second_model_is_refused_in_the_file_and_in_an_override(self):
+        with self.assertRaisesRegex(ModelsError, "One model does every job"):
+            build_models(changed(roles__site_mapper="model-b"), environ={})
+        with self.assertRaisesRegex(ModelsError, "One model does every job"):
+            build_models(GOOD, environ={"PERSONA_MODEL_SITE_MAPPER": "model-b"})
+
+    def test_the_override_moves_every_model_job_at_once(self):
+        environ = {f"PERSONA_MODEL_{role.upper()}": "model-b" for role in ROLES}
+        models = build_models(GOOD, environ=environ)
+        self.assertEqual({models.model_for(role).id for role in ROLES}, {"model-b"})
+        self.assertEqual(models.chat_models, ("model-b",))
 
     def test_the_override_takes_a_rule_the_same_way(self):
         models = build_models(GOOD, environ={"PERSONA_MODEL_MAIN": "rule:first_job"})

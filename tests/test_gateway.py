@@ -32,9 +32,9 @@ MODELS = {
         "model-b": {"provider": "tinfoil", "input_usd_per_million": 3.0, "output_usd_per_million": 4.0},
     },
     "roles": {
-        "main": "model-a", "site_mapper": "model-b", "account_reader": "model-a",
-        "extractor": "model-a",
-        "trait_maker": "model-a",
+        "main": "rule:first_job", "site_mapper": "model-b", "account_reader": "rule:reader_walk",
+        "extractor": "model-b",
+        "trait_maker": "model-b",
     },
 }  # fmt: skip
 
@@ -68,7 +68,7 @@ class GatewayTest(unittest.TestCase):
     def gateway(self, cap_usd: float, role: str = "site_mapper") -> Gateway:
         guard = SpendGuard(cap_usd=cap_usd, path=Path(self.folder.name) / "spend.json")
         models = build_models(MODELS, environ={})
-        return Gateway(guard, models, role, {"tinfoil": self.fake_model})
+        return Gateway(guard, models, role, {"tinfoil": self.fake_model, "rule": self.fake_model})
 
     def test_calls_the_model_of_the_role_and_prices_it(self):
         with self.gateway(cap_usd=1.0, role="site_mapper") as gateway:
@@ -78,7 +78,8 @@ class GatewayTest(unittest.TestCase):
             self.assertAlmostEqual(gateway.cost_usd, (10 * 3.0 + 5 * 4.0) / 1_000_000)
         with self.gateway(cap_usd=1.0, role="main") as gateway:
             self.assertEqual(post(gateway, gateway.token)[0], 200)
-            self.assertEqual(self.calls, ["model-b", "model-a"])
+            self.assertEqual(self.calls, ["model-b", "rule:first_job"])
+            self.assertEqual(gateway.cost_usd, 0.0)
 
     def test_refuses_a_call_without_the_right_token(self):
         with self.gateway(cap_usd=1.0) as gateway:
