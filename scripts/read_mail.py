@@ -3,7 +3,7 @@
     python scripts/read_mail.py --user <uuid> [--limit 150]
 
 Gmail marks which mails are purchases. This opens the newest of them, shows each to the
-extractor (the private model set in models.toml) and stores what was bought as events.
+extractor (the model set for it in models.toml) and stores what was bought as events.
 It prints counts and what the run cost. It never prints a mail, a token or a key.
 
 A mail is shown to the extractor once (step BN). The backend keeps the ids of the mails
@@ -58,10 +58,8 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         config = config or load_config()
         if wiring is None:
             models = load_models()
+            # The extractor is whichever model models.toml names for it (CLAUDE.md rule 21).
             provider = models.provider_for(ROLE)
-            if not provider.private:
-                print("Config error: the extractor has to be on a private provider to read mail.", file=sys.stderr)
-                return 1
             wiring = (SpendGuard(cap_usd=config.daily_cap_usd), models.model_for(ROLE), caller_for(provider, config))
     except (ConfigError, ModelsError) as error:
         print(f"Config error: {error}", file=sys.stderr)
