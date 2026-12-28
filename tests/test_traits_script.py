@@ -814,6 +814,39 @@ class JoiningTest(ScriptCase):
         self.assertEqual([(t["name"], len(t["evidence"])) for t in store.calls[-1][5]],
                          [("interest:running", 4), ("brand:second", 2)])  # fmt: skip
 
+    # An earlier run joined shoes and vests as running. The bibs stood alone, and the lamps are an interest of one subject.
+    HELD = [
+        {"id": f"id-{n}", "kind": "purchased", "words": f"made-up {subject}", "month": f"2026-0{1 + n % 3}", "label": stored(subject)}
+        for n, subject in enumerate(("shoes", "shoes", "vests", "bibs", "bibs", "lamps", "lamps", "lamps"))
+    ]
+    HELD_JOINED = {i["id"]: stored("running") if i["label"]["subject"] in ("shoes", "vests") else i["label"] for i in HELD}
+
+    def interests_after(self, subjects, *entries):
+        """What is published after one new item of each subject: each interest's confidence and items."""
+        new = [{"id": f"new-{n}", "kind": "purchased", "words": "made-up", "month": "2026-04", "label": stored(subject)}
+               for n, subject in enumerate(subjects)]  # fmt: skip
+        store = FakeStore(searches=[*self.HELD, *new], joined=self.HELD_JOINED)
+        interests = [{"interest": name, "subjects": named, "sensitive": sensitive} for name, named, sensitive in entries]
+        self.assertEqual(self.run_script(store, interests=interests)[0], 0)
+        self.assertEqual(len(self.joining), len(subjects) and 1)
+        return {t["name"].removeprefix("interest:"): (t["confidence"], len(t["evidence"])) for t in store.calls[-1][5]}
+
+    def test_an_interest_with_no_new_item_keeps_its_name_its_items_and_its_confidence(self):
+        before = self.interests_after([])
+        self.assertEqual(before, {"running": (0.3, 3), "lamps": (0.3, 3)})
+        for reply in (
+            [("race days", ["shoes", "vests", "bibs"], False)],  # another name, and old items taken in
+            [("running", ["shoes", "vests", "bibs"], False)],  # the same name, and old items taken in
+            [("footwear", ["shoes", "bibs"], False)],  # taken apart
+            [("evenings", ["shoes", "vests", "lamps"], False)],  # two of them made one
+            [],  # not found again
+        ):
+            self.assertEqual(self.interests_after(["kettles"], *reply), before, reply)
+
+    def test_a_new_item_of_a_known_subject_makes_its_interest_grow_and_changes_no_other(self):
+        reply = ("race days", ["shoes", "vests", "bibs"], False)
+        self.assertEqual(self.interests_after(["shoes"], reply), {"running": (0.4, 4), "lamps": (0.3, 3)})
+
     def test_a_failed_call_does_not_keep_an_interest_whose_items_are_gone(self):
         # Of the three subjects behind camping only the lanterns are left.
         left = [{**self.ITEMS[0], "id": f"id-0{n}"} for n in range(3)]

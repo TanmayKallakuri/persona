@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
@@ -333,12 +334,24 @@ def interests_from_reply(reply: object, sent: list[str]) -> dict[str, str]:
     return broader
 
 
+def sensitive_in_reply(reply: dict) -> set[str]:
+    """The names and the subjects of the interests that the reply does not call ordinary."""
+    marked: set[str] = set()
+    for entry in reply["interests"]:
+        if isinstance(entry, dict) and entry.get("sensitive") is not False:
+            subjects = entry.get("subjects")
+            words = [clean_label(entry.get("interest")), *(subjects if isinstance(subjects, list) else [])]
+            marked.update(word for word in words if isinstance(word, str))
+    return marked
+
+
 @dataclass
 class JoinCall:
     """The one joining call."""
 
     code: str | None  # None when the call worked, else one of the three label codes
     broader: dict[str, str] = field(default_factory=dict)
+    sensitive: set[str] = field(default_factory=set)  # names and subjects of what the reply marks so
     tokens_in: int = 0
     tokens_out: int = 0
     cost_usd: float = 0.0
@@ -361,7 +374,8 @@ def join_subjects(
         call.tokens_out = response.usage.completion_tokens
         call.cost_usd = model.cost_usd(call.tokens_in, call.tokens_out)
         try:
-            call.broader = interests_from_reply(json.loads(response.choices[0].message.content), sent)
+            reply = json.loads(response.choices[0].message.content)
+            call.broader, call.sensitive = interests_from_reply(reply, sent), sensitive_in_reply(reply)
         except Exception:  # not JSON, not text, nested too deep, or not the interests object
             call.code = LABEL_REPLY_NOT_VALID
     except ModelCallTimeout:
@@ -383,6 +397,42 @@ def join_labels(labelled: Labels, broader: dict[str, str]) -> Labels:
         if len(members) >= MIN_INTEREST_ITEMS and len(named) > 1 and (name in named or name not in labelled.subjects.values()):
             joined.subjects.update(dict.fromkeys(members, name))
     return joined
+
+
+def keep_interests(labels: Labels, first: Labels, broader: dict[str, str], call: JoinCall) -> dict[str, str]:
+    """The broader interest of each subject after a joining call that worked. first holds the
+    first labels of the items an earlier joining saw, and broader what it made of them.
+
+    What a person is interested in changes with what they do, not with how the same items are
+    grouped today. So an interest found before keeps its name and its items, and a new item
+    of one of its subjects stands behind it too. A new subject comes in when the reply gives
+    it the interest's name, or when the reply finds one broader interest for it and for an
+    interest of one subject. Any other interest of the reply is made only of subjects that
+    stand behind none, and one of them has to be new. An interest joined before is taken
+    apart when the reply now marks it as sensitive."""
+    standing = join_labels(first, broader).subjects
+    size = Counter(standing.values())
+    held = {first.subjects[i]: name for i, name in standing.items() if size[name] >= MIN_INTEREST_ITEMS}
+    joined = {name for subject, name in held.items() if name != subject}
+    marked = {name for subject, name in held.items() if call.sensitive & {subject, name}}
+    apart = (joined & marked) - set(call.broader.values())
+    held = {subject: name for subject, name in held.items() if name not in apart}
+    joined -= apart
+    new = {subject for i, subject in labels.subjects.items() if i not in first.subjects} - held.keys()
+    kept = dict(held)
+    for name in sorted(set(call.broader.values())):
+        named = {subject for subject, interest in call.broader.items() if interest == name}
+        old = {held[subject] for subject in named if subject in held}
+        if name in joined:
+            named &= new
+        elif not named & new or len(old) > 1 or old & joined:
+            continue
+        elif old:
+            named = (named & new) | old
+        kept.update(dict.fromkeys(named, name))
+    # A subject that has the interest's own name carries it as its first label.
+    kept.update({name: name for name in joined if name in labels.subjects.values()})
+    return kept
 
 
 @dataclass
