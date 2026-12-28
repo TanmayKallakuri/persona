@@ -328,6 +328,15 @@ A dream never signs in. A site that is approved for a signed-in read gets an `ac
 
 A site gets at most two attempts at a `site_mapper` job, and none after a job on it ended `done` or `blocked`. An `account_reader` job gets a second attempt only when the first ended `failed` with `worker_no_result`, `reader_not_finished`, `no_page_opened`, `order_page_not_read` or `extract_failed`. Any other code, known or not, gets none.
 
+**What the read of a page with purchases came to.** A job that finished its walk ends `done` when at least one purchase was kept, or when the purchase history was shown to be empty. Else it ends `failed` with one of these codes, so a page that gave nothing is never counted as a site that was read:
+
+- `page_incomplete`: the orders had not loaded, or the page says that there are none after the page block refused one of the site's own requests.
+- `page_unreadable`: an error of the site, or a page that nothing could be made of.
+- `purchases_rejected`: the page shows purchases, and none passed the checks.
+- `access_blocked`: the page says that access is refused. It opens no stop, because it rests on the extractor's reading. A block that code sees itself (HTTP 403 or 429, a challenge, a CAPTCHA) ends the job `blocked` and stops the site, as before.
+
+The extractor says in the same reply as the purchases what a purchase history shows, and quotes the line that says so. Code counts what was kept and dropped, and takes "there are no orders" only when that line stands on the page, the page does not show both a day and an amount of money, and no request to an approved host was refused. A single order page is not asked this: with nothing in the reply it is `page_unreadable`. A site whose order pages are found through links still ends `done` when its list showed no link. Each page's code stands on its `extract_items` trace row, and no text of a page is stored.
+
 ### Stops
 
 The database records a stop for a user and a site when an `account_reader` job ends `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or `page_block_not_set`. A stopped site is never offered for an `account_reader` job, in this dream or any other, and the backend refuses to start one. When the dream's user has stopped sites, `scripts/dream.py` prints one more line: `Stopped sites: <keys>`.

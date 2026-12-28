@@ -562,7 +562,9 @@ class CallTest(unittest.TestCase):
         (_, messages, schema, _), = self.asked
         self.assertEqual(messages, messages_for(page, HISTORY_SYSTEM_MESSAGE))
         self.assertIs(schema, HISTORY_ITEMS_SCHEMA)
-        self.assertEqual(schema["required"], ["items"])
+        self.assertEqual(schema["required"], ["items", "page", "page_line"])
+        self.assertEqual(schema["properties"]["page"]["enum"], ["orders", "no_orders", "loading", "blocked", "error"])
+        self.assertEqual(ORDER_ITEMS_SCHEMA["required"], ["order_date", "items"])  # no other question changed
         one = schema["properties"]["items"]["items"]
         self.assertEqual(one["required"], ["order_date", "name", "quantity", "price"])
         self.assertEqual(one["properties"]["quantity"], {"type": ["integer", "null"]})

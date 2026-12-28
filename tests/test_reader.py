@@ -1147,6 +1147,114 @@ class ExtractingJobTest(ReadingCase):
         self.assertEqual([event["item_ref"] for event in job.events], KEYS_2)
 
 
+HEAD = "Purchase history\nHome Orders Help\n"
+CARDS = "Order placed December 1, 2026\nDesk Lamp\n$30.00\nOrder placed November 12, 2026\nPhone Case\n$12.50\n"
+LAMP = {"order_date": "December 1, 2026", "name": "Desk Lamp", "quantity": None, "price": "$30.00"}
+CASE = {"order_date": "November 12, 2026", "name": "Phone Case", "quantity": None, "price": "$12.50"}
+
+
+class PageOutcomeTest(ReadingCase):
+    """What the read of a purchase history came to. The texts are those of the offline
+    experiment of 28 December 2026: six made-up pages, as the page-read script gave them."""
+
+    extract_rows = ExtractingJobTest.extract_rows
+    HISTORY = f"https://{SITE_HOST}/purchasehistory/purchases"
+    OWN, OTHER = ("POST", f"https://{SITE_HOST}/gateway/graphql"), ("POST", "https://stats.example/log")
+
+    def setUp(self):
+        super().setUp()
+        self.extractor = self.models.model_for("extractor")
+        self.check = lambda page, address, site_host: self.events.append("session check") or self.checked
+        self.worker_result = worker_result("ok", 1, order_pages_opened=1)
+
+    def outcome(self, text, page, line=None, items=(), refused=()):
+        """The job's end, and what its one extract row says."""
+        self.pages_given, self.refused = [(self.HISTORY, text)], list(refused)
+        self.answers = [json.dumps({"items": list(items), "page": page, "page_line": line})]
+        asked = len(self.asked)
+        job = self.read(addresses=[self.HISTORY])
+        self.assertEqual(len(self.asked), asked + 1)  # the one extractor call, and no other
+        (row,) = self.extract_rows(job)
+        self.assertEqual((row["allowed"], row["reason_code"]), (job.state == "done", job.reason_code))
+        self.assertEqual(
+            row["args_redacted"],
+            {"items_kept": job.counts["items_kept"], "items_dropped": job.counts["items_dropped"]},
+        )
+        if isinstance(line, str) and line:
+            self.assertNotIn(line, json.dumps(job.__dict__))  # the page's line is stored nowhere
+        return job.state, job.reason_code, job.counts["items_kept"], job.counts["items_dropped"]
+
+    def test_the_six_pages_are_told_apart(self):
+        none, loading = "You have no purchases yet.", "Loading your orders"
+        table = "December 1, 2026\tDesk Lamp\t$30.00\nNovember 12, 2026\tPhone Case\t$12.50\n"
+        for text, page, line, items, refused, expected in (
+            (table + HEAD + table, "orders", None, [LAMP, CASE], [], ("done", None, 2, 0)),
+            (HEAD + CARDS, "orders", None, [LAMP, CASE], [self.OWN], ("done", None, 2, 0)),
+            (HEAD + none, "no_orders", none, [], [], ("done", None, 0, 0)),
+            (HEAD + loading, "loading", loading, [], [], ("failed", "page_incomplete", 0, 0)),
+            (HEAD + loading, "loading", loading, [], [self.OWN], ("failed", "page_incomplete", 0, 0)),
+            ("Something went wrong\nPlease try again later.", "error", "Something went wrong", [], [],
+             ("failed", "page_unreadable", 0, 0)),
+            (HEAD + "Order placed December 1, 2026\nDesk Lamp - $30.00", "orders", None, [LAMP], [],
+             ("failed", "purchases_rejected", 0, 1)),
+            ("Access denied", "blocked", "Access denied", [], [], ("failed", "access_blocked", 0, 0)),
+        ):  # fmt: skip
+            self.assertEqual(self.outcome(text, page, line, items, refused), expected, text)
+
+    def test_a_history_is_empty_only_when_the_page_says_so_and_nothing_speaks_against_it(self):
+        none = "You have no purchases yet."
+        empty, unreadable = ("done", None, 0, 0), ("failed", "page_unreadable", 0, 0)
+        for text, line, refused, expected in (
+            (HEAD + none, f"  {none.upper()} ", [], empty),  # whitespace and case are not looked at
+            (HEAD + none, none, [self.OTHER], empty),  # a request to a host the job may not read
+            (HEAD + "Recommended for you\nPhone Case\n$12.50\n" + none, none, [], empty),
+            (HEAD + none, None, [], unreadable),
+            (HEAD + none, "You have no orders.", [], unreadable),  # not a line of the page
+            (HEAD + none, "no purchases", [], unreadable),  # not a whole line
+            (HEAD + none, "", [], unreadable),
+            (HEAD + none, 5, [], unreadable),
+            (HEAD + none + "\n" + CARDS, none, [], unreadable),  # the page shows a day and a price
+            # The site's own request was refused: the page may say so for want of its answer.
+            (HEAD + none, none, [self.OTHER, self.OWN], ("failed", "page_incomplete", 0, 0)),
+        ):
+            self.assertEqual(self.outcome(text, "no_orders", line, [], refused), expected, (text, line, refused))
+        # More were refused than were kept: the site's own may be among them.
+        self.refused_count = 51
+        self.assertEqual(self.outcome(HEAD + none, "no_orders", none, [], [self.OTHER])[1], "page_incomplete")
+
+    def test_no_items_and_no_word_for_the_page_is_never_an_empty_history(self):
+        for page in ("orders", "error", "something else", None, 5, ["no_orders"]):
+            state, code, *_ = self.outcome(HEAD + "You have no purchases yet.", page, "You have no purchases yet.")
+            self.assertEqual((state, code), ("failed", "purchases_rejected" if page == "orders" else "page_unreadable"))
+        self.pages_given, self.answers = [(self.HISTORY, HEAD)], [json.dumps({"items": []})]
+        job = self.read(addresses=[self.HISTORY])
+        self.assertEqual((job.state, job.reason_code), ("failed", "page_unreadable"))
+        # A block the reply names has to be a line of the page too.
+        self.assertEqual(self.outcome(HEAD, "blocked", "Access denied")[1], "page_unreadable")
+
+    def test_a_block_that_code_saw_ends_blocked_with_no_extractor_call(self):
+        self.pages_given = []
+        self.worker_result = worker_result("blocked", 0, danger=[{"kind": "http_403", "detail": {}}])
+        job = self.read(addresses=[self.HISTORY])
+        self.assertEqual((job.state, job.reason_code, self.asked), ("blocked", "http_403", []))
+
+    def test_one_order_page_with_purchases_is_enough_and_none_is_not(self):
+        nothing = json.dumps({"order_date": None, "items": []})
+        self.pages_given = [(ORDER_1, ORDER_TEXT_1), (ORDER_2, ORDER_TEXT_2)]
+        self.answers = [REPLY_1, nothing]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        self.assertEqual([row["reason_code"] for row in self.extract_rows(job)], [None, "page_unreadable"])
+        self.answers = [json.dumps({"order_date": None, "items": json.loads(REPLY_1)["items"]}), nothing]
+        job = self.read()
+        self.assertEqual((job.state, job.reason_code, job.events), ("failed", "purchases_rejected", []))
+        # A call that failed is still told first, and a walk's own end stands.
+        self.answers = [nothing, ModelCallTimeout()]
+        self.assertEqual(self.read().reason_code, "extract_failed")
+        self.worker_result, self.answers = worker_result("failed"), [nothing, nothing]
+        self.assertEqual(self.read().reason_code, "reader_not_finished")
+
+
 class PageBlockTest(ReadingCase):
     """Step H: the page block is on while the signed-in pages are read."""
 

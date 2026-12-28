@@ -54,6 +54,8 @@ Rules:
 - items: one entry for each product in each order. A product that was cancelled, or that the site recommends or advertises, was not bought. Leave it out.
 - order_date is the date that product's own order was placed. A date it was sent, delivered or returned is not the order date. name is the product's full name and nothing else. quantity is a whole number. price is the price for one unit, as shown, with its currency sign. Each is null if the page shows none.
 - If you are not sure which date, price or quantity belongs to a product, leave the product out.
+- page: what the page is. "orders" if it shows any order the person placed. "no_orders" only if it says in words that the person has no orders at all, not just none in a period or a filter. "loading" if its orders have not loaded. "blocked" if it refuses access or asks for proof of being human. "error" if it is anything else.
+- page_line: the whole line of the page that says so, copied exactly. null if no line does.
 
 Reply with JSON only."""
 
@@ -107,7 +109,17 @@ ORDER_ITEMS_SCHEMA = {
 _ORDER, _ITEM = ORDER_ITEMS_SCHEMA["properties"], ORDER_ITEMS_SCHEMA["properties"]["items"]["items"]
 _DATED = {"order_date": _ORDER["order_date"], **_ITEM["properties"], "quantity": {"type": ["integer", "null"]}}
 _LIST = {**_ORDER["items"], "items": {**_ITEM, "properties": _DATED, "required": [*_DATED]}}
-HISTORY_ITEMS_SCHEMA = {**ORDER_ITEMS_SCHEMA, "properties": {"items": _LIST}, "required": ["items"]}
+_PAGE = {"type": "string", "enum": ["orders", "no_orders", "loading", "blocked", "error"]}
+_HISTORY = {"items": _LIST, "page": _PAGE, "page_line": {"type": ["string", "null"]}}
+HISTORY_ITEMS_SCHEMA = {**ORDER_ITEMS_SCHEMA, "properties": _HISTORY, "required": [*_HISTORY]}
+
+# What the read of a page with purchases came to. All but the first two are reason codes.
+ACCEPTED = "purchases_accepted"
+EMPTY = "history_empty"
+INCOMPLETE = "page_incomplete"
+UNREADABLE = "page_unreadable"
+REJECTED = "purchases_rejected"
+BLOCKED = "access_blocked"
 
 
 def messages_for(page_text: str, system: str = SYSTEM_MESSAGE) -> list[dict]:
@@ -173,6 +185,7 @@ class Extraction:
     items_kept: int = 0
     items_dropped: int = 0
     order_date: date | None = None  # the date code read, when it read one
+    outcome: str | None = None  # for a page with purchases: what the read came to
 
 
 _SPACE = re.compile(r"\s+")
@@ -332,6 +345,26 @@ def item_key(address: str, name: str) -> str:
     return f"{address.rsplit('/', 1)[-1]}:{digest[:16]}"
 
 
+def _outcome(data: dict, kept: int, lines: list[list[str]], days: list[set[date]]) -> str:
+    """What the read of the page came to. What was kept and what was dropped is counted by
+    code. With no item in the reply, the reply's word for the page is taken, and two of
+    its words only with a line that stands on the page: that there are no orders, and that
+    access is refused. A page that shows a day and an amount of money is not called empty.
+    Anything else is a page that could not be read, never an empty history."""
+    page, line = data.get("page"), data.get("page_line")
+    if kept:
+        return ACCEPTED
+    if data["items"] or page == "orders":
+        return REJECTED
+    cells = [cell for row in lines for cell in row]
+    shown = isinstance(line, str) and _clean(line).casefold() in (cell.casefold() for cell in cells)
+    if page == "no_orders" and shown and not (any(days) and any(map(_AMOUNT.search, cells))):
+        return EMPTY
+    if page == "blocked" and shown:
+        return BLOCKED
+    return INCOMPLETE if page == "loading" else UNREADABLE
+
+
 def events_from_reply(reply: object, page_text: str, address: str, today: date) -> Extraction:
     """Turn one extractor reply into events. today is the date in UTC.
 
@@ -357,7 +390,7 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
     found = _order_date(data.get("order_date"), lines, today)
     if found is None and not history:
         # With no date read, every item on the page is dropped.
-        return Extraction(usable=True, items_dropped=len(items))
+        return Extraction(True, items_dropped=len(items), outcome=_outcome(data, 0, lines, days))
 
     events: list[dict] = []
     kept: dict[str, int] = {}  # today's key -> how many times the name was kept
@@ -393,7 +426,8 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
                 "raw_ref": page,
             }
         )
-    return Extraction(True, events, len(events), len(items) - len(events), found)
+    outcome = _outcome(data, len(events), lines, days)
+    return Extraction(True, events, len(events), len(items) - len(events), found, outcome)
 
 
 def _name_cell(item: object, lines: list[list[str]], used: set[tuple[int, str]]) -> str | None:

@@ -74,6 +74,10 @@ REASON_CODES = (
     "extract_call_failed",  # the extractor call failed, or the spend cap refused it
     "extract_failed",  # the walk finished, and an extractor call did not
     "order_page_not_read",  # the walk finished, and an order page it opened was not read
+    "page_incomplete",  # the page's orders had not loaded, or a request for them was refused
+    "page_unreadable",  # the page showed an error, or nothing that could be made sense of
+    "purchases_rejected",  # the page shows purchases, and none passed the checks
+    "access_blocked",  # the page says that access is refused, in a line of its own
     "hosts_not_approved",  # signed in: the job's host list cannot be used
     "browser_not_restricted",  # signed in: Kernel did not confirm the restricted browser
     "page_block_not_set",  # signed in: the page block could not be set before the read
