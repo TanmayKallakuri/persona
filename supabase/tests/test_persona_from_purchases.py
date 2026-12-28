@@ -77,11 +77,13 @@ class PersonaFromPurchases(unittest.TestCase):
             )
         )  # fmt: skip
 
-    def label(self, user: str, ids: list[str], state: str = "labelled", subject: str | None = "hand tools") -> None:
+    def label(
+        self, user: str, ids: list[str], state: str = "labelled", subject: str | None = "hand tools", maker: str = MAKER
+    ) -> None:
         labels = [
             {"id": i, "state": state, "subject": subject if state == "labelled" else None, "brand": None} for i in ids
         ]
-        self.one("select public.labels_store(%s, %s, %s, %s)", user, MAKER, VERSION, json.dumps(labels))
+        self.one("select public.labels_store(%s, %s, %s, %s)", user, maker, VERSION, json.dumps(labels))
 
     def publish(self, user: str, traits: list | None = None, tz: str = "UTC") -> dict:
         return self.one(
@@ -266,6 +268,54 @@ class PersonaFromPurchases(unittest.TestCase):
         self.db.execute("select set_config('persona.label_scope', %s, true)", (f"{MAKER}|{VERSION}",))
         kept = self.db.execute("select id::text from public.persona_events(%s) where type = 'saved'", (user,)).fetchall()
         self.assertEqual(kept, [(drill,)])
+
+    # -- what one model marked sensitive stays so for every model ------------------------
+
+    def test_a_purchase_marked_sensitive_stays_out_when_another_model_calls_it_ordinary(self):
+        user = self.new_user()
+        kept = self.four_orders(user)
+        private = [
+            self.purchase(user, "Private thing", "2026-05-01", "5"),
+            self.saved(user, "Private wish", "favorites:1"),
+            self.search(user, "private words", "2026-05-02T09:00:00Z"),
+        ]
+        self.label(user, kept, maker="model:earlier-model")
+        self.label(user, private, state="sensitive", maker="model:earlier-model")
+        self.label(user, kept + private)  # the model of today finds all of them ordinary
+        rows = "select event_id, maker, version, state, subject, brand, labelled_at from public.event_labels where user_id = %s order by 1, 2"
+        before = self.db.execute(rows, (user,)).fetchall()
+        reply = self.publish(user)
+        self.assertEqual((reply["purchases"], reply["orders"], reply["searches"]), (7, 4, 0))
+        self.assertEqual(reply["left_out"], {"sensitive": 3, "unknown": 0, "unlabelled": 0})
+        self.assertEqual(set(self.traits(user)), {"buying_cadence", "buying_days", "order_size"})
+        for name in self.traits(user):
+            evidence = self.one("select evidence::text[] from public.traits where user_id = %s and name = %s", user, name)
+            self.assertEqual(sorted(evidence), sorted(kept))
+        # The trait maker is told so, and is handed no subject it could count.
+        states = {item["id"]: item["label"] for item in self.inputs(user)["items"]}
+        self.assertEqual([states[i] for i in private], [{"state": "sensitive", "subject": None, "brand": None}] * 3)
+        self.assertEqual({states[i]["state"] for i in kept}, {"labelled"})
+        # None of them can be handed in as evidence of an interest or a brand.
+        for one in private:
+            trait = {"kind": "interest", "name": "interest:hand tools", "value": {}, "confidence": 0.7, "evidence": [*kept, one]}
+            self.refused(
+                "an evidence id is not one of this user's events",
+                "select public.persona_publish(%s, 'UTC', %s, %s, %s)", user, MAKER, VERSION, json.dumps([trait]),
+            )  # fmt: skip
+        self.assertNotIn("rivate", json.dumps(self.one("select public.persona_read_scoped(%s)", user)))
+        # No label was changed: what each model said is still there.
+        self.assertEqual(self.db.execute(rows, (user,)).fetchall(), before)
+
+    def test_a_new_model_is_not_asked_about_it_and_the_rest_is_still_published(self):
+        user = self.new_user()
+        ids = self.four_orders(user)
+        self.label(user, ids[4:], state="sensitive", maker="model:earlier-model")
+        self.label(user, ids[:4])  # the new model has a label for the others only
+        handed = {item["id"]: (item["label"] or {}).get("state") for item in self.inputs(user)["items"]}
+        self.assertEqual([handed[i] for i in ids], ["labelled"] * 4 + ["sensitive"] * 3)
+        reply = self.publish(user)  # 4 of 7 have a label of this model: the others are known, not missing
+        self.assertEqual(reply["left_out"], {"sensitive": 3, "unknown": 0, "unlabelled": 0})
+        self.assertEqual(reply["purchases"], 4)
 
     def test_a_purchase_that_cannot_be_labelled_is_in_no_trait(self):
         user = self.new_user()
