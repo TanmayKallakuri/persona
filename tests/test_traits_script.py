@@ -739,6 +739,26 @@ class JoiningTest(ScriptCase):
         self.assertEqual([e["id"] for e in store.calls[2][4]], ["id-5"])  # only what changed is stored
         self.assertEqual([len(t["evidence"]) for t in store.calls[-1][5]], [4])
 
+    def test_a_purchase_the_backend_hands_out_as_sensitive_is_not_asked_about_counted_or_labelled(self):
+        """An earlier model marked id-9 sensitive and this one once called it ordinary. The
+        backend hands it out as sensitive for the first and for the joined labels."""
+        marked = {"state": "sensitive", "subject": None, "brand": None}
+        one = {"kind": "purchased", "words": "private matter", "month": "2026-04"}
+        lamps = [{**one, "id": f"id-{i}", "words": "desk lamp", "label": stored("desk lamps", "zorblat")} for i in (6, 7)]
+        new = {**one, "id": "id-8", "words": "tent pegs, ten", "label": None}
+        store = FakeStore(searches=[*self.ITEMS[:3], *lamps, {**one, "id": "id-9", "label": marked}, new],
+                          joined={**self.JOINED, **{i["id"]: i["label"] for i in lamps}, "id-9": marked})  # fmt: skip
+        code, printed = self.run_script(store, interests=[self.CAMPING])
+        self.assertEqual(code, 0)
+        self.assertEqual([m[-1]["content"] for _, m in self.asked], ["0: tent pegs, ten"])
+        ((_, messages),) = self.joining
+        self.assertEqual(messages[-1]["content"].splitlines(), ["camping lanterns: 2", "desk lamps: 2", "camp stoves: 1", "tent pegs: 1"])
+        # Its old labels are not written over, and with two desk lamps left there is no interest in them.
+        self.assertEqual({e["id"] for c in store.calls if c[0] == "labels" for e in c[4]}, {"id-8"})
+        self.assertEqual({t["name"]: t["evidence"] for t in store.calls[-1][5]},
+                         {"interest:camping": ["id-8", "id-2", "id-1", "id-0"], "brand:zorblat": ["id-7", "id-6"]})  # fmt: skip
+        self.assertNotIn("private", printed.lower())
+
     def test_a_failed_call_publishes_the_first_labels_when_nothing_was_joined_before(self):
         for answer, code_word in ((ModelCallTimeout(), "label_timeout"), (RuntimeError("x"), "label_call_failed"),
                                   ("not json", "label_reply_not_valid")):  # fmt: skip
