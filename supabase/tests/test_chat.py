@@ -289,6 +289,75 @@ class ChatNotes(unittest.TestCase):
         self.assertNotIn("runs every morning", read)
         self.assertNotIn("asthma", read)
 
+    def test_a_note_another_model_marked_sensitive_can_still_stand_behind_a_trait(self):
+        # A founder's word of 18 December 2026: only a search or a purchase is left out for that.
+        note = self.note("The person has asthma.", True, "2026-12-02T10:00:00Z")
+        self.one("select public.labels_store(%s, 'model:earlier-model', 3, %s)", self.user,
+                 json.dumps([{"id": note, "state": "sensitive", "subject": None, "brand": None}]))  # fmt: skip
+        self.assertIsNone(self.inputs()["items"][0]["label"])
+        self.label([note])
+        trait = {"name": "interest:running", "kind": "interest", "value": {}, "confidence": 0.5, "evidence": [note]}
+        reply = self.one("select public.persona_publish(%s, 'UTC', %s, %s, %s)", self.user, MAKER, VERSION, json.dumps([trait]))
+        self.assertEqual((reply["stored"], reply["left_out"]["sensitive"]), (1, 0))
+
+    def test_the_same_model_and_version_cannot_take_a_sensitive_mark_off_an_item_only_off_a_note(self):
+        kept = self.note("The person runs every morning.", False, "2026-12-01T10:00:00Z")
+        note = self.note("The person has asthma.", True, "2026-12-02T10:00:00Z")
+        private = [
+            self.event("purchased", {"name": "Private thing"}, "2026-12-03T00:00:00Z"),
+            self.event("searched", {"keywords": "private words"}, "2026-12-03T09:00:00Z"),
+            self.event("saved", {"name": "Private wish"}, "2026-12-03T00:00:00Z"),
+            self.event("viewed", {"name": "Private look"}, "2026-12-03T00:00:00Z"),
+        ]
+        shoes = self.event("viewed", {"name": "Running shoes"}, "2026-12-04T00:00:00Z")
+        lamp = self.event("viewed", {"name": "Desk lamp"}, "2026-12-04T00:00:00Z")
+        self.label([kept, shoes, lamp])
+        self.label([*private, note], state="sensitive")
+
+        def stored(ids: list[str]) -> list[tuple]:
+            rows = self.db.execute(
+                "select event_id::text, state, subject from public.event_labels"
+                " where maker = %s and version = %s and event_id::text = any(%s)", (MAKER, VERSION, ids),
+            ).fetchall()  # fmt: skip
+            return sorted(rows)
+
+        marked = stored(private)
+        self.assertEqual({row[1:] for row in marked}, {("sensitive", None)})
+        # The same model and label version stores them again, as unknown and then as ordinary.
+        for later in ("unknown", "labelled"):
+            labels = [{"id": i, "state": later, "subject": "running" if later == "labelled" else None, "brand": None} for i in [*private, note]]
+            reply = self.one("select public.labels_store(%s, %s, %s, %s)", self.user, MAKER, VERSION, json.dumps(labels))
+            self.assertEqual(reply, {"stored": 5})  # the reply is as it was: what was handed in
+            self.assertEqual(stored(private), marked)
+        # A note is no such item: its row was replaced, as before.
+        self.assertEqual(stored([note]), [(note, "labelled", "running")])
+        handed = {item["id"]: item["label"] for item in self.inputs()["items"]}
+        self.assertEqual([handed[i] for i in private], [{"state": "sensitive", "subject": None, "brand": None}] * 4)
+        self.assertEqual(handed[note], {"state": "labelled", "subject": "running", "brand": None})
+
+        def publish(evidence: list[str]) -> dict:
+            trait = {"name": "interest:running", "kind": "interest", "value": {}, "confidence": 0.5, "evidence": evidence}
+            return self.one("select public.persona_publish(%s, 'UTC', %s, %s, %s)", self.user, MAKER, VERSION, json.dumps([trait]))
+
+        for one in private:
+            with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
+                publish([kept, note, one])
+            self.assertIn("a trait holds evidence that its labels do not support", str(caught.exception))
+        reply = publish([kept, note, shoes])
+        self.assertEqual((reply["stored"], reply["left_out"]), (1, {"sensitive": 4, "unknown": 0, "unlabelled": 0}))
+        self.db.execute("select set_config('persona.label_scope', %s, true)", (f"{MAKER}|{VERSION}",))
+        scoped = self.db.execute("select id::text from public.persona_events(%s)", (self.user,)).fetchall()
+        self.assertEqual(sorted(row[0] for row in scoped), sorted([kept, note, shoes, lamp]))
+        self.db.execute("select set_config('persona.label_scope', '', true)")
+        # Any other label is still replaced, and can still become sensitive. Then it stays so.
+        self.label([lamp], state="unknown")
+        self.assertEqual(stored([lamp]), [(lamp, "unknown", None)])
+        self.label([lamp])
+        self.assertEqual(stored([lamp]), [(lamp, "labelled", "running")])
+        self.label([lamp], state="sensitive")
+        self.label([lamp])
+        self.assertEqual(stored([lamp]), [(lamp, "sensitive", None)])
+
     def test_a_deleted_account_takes_the_events_of_its_notes_with_it(self):
         self.note("The person likes tea.", True, "2026-12-01T10:00:00Z")
         self.db.execute("reset role")

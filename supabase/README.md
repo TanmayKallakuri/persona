@@ -258,10 +258,10 @@ The same token that writes events can now read a user's searches and traits. It 
 The persona endpoint's ops are now `inputs`, `labels`, `publish` and `read`. `compute` and `store` are gone from the endpoint; traits change only through `publish`.
 
 - `event_labels` keeps what a model said about one search, per maker and label version: `labelled` with a subject and maybe a brand, `sensitive`, or `unknown`. For a sensitive or unknown search only the state is stored.
-- A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has words and no label. Searches with no words still count toward the counted traits.
-- `inputs` gives the searches 200 a page, oldest first, each with its stored label for the maker and version asked for.
-- `labels` stores at most 200 labels a call and replaces an earlier label for the same search.
-- `publish` is one transaction: it refuses unless labels of state `labelled` or `sensitive` cover at least 80% of the searches that have words; it counts the behaviour traits over the searches that are not left out; it checks that every event behind a subject or a brand carries that subject or brand as its label; and it replaces the counted and labelled traits together. If anything is refused, nothing changes.
+- A search is left out of every trait when its label is `sensitive` or `unknown`, or when it has words and no label. Searches with no words still count toward the counted traits. A search, a purchase, a saved item or an item looked at that any model ever marked `sensitive` is left out for every model (`event_marked_sensitive`), whatever a later model calls it. The labels themselves stay as they are. A note is not left out for that.
+- `inputs` gives the searches 200 a page, oldest first, each with its stored label for the maker and version asked for. An item any model marked sensitive is handed out as `sensitive` for every maker and version, except a note.
+- `labels` stores at most 200 labels a call and replaces an earlier label for the same search. A label that says `sensitive` is not replaced by one that says anything else, except a note's.
+- `publish` is one transaction: it refuses unless labels of state `labelled` or `sensitive` cover at least 80% of the searches that have words (an item any model marked sensitive counts as covered); it counts the behaviour traits over the searches that are not left out; it checks that every event behind a subject or a brand carries that subject or brand as its label; and it replaces the counted and labelled traits together. If anything is refused, nothing changes.
 - `read` shows only what was published this way, with `left_out` counts. Traits stored before step J are not shown until a publish replaces them.
 
 Inside `persona_publish` and `persona_read_scoped` the setting `persona.label_scope` narrows `persona_events` for the length of the transaction. It is empty everywhere else.
