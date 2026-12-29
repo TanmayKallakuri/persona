@@ -144,6 +144,8 @@ def run_worker(
     if not worker_python().is_file():
         raise RuntimeError("The worker environment .venv-bu is missing. See the README.")
 
+    if (read_addresses is not None or role == "account_reader") and role_caller is None:
+        raise ValueError("Signed-in browser state requires a restricted reader caller.")
     provider = models.provider_for(role)
     callers = {provider.name: role_caller or caller_for(provider, config)}
     browser = nullcontext(cdp_url) if cdp_url else kernel_browser(config.kernel_api_key)

@@ -682,7 +682,7 @@ class GatewayPageTest(unittest.TestCase):
         def no_model(*arguments):
             raise AssertionError("a model was called")
 
-        return Gateway(self.guard, self.models, "account_reader", {"rule": no_model}, pages=pages)
+        return Gateway(self.guard, self.models, "account_reader", {"tinfoil": no_model}, pages=pages)
 
     def test_page_is_404_without_a_collector(self):
         with self.gateway() as gateway:
