@@ -976,6 +976,38 @@ class ModelReadingTest(ReadingCase):
         self.assertAlmostEqual(self.guard.total_today(), job.counts["cost_usd"])
         self.assertNotIn(SITE_HOST, json.dumps(self.turns))
 
+    def test_the_orders_can_be_left_while_a_saved_page_is_still_to_be_read(self):
+        # The practice store has a saved page, so its orders are never all that is left.
+        favorites = f"https://{SITE_HOST}/account/favorites"
+        self.decisions = [json.dumps({"choice": choice}) for choice in ("page1", "read", "parallel", "read", "finish")]
+        texts = {ORDER_2: ORDER_TEXT_2, ORDER_2 + "x": ORDER_TEXT_1}
+
+        def walk(step, pages):
+            self.assertEqual(step(READ[0], [ORDER_1, *texts]), {"navigate": {"url": ORDER_1}})
+            self.assertEqual(step(ORDER_1), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(ORDER_1, ORDER_TEXT_1))
+            # The orders are set aside, and the walk goes on with the page that is no order.
+            self.assertEqual(step(ORDER_1), {"navigate": {"url": favorites}})
+            self.assertEqual(step(favorites), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(favorites, "My favorites\nThor Hammer\n"))
+            return step(favorites)["done"]["success"]
+
+        def read_order(config, hosts, profile, site_host, address, orders):
+            self.assertEqual(self.events[-1], "browser deleted")
+            return ProfileRead(SIGNED_IN, texts[address], loaded=True)
+
+        self.walk, self.read_order = walk, read_order
+        self.answers = [REPLY_1, json.dumps({"order_date": None, "items": [{"name": "Thor Hammer"}]}), REPLY_2, REPLY_1]
+        with mock.patch("persona.reading.MIN_SECONDS_BETWEEN_LOADS", 0.01):
+            job = self.read(addresses=[*READ, favorites])
+        views = [set(json.loads(turn[1][1]["content"])["choices"]) for turn in self.turns]
+        self.assertIn("parallel", views[0])
+        self.assertEqual(views[-1], {"stop", "finish"})  # the orders set aside are not offered again
+        rows = [(row["url"], row["allowed"]) for row in job.trace_steps if row["tool"] == "parallel_read"]
+        self.assertEqual(rows, [(address, True) for address in texts])
+        self.assertEqual((job.state, job.counts["pages_read"], job.counts["model_calls"]), ("done", 4, 9))
+        self.assertEqual([event["type"] for event in job.events].count("saved"), 1)
+
     def test_a_failed_read_starts_no_other_and_keeps_the_pages_that_were_read(self):
         links = [ORDER_1, ORDER_2, ORDER_1 + "x", ORDER_2 + "x"]
         for code, state in ((NOT_SIGNED_IN, "failed"), ("session_error", "failed"), ("http_403", "blocked")):

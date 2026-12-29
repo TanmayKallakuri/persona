@@ -12,6 +12,7 @@ from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
 from persona.traits import (
+    CALENDAR_MESSAGE,
     INTERESTS_MESSAGE,
     JOIN_MESSAGE,
     JOIN_SCHEMA,
@@ -19,6 +20,7 @@ from persona.traits import (
     LABEL_VERSION,
     LABELS_SCHEMA,
     MAX_EVIDENCE,
+    NO_TOPIC,
     SUBJECTS_MESSAGE,
     SYSTEM_MESSAGE,
     SLOTS,
@@ -58,6 +60,12 @@ def said(number: int, text: str = "", month: str = "2026-01") -> dict:
 
 def viewed(number: int, name: str = "", month: str = "2026-01") -> dict:
     return {"id": f"id-{number}", "kind": "viewed", "words": name or f"item {number}", "month": month,
+            "slot": None, "sitting": None}  # fmt: skip
+
+
+def did(number: int, title: str = "", month: str = "2026-01") -> dict:
+    """Something the person did, by its title in their calendar."""
+    return {"id": f"id-{number}", "kind": "calendar", "words": title or f"title {number}", "month": month,
             "slot": None, "sitting": None}  # fmt: skip
 
 
@@ -856,6 +864,54 @@ class JoinedInterestsTest(unittest.TestCase):
         labels, traits = self.joined(items, ["running shoes"] * 3)
         self.assertEqual([t["name"] for t in traits], ["interest:running shoes"])
         self.assertEqual(set(labels.subjects.values()), {"running shoes"})
+
+
+
+class CalendarTest(unittest.TestCase):
+    """Step CB: what the person did, out of their calendar, is an item too."""
+
+    def test_a_title_is_a_line_that_says_so_and_the_rule_for_it_is_sent_only_then(self):
+        messages = messages_for([bought(0, "yoga mat"), did(1, "Evening yoga")], [NO_TOPIC, "yoga"])
+        self.assertEqual([m["content"] for m in messages], [
+            SYSTEM_MESSAGE, CALENDAR_MESSAGE, SUBJECTS_MESSAGE + "yoga", "0: yoga mat\n1: calendar: Evening yoga",
+        ])  # fmt: skip
+        self.assertEqual([m["content"] for m in messages_for([bought(0, "yoga mat")])], [SYSTEM_MESSAGE, "0: yoga mat"])
+        self.assertIsNotNone(clean_label(NO_TOPIC), "the backend takes it as a label")
+
+    def test_a_purchase_and_what_the_person_did_stand_behind_one_interest_counted_apart(self):
+        items = [bought(0), did(1, month="2026-02"), did(2, month="2026-03"), search(3, month="2026-03")]
+        (trait,) = traits_from_labels(items, labelled(dict.fromkeys(range(4), "yoga")))
+        self.assertEqual({key: trait["value"][key] for key in ("purchases", "calendar", "searches", "months")},
+                         {"purchases": 1, "calendar": 2, "searches": 1, "months": 3})  # fmt: skip
+        self.assertEqual(sorted(trait["evidence"]), ["id-0", "id-1", "id-2", "id-3"])
+        (without,) = traits_from_labels([bought(n) for n in range(3)], labelled(dict.fromkeys(range(3), "yoga")))
+        self.assertNotIn("calendar", without["value"])
+
+    def test_a_title_that_names_no_topic_makes_no_trait_and_weighs_on_none(self):
+        items = [did(n) for n in range(9)]
+        labels = labelled({**dict.fromkeys(range(5), NO_TOPIC), **dict.fromkeys(range(5, 9), "live music")})
+        (trait,) = traits_from_labels(items, labels)
+        self.assertEqual((trait["name"], trait["value"]["share"]), ("interest:live music", 1.0))
+
+    def test_no_topic_is_not_sent_to_the_joining_call(self):
+        with tempfile.TemporaryDirectory() as folder:
+            guard = SpendGuard(cap_usd=5, path=Path(folder) / "spend.json")
+            asked = []
+
+            def caller(model_id, messages, schema, schema_name):
+                asked.append(messages[-1]["content"])
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content='{"interests": []}'))],
+                    usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+                )
+
+            join_subjects(guard, load_models(environ={}).model_for("trait_maker"), caller, {NO_TOPIC: 9, "yoga": 2, "yoga mats": 1})
+        self.assertEqual(asked, ["yoga: 2\nyoga mats: 1"])
+
+    def test_a_title_gives_no_brand_and_a_sensitive_one_is_left_out(self):
+        items = [did(0, "Nike run club"), bought(1, "Nike shoes"), did(2, "Doctor")]
+        labels = labels_from_reply({"labels": [entry(0, "running", "nike"), entry(1, "running shoes", "nike"), entry(2, "health", None, True)]}, items)
+        self.assertEqual((labels.subjects, labels.brands, labels.sensitive), ({0: "running", 1: "running shoes"}, {1: "nike"}, {2}))
 
 
 if __name__ == "__main__":

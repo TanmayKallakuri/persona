@@ -113,12 +113,15 @@
     pipeline is told counts and never an event. Of a calendar event Persona asks Google
     for, and keeps, the time, the title, the place and a few flags and counts. Never a
     description, a guest's name or address, a link or an attachment: a link is taken
-    out of a title and a place, and a birthday is not kept. A read is kept only for the
-    connection it was made with, and only through `google_calendar_replace`. The receipts
-    in the mail are the one thing the pipeline reads itself (`persona/mail.py`): with a
-    short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
-    a purchase, and never a mail about signing in. The text goes to the extractor (rule 21)
-    and nowhere else, and nothing of a mail is printed or logged.
+    out of a title and a place, and a birthday is not kept. The titles of what has begun
+    and was not declined go to the trait maker (rule 21) and to no other model, as one
+    event for a title and a month, and go with the connection. A place goes to no model.
+    A read is kept only for the connection it was made with, and only through
+    `google_calendar_replace`. The receipts in the mail are the one thing the pipeline
+    reads itself (`persona/mail.py`): with a short-lived access token, only with GET
+    requests to Gmail, only mail Gmail marks as a purchase, and never a mail about signing
+    in. The text goes to the extractor (rule 21) and nowhere else, and nothing of a mail is
+    printed or logged.
     A mail is shown to the extractor once: the ids of the mails it has dealt with are
     kept (`mail_reads`), an id and nothing else of a mail.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
