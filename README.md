@@ -71,7 +71,7 @@ It reads 18 columns by exact header name and nothing else, so the IP address, th
 
 ## Netflix viewing history
 
-Netflix has no interface for other programs, so the person downloads their own history and hands Persona the file. Persona never signs in to Netflix. `scripts/import_history.py` turns the file into `viewed` events. It uses no model, no browser and no worker.
+Netflix has no interface for other programs. Persona reads it as any other site, signed in with the person's own login from their password file, and asks nobody for this file. It is a second way, for a person who already has it. No sign-in to Netflix is needed for it. `scripts/import_history.py` turns the file into `viewed` events. It uses no model, no browser and no worker.
 
 How to get the file, in a web browser ([Netflix's own page on it](https://help.netflix.com/en/node/101917)):
 
@@ -483,7 +483,7 @@ python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 ```
 
-Persona asks a user for a file of their own only where the service has no other door, which today is Netflix. Everything else it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
+Persona asks a user for no file of their own history. What it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
 
 The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase. From step AV an item is also a note the chat kept of what the person said, or an item the person looked at: each goes to the model as one line that starts with `said:` or `viewed:`, and counts in a trait's value with the searches. From step CB an item is also something the person did, by its title in their Google calendar: one item for each title and month, sent as a line that starts with `calendar:` and counted apart, as `calendar` in the trait's value. A title that does not say what it was about ("Meeting") is labelled `no topic`: it is not asked about again and no trait is made of it. A calendar title gives no brand.
 
