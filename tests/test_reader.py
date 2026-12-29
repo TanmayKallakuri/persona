@@ -976,6 +976,38 @@ class ModelReadingTest(ReadingCase):
         self.assertAlmostEqual(self.guard.total_today(), job.counts["cost_usd"])
         self.assertNotIn(SITE_HOST, json.dumps(self.turns))
 
+    def test_the_orders_can_be_left_while_a_saved_page_is_still_to_be_read(self):
+        # The practice store has a saved page, so its orders are never all that is left.
+        favorites = f"https://{SITE_HOST}/account/favorites"
+        self.decisions = [json.dumps({"choice": choice}) for choice in ("page1", "read", "parallel", "read", "finish")]
+        texts = {ORDER_2: ORDER_TEXT_2, ORDER_2 + "x": ORDER_TEXT_1}
+
+        def walk(step, pages):
+            self.assertEqual(step(READ[0], [ORDER_1, *texts]), {"navigate": {"url": ORDER_1}})
+            self.assertEqual(step(ORDER_1), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(ORDER_1, ORDER_TEXT_1))
+            # The orders are set aside, and the walk goes on with the page that is no order.
+            self.assertEqual(step(ORDER_1), {"navigate": {"url": favorites}})
+            self.assertEqual(step(favorites), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(favorites, "My favorites\nThor Hammer\n"))
+            return step(favorites)["done"]["success"]
+
+        def read_order(config, hosts, profile, site_host, address, orders):
+            self.assertEqual(self.events[-1], "browser deleted")
+            return ProfileRead(SIGNED_IN, texts[address], loaded=True)
+
+        self.walk, self.read_order = walk, read_order
+        self.answers = [REPLY_1, json.dumps({"order_date": None, "items": [{"name": "Thor Hammer"}]}), REPLY_2, REPLY_1]
+        with mock.patch("persona.reading.MIN_SECONDS_BETWEEN_LOADS", 0.01):
+            job = self.read(addresses=[*READ, favorites])
+        views = [set(json.loads(turn[1][1]["content"])["choices"]) for turn in self.turns]
+        self.assertIn("parallel", views[0])
+        self.assertEqual(views[-1], {"stop", "finish"})  # the orders set aside are not offered again
+        rows = [(row["url"], row["allowed"]) for row in job.trace_steps if row["tool"] == "parallel_read"]
+        self.assertEqual(rows, [(address, True) for address in texts])
+        self.assertEqual((job.state, job.counts["pages_read"], job.counts["model_calls"]), ("done", 4, 9))
+        self.assertEqual([event["type"] for event in job.events].count("saved"), 1)
+
     def test_a_failed_read_starts_no_other_and_keeps_the_pages_that_were_read(self):
         links = [ORDER_1, ORDER_2, ORDER_1 + "x", ORDER_2 + "x"]
         for code, state in ((NOT_SIGNED_IN, "failed"), ("session_error", "failed"), ("http_403", "blocked")):
@@ -1134,6 +1166,23 @@ class ExtractingJobTest(ReadingCase):
         self.worker_result = worker_result("ok", order_pages_opened=1)
         job = self.read(addresses=[*READ, favorites])
         self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
+
+    def test_a_watch_history_is_read_for_the_titles_the_person_watched(self):
+        from persona.extract import WATCHED_SYSTEM_MESSAGE
+
+        watched = f"https://{SITE_HOST}/settings/watch-history"
+        self.pages_given = [(watched, "Watch history\nDecember 20, 2026\nA Made-Up Film\nA Made-Up Series - Season 2\nEpisodes watched\n")]
+        listed = [{"name": name, "quantity": 1, "price": None} for name in ("A Made-Up Series - Season 2", "Not On The Page")]
+        self.answers = [json.dumps({"order_date": None, "items": listed})]
+        self.worker_result = worker_result("ok", order_pages_opened=0)
+        job = self.read(addresses=[READ[0], watched])
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        (seen,) = job.events
+        service = SITE_HOST.split(".")[0]
+        self.assertEqual((seen["type"], seen["payload"]), ("viewed", {"name": f"watched on {service}: A Made-Up Series - Season 2"}))
+        self.assertEqual(seen["item_ref"].split(":")[0], "watch-history")
+        self.assertEqual([asked[1][0]["content"] for asked in self.asked], [WATCHED_SYSTEM_MESSAGE])
+        self.assert_rows_hold_no_page_text(job)
 
     def test_a_recently_viewed_page_is_asked_its_own_question_and_stored_as_viewed(self):
         from persona.extract import SAVED_SYSTEM_MESSAGE, SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE

@@ -40,6 +40,12 @@ def reply(**changes):
     return SimpleNamespace(**fields)
 
 
+def person_reply(**changes):
+    """What Kernel answers for a browser a person signs in with, when it is as asked."""
+    fields = {"network": None, "profile": None, "chrome_policy": {"URLBlocklist": ["accounts.google.com"]}}
+    return reply(**{**fields, **changes})
+
+
 # Step J: what a reply may show for challenge handling and a proxy.
 SWITCHED_ON = {
     "challenge_handling true": {"challenge_handling": True},
@@ -617,10 +623,10 @@ class SigninBrowserTest(KernelBrowserTest):
         )
         self.assertEqual((fake.saved, fake.deleted), ([], ["made-up-session"]))
 
-    def test_a_browser_a_person_is_let_into_has_a_screen_and_is_as_restricted(self):
-        """Step BS. Kernel shows no headless browser. Everything else that is asked for and
-        checked is what a welcome's browser always gets."""
-        fake = self.use(reply())
+    def test_a_browser_a_person_is_let_into_has_a_screen_and_no_host_list(self):
+        """The site's own sign-in page loads parts of itself from hosts nobody can list
+        beforehand. Kernel shows no headless browser."""
+        fake = self.use(person_reply())
         with signin_browser(KEY, list(HOSTS), shown=True) as browser:
             self.assertEqual(browser.cdp_url, CDP_URL)
         self.assertEqual(
@@ -631,21 +637,51 @@ class SigninBrowserTest(KernelBrowserTest):
                     "kiosk_mode": True,
                     "viewport": {"width": 390, "height": 844},
                     "captcha_solver": {"enabled": False},
-                    "network": {"allowed_hosts": HOSTS, "private_hosts": []},
+                    "chrome_policy": {"URLBlocklist": ["accounts.google.com"]},
                 }
             ],
         )
         self.assertEqual(fake.calls, ["create", "delete"])  # not shown until show() is called
-        # A reply that does not confirm the restriction yields no browser, shown or not.
-        fake = self.use(reply(stealth=True))
-        with self.assertRaises(BrowserNotRestricted):
-            with signin_browser(KEY, list(HOSTS), shown=True):
-                self.fail("a browser was yielded")
-        self.assertEqual(fake.views, [])
+
+    def test_a_browser_a_person_is_let_into_is_yielded_only_when_the_reply_confirms_it(self):
+        for changes, word in (
+            ({"stealth": True}, "stealth"),
+            ({"proxy_id": "made-up-proxy"}, "proxy_id"),
+            ({"proxy": {"id": "made-up-proxy"}}, "proxy (selected)"),
+            ({"captcha_solver": SimpleNamespace(enabled=True)}, "captcha_solver"),
+            ({"captcha_solver": None}, "captcha_solver"),
+            ({"challenge_handling": True}, "challenge_handling"),
+            ({"chrome_policy": None}, "chrome_policy"),
+            ({"chrome_policy": {"URLBlocklist": []}}, "chrome_policy"),
+            ({"network": SimpleNamespace(allowed_hosts=None, private_hosts=["10.0.0.0/8"])}, "private_hosts"),
+            ({"profile": SimpleNamespace(name=PROFILE)}, "profile"),
+        ):
+            with self.subTest(**changes):
+                fake = self.use(person_reply(**changes))
+                with self.assertRaises(BrowserNotRestricted) as raised:
+                    with signin_browser(KEY, list(HOSTS), shown=True):
+                        self.fail("a browser was yielded")
+                self.assertEqual(raised.exception.what, word)
+                self.assertEqual((fake.views, fake.deleted), ([], ["made-up-session"]))
+
+    def test_only_a_browser_a_person_is_let_into_goes_without_a_host_list(self):
+        """A reply that fits the person's browser confirms no other one."""
+        for opened in (
+            lambda: signin_browser(KEY, list(HOSTS)),
+            lambda: kernel_browser(KEY, list(HOSTS)),
+            lambda: kernel_browser(KEY, list(HOSTS), PROFILE),
+        ):
+            fake = self.use(person_reply())
+            with self.assertRaises(BrowserNotRestricted) as raised:
+                with opened():
+                    self.fail("a browser was yielded")
+            self.assertEqual(raised.exception.what, "allowed_hosts")
+            self.assertEqual(fake.created[0]["network"], {"allowed_hosts": HOSTS, "private_hosts": []})
+            self.assertNotIn("chrome_policy", fake.created[0])
 
     def test_show_asks_for_an_address_to_use_the_browser_for_a_while_and_returns_it(self):
         address = "https://made-up.invalid/live/view?token=FAKE-VIEW-TOKEN"
-        fake = self.use(reply())
+        fake = self.use(person_reply())
         fake.view_answer = SimpleNamespace(url=address, scope="control", expires_at=None)
         with signin_browser(KEY, list(HOSTS), shown=True) as browser:
             self.assertEqual(browser.show(480), address)
@@ -663,7 +699,7 @@ class SigninBrowserTest(KernelBrowserTest):
             ("not a word", SimpleNamespace(url=5)),
             ("an error", kernel_error(409)),
         ):
-            fake = self.use(reply())
+            fake = self.use(person_reply())
             fake.view_answer = answer
             with signin_browser(KEY, list(HOSTS), shown=True) as browser:
                 with self.assertRaises(NotShown) as raised:

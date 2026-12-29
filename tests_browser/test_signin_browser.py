@@ -19,7 +19,7 @@ from playwright.sync_api import sync_playwright
 from persona import profile_read, signin
 from persona.login_store import Login
 from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
-from persona.welcome import tab_gone
+from persona.welcome import only_the_sites_cookies, tab_gone
 
 HOST = "shop.test"
 OTHER = "other.test"
@@ -495,6 +495,28 @@ class PersonSignInBrowserTest(BrowserCase):
         door = signin.ViewDoor(open=lambda: asks.append("open"), done=lambda: True, close=lambda: asks.append("close"))
         result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door)
         self.assertEqual((result.outcome, asks), ("http_403", []))
+
+
+class KeptCookiesTest(BrowserCase):
+    """What a person's sign-in leaves in the browser is kept for the approved hosts alone."""
+
+    def test_the_cookies_of_other_hosts_are_deleted_and_the_sites_stay(self):
+        page = self.open({SIGNIN_URL: ONE_STEP})
+        page.goto("about:blank")
+        cookie = {"name": "s", "value": "made-up", "path": "/", "secure": True, "expires": 4_000_000_000}
+        page.context.add_cookies(
+            [
+                {**cookie, "domain": f".{HOST}", "httpOnly": True},
+                {**cookie, "domain": f"www.{HOST}"},
+                {**cookie, "domain": f"ads.{HOST}"},
+                {**cookie, "domain": f".{OTHER}", "sameSite": "None"},
+                {**cookie, "domain": OTHER, "path": "/deep"},
+                {**cookie, "domain": f"in-a-frame.{OTHER}", "sameSite": "None", "partitionKey": f"https://{HOST}"},
+            ]
+        )
+        self.assertIs(only_the_sites_cookies(page, [f"www.{HOST}"], lambda seconds: None), True)
+        left = {(one["domain"], one["value"], one["httpOnly"]) for one in page.context.cookies()}
+        self.assertEqual(left, {(f".{HOST}", "made-up", True), (f"www.{HOST}", "made-up", False)})
 
 
 class TypingCallTest(BrowserCase):

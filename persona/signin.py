@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from persona.guards import host_of, text_for_trace
+from persona.guards import covered, host_of, text_for_trace
 from persona.login_store import Login
 
 SIGNED_IN = "signed_in"
@@ -467,13 +467,15 @@ def _person_done(page, view: ViewDoor) -> bool:
     return False
 
 
-def _person_pass(page, signin_url: str, check_url: str, site_host: str, trace: _Trace, view: ViewDoor) -> str:
+def _person_pass(
+    page, signin_url: str, check_url: str, site_host: str, trace: _Trace, view: ViewDoor, hosts: list[str]
+) -> str:
     # Open the site's own sign-in page. A block ends the pass as it does for a typed login.
     trace.begin("signin_open", signin_url)
-    signin_host = host_of(signin_url)
-    signin_port = _port_of(signin_url)
     response = page.goto(signin_url)
-    _require_host(page, signin_host, signin_port)
+    # Some sites sign a person in on another of their hosts. It has to be an approved one.
+    landed = host_of(page.url)
+    _require_host(page, landed if covered(landed, hosts) else host_of(signin_url), _port_of(signin_url))
     status = response.status if response is not None else 0
     if status in (403, 429):
         raise _Stop(f"http_{status}")
@@ -522,13 +524,16 @@ def _person_pass(page, signin_url: str, check_url: str, site_host: str, trace: _
     return SIGNED_IN
 
 
-def user_sign_in(page, signin_url: str, check_url: str, site_host: str, view: ViewDoor) -> SignInResult:
+def user_sign_in(
+    page, signin_url: str, check_url: str, site_host: str, view: ViewDoor, hosts: list[str] | None = None
+) -> SignInResult:
     """Let the person sign the page's browser in themselves, on the site's own sign-in
-    page. Returns the outcome and the trace rows. Nothing is typed by this function."""
+    page: on the host of its address, or on another of the approved hosts. Returns the
+    outcome and the trace rows. Nothing is typed by this function."""
     trace = _Trace(page)
     error_class = ""
     try:
-        outcome = _person_pass(page, signin_url, check_url, site_host, trace, view)
+        outcome = _person_pass(page, signin_url, check_url, site_host, trace, view, hosts or [])
     except _Stop as stop:
         outcome = str(stop)
     except Exception as error:

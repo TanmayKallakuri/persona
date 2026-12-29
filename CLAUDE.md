@@ -30,16 +30,6 @@
     hand, for that one sign-in: nothing is forwarded from a phone, and no message or mail
     is read for a code. A code is never printed, logged, put in an error or passed to a
     model. Any other code form ends the sign-in.
-    One mailbox is read for a code: the test mailbox, one made for practice sites to mail
-    their sign-in codes to, with no person's mail in it (`persona/code_mail.py`). It is
-    read only in a welcome a founder runs by hand with `--code-from-test-mailbox`, never
-    in a pickup's, and only for a practice site named in `TEST_MAILBOX_SITES` in `persona/mapping.py`: a site is added there
-    only on a founder's word, and never one of `SIGNIN_PAGES`. It is read by code in the
-    main process, read-only: only mail that arrived after that sign-in began, only from
-    an address on the site's own host, and of it only the code, which the welcome types
-    once on that host. Nothing of a mail is printed, logged, stored or passed to a model.
-    The mailbox's password is kept like every other key (rule 1). No mail of a user is
-    read for a code: rule 18 stands.
     On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`:
     a real site belongs there) the welcome types nothing, and no login is saved or read
     for the site. It opens the site's own sign-in page in its browser, Kernel gives an
@@ -60,8 +50,13 @@
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
-    Rule 3 stands. A browser a person is let into (rule 10) is as restricted and is
-    confirmed the same way. It has a screen, because Kernel shows no other.
+    Rule 3 stands. The one browser without a list is the one a person is let into to sign
+    in themselves (rule 10): a sign-in page loads parts of itself, its own bot check among
+    them, from hosts nobody can list beforehand. Kernel's reply has to confirm everything
+    else for it, and that Chrome refuses Google's sign-in page there (rule 18). It has a
+    screen, because Kernel shows no other. No kept session is loaded into it and no dream
+    reads in it. Before its session is kept, the cookies of every host that is not approved
+    are deleted.
 12. While a signed-in page is read, the page block is on: a second connection from the main
     process fails every request that is not GET, HEAD or OPTIONS. In a reading job it is
     set before any page is opened. If it cannot be set, or is not in place when the read
@@ -118,12 +113,15 @@
     pipeline is told counts and never an event. Of a calendar event Persona asks Google
     for, and keeps, the time, the title, the place and a few flags and counts. Never a
     description, a guest's name or address, a link or an attachment: a link is taken
-    out of a title and a place, and a birthday is not kept. A read is kept only for the
-    connection it was made with, and only through `google_calendar_replace`. The receipts
-    in the mail are the one thing the pipeline reads itself (`persona/mail.py`): with a
-    short-lived access token, only with GET requests to Gmail, only mail Gmail marks as
-    a purchase, and never a mail about signing in. The text goes to the extractor (rule 21)
-    and nowhere else, and nothing of a mail is printed or logged.
+    out of a title and a place, and a birthday is not kept. The titles of what has begun
+    and was not declined go to the trait maker (rule 21) and to no other model, as one
+    event for a title and a month, and go with the connection. A place goes to no model.
+    A read is kept only for the connection it was made with, and only through
+    `google_calendar_replace`. The receipts in the mail are the one thing the pipeline
+    reads itself (`persona/mail.py`): with a short-lived access token, only with GET
+    requests to Gmail, only mail Gmail marks as a purchase, and never a mail about signing
+    in. The text goes to the extractor (rule 21) and nowhere else, and nothing of a mail is
+    printed or logged.
     A mail is shown to the extractor once: the ids of the mails it has dealt with are
     kept (`mail_reads`), an id and nothing else of a mail.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types

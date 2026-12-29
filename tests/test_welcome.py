@@ -2,7 +2,6 @@
 fake browser and a fake sign-in."""
 
 import contextlib
-import dataclasses
 import importlib.util
 import io
 import json
@@ -17,10 +16,8 @@ from persona.browser import BrowserConnectError, BrowserNotRestricted, SessionNo
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
-from persona.mapping import SIGNIN_PAGES, TEST_MAILBOX_SITES
-from persona.screen import PRACTICE_SITES
-from persona.signin import SIGNED_IN, CodeDoor, SignInResult
-from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, run_welcome
+from persona.signin import SIGNED_IN, SignInResult
+from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, _of_site, run_welcome
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 spec = importlib.util.spec_from_file_location("welcome_script", SCRIPTS / "welcome.py")
@@ -73,12 +70,24 @@ def rows(count: int = 5, failed_with: str | None = None) -> list[dict]:
 
 
 class FakeTab:
-    """The welcome's tab: it records where it is sent."""
+    """The welcome's tab: it records where it is sent, and holds its browser's cookies."""
 
     def __init__(self, case, moves: bool = True, raises: bool = False) -> None:
         self.case, self.moves, self.raises = case, moves, raises
         self.url = LOGIN.check_url  # where a confirmed sign-in leaves the tab
-        self.context = SimpleNamespace(pages=[self])
+        self.context = SimpleNamespace(pages=[self], new_cdp_session=lambda page: self)
+        self.cookies: list[dict] = []
+        self.late: list[dict] = []  # set by an answer that comes after the first deletes
+        self.deletes = True  # whether the browser deletes a cookie it is told to
+
+    def send(self, method, named=None):
+        if method == "Network.getAllCookies":
+            return {"cookies": [dict(cookie) for cookie in self.cookies]}
+        self.case.assertEqual(method, "Network.deleteCookies")
+        self.case.events.append("cookie deleted")
+        if self.deletes:
+            self.cookies.remove(named)
+        self.cookies, self.late = [*self.cookies, *self.late], []
 
     def goto(self, address):
         self.case.events.append(f"tab sent to {address}")
@@ -307,9 +316,10 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
-    def person_signin(self, page, signin_url, check_url, site_host, view):
+    def person_signin(self, page, signin_url, check_url, site_host, view, hosts):
         """The made-up sign-in by the person: it uses the door the way the real one does."""
         self.assertIs(page, self.tab)
+        self.assertEqual(hosts, HOSTS)
         self.assertEqual((signin_url, check_url, site_host), (*PERSON_PAGES, SITE_HOST))
         self.events.append("person's sign-in")
         view.open()
@@ -892,6 +902,45 @@ class WelcomeTest(WelcomeCase):
         others = [body for body in self.calls if body["op"] != "signin_view_put"]
         self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
 
+    def test_only_the_sites_cookies_are_kept_of_a_persons_sign_in(self):
+        """The person's browser has no host list, so other hosts leave cookies in it."""
+        site = [
+            {"name": "s", "domain": f".{SITE_HOST}"},
+            {"name": "s", "domain": SITE_HOST},
+            {"name": "s", "domain": f"api.{SITE_HOST}"},
+        ]
+        others = [
+            {"name": "s", "domain": ".ads.example"},
+            {"name": "s", "domain": ".ads.example", "partitionKey": {"topLevelSite": "made-up"}},
+            {"name": "s", "domain": f"other.{SITE_HOST}"},  # a host nobody approved
+            {"name": "s", "domain": f"not{SITE_HOST}"},
+        ]
+        self.tab.cookies, self.tab.late = [*others, *site], [{"name": "late", "domain": ".ads.example"}]
+        self.assertEqual(self.person_welcome(), 0)
+        self.assertEqual(self.tab.cookies, site)
+        self.assertLess(self.events.index("tab sent to about:blank"), self.events.index("cookie deleted"))
+        self.assertLess(self.events.index("cookie deleted"), self.events.index("session kept"))
+
+        # A browser that keeps such a cookie all the same has its session thrown away.
+        self.setUp()
+        self.tab.cookies, self.tab.deletes = [*others, *site], False
+        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
+            self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.kept, [])
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["session_not_kept"])
+
+    def test_a_cookie_is_the_sites_when_an_approved_host_would_be_sent_it(self):
+        for domain, hosts, expected in (
+            ("www.shop.example", ["www.shop.example"], True),
+            (".shop.example", ["www.shop.example"], True),
+            ("api.shop.example", ["www.shop.example"], False),
+            ("api.shop.example", ["*.shop.example"], True),
+            (".shop.example", ["*.shop.example"], True),
+            ("workshop.example", ["*.shop.example"], False),
+            ("hop.example", ["www.shop.example"], False),
+        ):
+            self.assertIs(_of_site(domain, hosts), expected, (domain, hosts))
+
     @contextlib.contextmanager
     def fresh_browser(self, found=SIGNED_IN, healthy=True, blank=True, error=None):
         """The browser that looks at the session that was just kept, and what it finds."""
@@ -962,7 +1011,7 @@ class WelcomeTest(WelcomeCase):
             self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
 
     def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
-        def dropping(page, signin_url, check_url, site_host, view):
+        def dropping(page, signin_url, check_url, site_host, view, hosts):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
 
         with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
@@ -995,58 +1044,6 @@ class WelcomeTest(WelcomeCase):
         # A status that is not "signed_in" is not taken for one: the welcome goes by the reply.
         self.assertEqual(self.welcome(), 1)
         self.assertEqual(self.printed, [f"Welcome sign-in: {SITE}, unknown, steps 5", "Connection status: unknown"])
-
-
-class TestMailboxWelcomeTest(WelcomeCase):
-    """A founder's welcome that reads the mailed code from the test mailbox."""
-
-    MAILED = "730915"  # a code a practice site mailed to the test mailbox
-
-    def setUp(self):
-        super().setUp()
-        self.door_calls: list[str] = []
-        self.mail_door = CodeDoor(
-            want=lambda: self.door_calls.append("want"),
-            take=lambda: self.door_calls.append("take") or self.MAILED,
-            close=lambda: self.door_calls.append("close"),
-        )
-
-    def mail_welcome(self, site: str = SITE) -> int:
-        return run_welcome(
-            CONFIG, self.store, self.logins, USER, site, browser=self.browser, page=self.page,
-            signin=self.signin, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
-            claim=self.claim, read_name=self.read_name, person_signin=self.person_signin,
-            mail_door=self.mail_door,
-        )  # fmt: skip
-
-    def test_the_mailed_code_comes_from_the_test_mailbox_and_the_app_is_not_asked(self):
-        self.asks_for_code = True
-        self.assertEqual(self.mail_welcome(), 0)
-        self.assertEqual(self.taken, self.MAILED)
-        self.assertEqual(self.door_calls, ["want", "take", "close"])
-        # The backend hears of no code step: the app shows no box for a code nobody types.
-        self.assertEqual([body for body in self.calls if body["op"].startswith("signin_code_")], [])
-        # The code is in no line the welcome prints and in nothing it sends.
-        self.assertNotIn(self.MAILED, "\n".join(self.printed) + json.dumps(self.calls))
-
-    def test_a_pickups_welcome_never_reads_the_test_mailbox(self):
-        self.claim = "33333333-2222-4333-8444-555555555555"
-        self.assertEqual(self.mail_welcome(), 1)
-        self.assertEqual(self.door_calls, [])
-        self.assertEqual(self.calls, [])  # nothing was opened, marked or typed
-        self.assertEqual(self.events, [])
-        self.assertEqual(self.printed[-1], "Stopped. Nothing was opened.")
-
-    def test_a_site_not_named_for_the_test_mailbox_is_refused_before_anything_opens(self):
-        for site in ("automationexercise", "bestbuy"):
-            with self.subTest(site=site):
-                self.assertEqual(self.mail_welcome(site), 1)
-                self.assertEqual((self.door_calls, self.calls, self.events), ([], [], []))
-
-    def test_only_practice_sites_persona_types_the_login_for_are_named(self):
-        self.assertTrue(TEST_MAILBOX_SITES)
-        self.assertLessEqual(set(TEST_MAILBOX_SITES), set(PRACTICE_SITES))
-        self.assertFalse(set(TEST_MAILBOX_SITES) & set(SIGNIN_PAGES))
 
 
 class ConnectionOpsTest(unittest.TestCase):
@@ -1174,10 +1171,9 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None, mail_door=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
                     signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim,
-                    mail_door=mail_door,
                 ),
             ),
             contextlib.redirect_stdout(printed),
@@ -1210,58 +1206,6 @@ class WelcomeScriptTest(WelcomeCase):
         source = (SCRIPTS / "welcome.py").read_text(encoding="utf-8")
         for word in ("getpass", "input(", "--password", "--username"):
             self.assertNotIn(word, source)
-
-    def mailbox_main(self, config, *arguments: str) -> tuple[int, str, list]:
-        made: list = []
-        door = CodeDoor(want=lambda: None, take=lambda: None, close=lambda: None)
-        with (
-            mock.patch.object(welcome_script, "mailbox_door", lambda *given: made.append(given) or door),
-            mock.patch.object(welcome_script, "load_config", lambda: config),
-        ):
-            # main() patches load_config again with CONFIG, so run the parts by hand here.
-            printed = Capture()
-            with (
-                mock.patch.object(welcome_script, "DreamStore", lambda url, token: self.store),
-                mock.patch.object(welcome_script, "machine_logins", lambda environ, take=False: self.logins),
-                mock.patch.object(
-                    welcome_script, "run_welcome",
-                    lambda config, store, logins, user, site, claim=None, mail_door=None: made.append(mail_door) or 0,
-                ),
-                mock.patch("sys.stdout", printed), mock.patch("sys.stderr", printed),
-            ):  # fmt: skip
-                try:
-                    code = welcome_script.main(list(arguments))
-                except SystemExit as stop:
-                    code = stop.code
-        self.printed.append(printed.getvalue())
-        return code, printed.getvalue(), made
-
-    def test_the_flag_makes_a_door_for_the_test_mailbox_and_the_sites_own_host(self):
-        address, secret = "made-up-box@example.com", "MAILBOX-MARKER-7c1e"
-        config = dataclasses.replace(CONFIG, test_mailbox_address=address, test_mailbox_app_password=secret)
-        code, text, made = self.mailbox_main(config, "--user", USER, "--site", SITE, "--code-from-test-mailbox")
-        self.assertEqual(code, 0)
-        self.assertEqual(made[0], (address, secret, SITE_HOST))
-        self.assertIsInstance(made[1], CodeDoor)
-        self.assertNotIn(secret, text)
-        self.assertNotIn(secret, repr(config))
-
-    def test_without_the_flag_no_mailbox_is_touched(self):
-        config = dataclasses.replace(CONFIG, test_mailbox_address="a@example.com", test_mailbox_app_password="x")
-        code, text, made = self.mailbox_main(config, "--user", USER, "--site", SITE)
-        self.assertEqual((code, made), (0, [None]))
-
-    def test_the_flag_is_refused_without_a_mailbox_with_a_claim_and_off_the_named_sites(self):
-        code, text, made = self.mailbox_main(CONFIG, "--user", USER, "--site", SITE, "--code-from-test-mailbox")
-        self.assertEqual((code, made), (1, []))
-        self.assertIn("TEST_MAILBOX_ADDRESS", text)
-        full = dataclasses.replace(CONFIG, test_mailbox_address="a@example.com", test_mailbox_app_password="x")
-        for extra in (("--claim", "33333333-2222-4333-8444-555555555555"), ("--site", "bestbuy")):
-            with self.subTest(extra=extra):
-                code, text, made = self.mailbox_main(
-                    full, "--user", USER, "--site", SITE, "--code-from-test-mailbox", *extra
-                )
-                self.assertEqual((code, made), (2, []))  # argparse's refusal: nothing was made
 
 
 if __name__ == "__main__":
