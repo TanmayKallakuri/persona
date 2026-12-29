@@ -606,23 +606,65 @@ const PAGE_WAITS: State = {
   sites: SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const, viewWanted: true } : site)),
 };
 
-test('a site whose own sign-in page waits gets a button, and the tap runs one sign-in by the user', async () => {
+const BEING_CHECKED: State = { ...PAGE_WAITS, sites: PAGE_WAITS.sites.map((site) => ({ ...site, viewWanted: false })) };
+
+test('a waiting sign-in page is opened with a tap, can be opened again, and ends when the user says they are signed in', async () => {
   const { door, ended } = setUp(PAGE_WAITS);
-  const signIn = jest.fn(async (_site: string): Promise<State> => ({
-    ...PAGE_WAITS,
-    sites: PAGE_WAITS.sites.map((site) => ({ ...site, viewWanted: false })),
-  }));
+  const signIn = jest.fn(async (_site: string): Promise<State> => PAGE_WAITS);
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
   expect(screen.getByText('Sign in to eBay')).toBeOnTheScreen();
   expect(screen.getByText('Waiting for you to sign in to eBay. Use the button above.')).toBeOnTheScreen();
   expect(screen.getByText(/Persona types nothing there and keeps no password\./)).toBeOnTheScreen();
+  // Nobody asked for this sign-in on this screen: the page does not open by itself.
+  expect(signIn).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: "I'm signed in" })).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: 'Open eBay' }));
   expect(signIn).toHaveBeenCalledTimes(1);
   expect(signIn).toHaveBeenCalledWith('ebay');
-  // Back from the page: the card is gone and the site is being checked.
+  // The page is closed, for a code perhaps: the sign-in still waits, and it opens again.
+  expect(door.signinDone).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByRole('button', { name: 'Open eBay again' }));
+  expect(signIn).toHaveBeenCalledTimes(2);
+  expect(door.signinDone).not.toHaveBeenCalled();
+  // Only the user's word ends it: the card is gone and the site is being checked.
+  door.state.mockResolvedValue(BEING_CHECKED);
+  await fireEvent.press(screen.getByRole('button', { name: "I'm signed in" }));
+  expect(door.signinDone).toHaveBeenCalledTimes(1);
+  expect(door.signinDone).toHaveBeenCalledWith('ebay');
   expect(screen.queryByText('Sign in to eBay')).toBeNull();
   expect(screen.getByText('Signing you in. This can take a few minutes.')).toBeOnTheScreen();
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('the page of a sign-in the user has just asked for opens by itself once it is ready, and once only', async () => {
+  jest.useFakeTimers();
+  const asked: State = { ...SETTLED, sites: SETTLED.sites.map((site) => ({ ...site, status: 'new' as const })) };
+  const { door, ended } = setUp({ ...SETTLED, sites: SETTLED.sites.map((site) => ({ ...site, status: 'signin_retry' as const })) });
+  const ready: State = {
+    ...asked,
+    sites: asked.sites.map((site) => (site.site === 'ebay' ? { ...site, viewWanted: true } : site)),
+  };
+  const signIn = jest.fn(async (_site: string): Promise<State> => ready);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
+  door.state.mockResolvedValue(asked);
+  await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
+  expect(signIn).not.toHaveBeenCalled(); // not ready yet
+  // How to type there is said before the page opens: it covers the screen then.
+  expect(screen.getByText(/^If eBay's own sign-in page opens, sign in there\. If the keyboard does not come up/)).toBeOnTheScreen();
+  door.state.mockResolvedValue(ready);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(5_000);
+  });
+  expect(signIn).toHaveBeenCalledTimes(1);
+  expect(signIn).toHaveBeenCalledWith('ebay');
+  expect(screen.queryByText(/^If eBay's own sign-in page opens/)).toBeNull();
+  // Closed again: it stays closed until the user taps.
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(15_000);
+  });
+  expect(signIn).toHaveBeenCalledTimes(1);
+  expect(door.signinDone).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: "I'm signed in" })).toBeOnTheScreen();
 });
 
 test('a page that no longer waits is said in one line', async () => {

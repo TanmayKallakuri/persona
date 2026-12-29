@@ -260,12 +260,21 @@ export function pagesWaiting(sites: Site[]): Site[] {
   return sites.filter((site) => site.viewWanted && site.status === 'new' && !site.paused);
 }
 
+/** The page is a picture of a browser. In the simulator the phone's keyboard never came up
+ * when it was opened for the first time, and always did once it was opened again. */
+const TYPING = 'If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost.';
+
+/** What is said while the page is on its way: it opens by itself, so before it does. */
+export function pageComingLine(site: Site): string {
+  return `If ${siteName(site.site)}'s own sign-in page opens, sign in there. ${TYPING}`;
+}
+
 /** What the card for such a site says: what to do, and what Persona does not do. */
 export function pageLines(site: Site): { title: string; detail: string; button: string } {
   const name = siteName(site.site);
   return {
     title: `Sign in to ${name}`,
-    detail: `${name}'s own sign-in page is open for you for seven minutes. Sign in there the way you always do, then close the page. Persona types nothing there and keeps no password.`,
+    detail: `${name}'s own sign-in page waits for you for seven minutes. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". Persona types nothing there and keeps no password.`,
     button: `Open ${name}`,
   };
 }

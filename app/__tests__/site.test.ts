@@ -25,14 +25,15 @@ function setUp(url: string | null = PAGE) {
   return { door, browser, order };
 }
 
-test('the address is opened, and once the user closes the page the backend is told and the state read', async () => {
+test('the address is opened, and closing the page says nothing to the backend: the state is read', async () => {
   const { door, browser, order } = setUp();
   await expect(signInOnSite(door, browser, 'bestbuy')).resolves.toBe(STATE);
   expect(browser).toHaveBeenCalledTimes(1);
   expect(browser).toHaveBeenCalledWith(PAGE);
   expect(door.signinView).toHaveBeenCalledWith('bestbuy');
-  expect(door.signinDone).toHaveBeenCalledWith('bestbuy');
-  expect(order).toEqual(['asked for the address', 'browser closed', 'said done', 'read the state']);
+  // The user may only be fetching a code: the sign-in goes on.
+  expect(door.signinDone).not.toHaveBeenCalled();
+  expect(order).toEqual(['asked for the address', 'browser closed', 'read the state']);
 });
 
 test('with no page waiting nothing is opened and nothing is said to the backend', async () => {
@@ -48,6 +49,6 @@ test('a browser that fails, or a door that refuses, passes its error on', async 
   await expect(signInOnSite(first.door, first.browser, 'bestbuy')).rejects.toThrow('made up');
   expect(first.door.signinDone).not.toHaveBeenCalled();
   const second = setUp();
-  second.door.signinDone.mockRejectedValueOnce(new DoorError('offline'));
+  second.door.signinView.mockRejectedValueOnce(new DoorError('offline'));
   await expect(signInOnSite(second.door, second.browser, 'bestbuy')).rejects.toMatchObject({ code: 'offline' });
 });
