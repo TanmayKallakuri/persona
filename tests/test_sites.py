@@ -4,7 +4,13 @@ checks the addresses and hosts again when it takes the list."""
 import re
 import unittest
 
-from persona.guards import allowed_hosts_ok, approved_address, covered, host_of, read_page
+from persona.guards import (
+    allowed_hosts_ok,
+    approved_address,
+    covered,
+    host_of,
+    read_page,
+)
 from persona.mapping import OWN_SITES, SIGNIN_PAGES, SITES
 
 FIELDS = {"name", "summary", "logins", "signin", "check", "read", "hosts"}
