@@ -3,7 +3,9 @@
    `*.csv` stay git-ignored. One code is stored: the sign-in code a user types into the app
    for a site that asked for one is kept in `signin_codes`, the code alone, until the
    welcome takes it. It is wiped as it is handed out, and is never handed out more than
-   five minutes after the site asked.
+   five minutes after the site asked. One login is held the same way: the one a user hands
+   over from their password file for a sign-in they asked for is kept in the Vault until the
+   welcome takes it, once (rule 10).
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
    run stops. Persona does not pass itself off as a person: a dream waits 7 seconds between
@@ -34,11 +36,18 @@
     is read for a code. A code is never printed, logged, put in an error or passed to a
     model. Any other code form ends the sign-in.
     On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`:
-    a real site belongs there) the welcome types nothing, and no login is saved or read
-    for the site. It opens the site's own sign-in page in its browser, Kernel gives an
+    a real site belongs there) no login is saved on any machine of ours, and none a machine
+    still holds is read. The welcome opens the site's own sign-in page in its browser.
+    When the person handed over their own login for this sign-in (`app_signin_login`), code
+    types it there: once, only on a host under a domain the site's entry in
+    `persona/sites.toml` names for its logins, and never where the page leaves a doubt about
+    its form. It then opens the check address in a tab of its own. When the site shows them
+    signed in, that is all. In every other case, and with no login handed over, it is the
+    person's turn: Kernel gives an
     address at which that browser can be used for a few minutes, and the app opens that
     address for the signed-in user whose connection it is. The person signs in there by
-    their own hand, and what the site asks of them is theirs to answer. The welcome waits,
+    their own hand, and what the site asks of them, a code or a puzzle among it, is theirs
+    to answer. The welcome waits,
     looks at no field meanwhile, and then opens the check address. The address is a key
     to that browser while it lasts: it is never printed, logged or put in an error, it
     goes to that one user, and the backend wipes it when the wait ends.
@@ -46,10 +55,20 @@
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
     put in an error or passed to a model, and a value of the login is never kept as one.
-    On a site that is not a practice site the saved login is one person's own account. A
-    welcome starts there, and a dream reads there, only for the user `site_login_owners`
-    names for the site. Only a founder writes that table and says which sites are
-    practice sites. Coding agents never do either.
+    The password file is read on the person's phone, by the app's code. Only a login the
+    person ticked leaves the phone, over the signed-in connection, for one sign-in of their
+    own. The backend keeps it in the Vault, hands it to the welcome of that sign-in once,
+    wipes it as it does, and wipes one that was not taken when the sign-in has ended or two
+    hours have gone by. The ticked logins are also kept on the phone, encrypted with a key
+    in its keychain, for the next sign-in the person asks for, and go with "Delete
+    everything". The rest of the file is counted and forgotten.
+    The sites a person signs in to with their own login are the ones in
+    `persona/sites.toml`, for every user. A founder's merge of an entry is the approval of
+    its addresses and hosts, and the pickup hands the list to the backend (`sites_put`).
+    On any other site that is not a practice site a login a machine holds is one person's
+    own account: a welcome starts there, and a dream reads there, only for the user
+    `site_login_owners` names for the site. Only a founder writes that table and says which
+    sites are practice sites. Coding agents never do either.
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
@@ -83,22 +102,26 @@
     does not take is not followed by a second. The user asks for a new sign-in from the
     app, with a tap on that site: that is one new pass, by the welcome, into the same
     profile. A sign-in the person was to do themselves and that did not end signed in may
-    be asked for again by that person from the app: Persona typed nothing in it.
-16. The phone app reaches the backend only as the signed-in user, through the fourteen `app_`
+    be asked for again by that person from the app. A login they handed over is typed once
+    for each time they ask, and never again by itself.
+16. The phone app reaches the backend only as the signed-in user, through the fifteen `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app
     only whether it was taken. The eleventh, `app_signin_view`, hands the user the
     address of a site's sign-in page that waits for them, and the twelfth,
-    `app_signin_done`, takes their word that they are back from it. It never holds the ingest token, and neither an
+    `app_signin_done`, takes their word that they are back from it. The fifteenth,
+    `app_signin_login`, takes the user's own login for one sign-in (rule 10), and no function
+    gives one back to the app. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
     given no direct read of any table. A test account is one a founder named in
     `test_users`: only it starts a dream more than once a day, and only it may end its
     own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    fourteen `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    fifteen `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
-    to the user. New libraries have to be ones Expo Go includes. The three backend addresses
+    to the user. A password from the person's file is never shown on the screen, printed or
+    put in an error. New libraries have to be ones Expo Go includes. The three backend addresses
     the app opens outside the door are the start of Google sign-in (`src/google.ts`), of
     GitHub sign-in (`src/github.ts`) and of a bank connection (`src/bank.ts`), in the
     system browser and never in a view of its own. The one other address it opens is a

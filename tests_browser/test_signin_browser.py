@@ -511,7 +511,7 @@ class OwnLoginTest(BrowserCase):
         self.pages[CHECK_URL] = ACCOUNT if self.takes and self.steps == needed else ONE_STEP
         super().answer(route, request)
 
-    def own(self, pages, takes=True, code=False, domains=("shop.test",), person=None):
+    def own(self, pages, takes=True, code=False, domains=("shop.test",), person=None, hosts=(HOST,)):
         self.takes, self.asks_for_code, self.steps = takes, code, []
         page = self.open(pages)
         self.seen: list[str] = []  # the address the person is shown
@@ -522,7 +522,7 @@ class OwnLoginTest(BrowserCase):
             return True
 
         door = signin.ViewDoor(open=lambda: self.seen.append(page.url), done=done, close=lambda: None)
-        result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, [HOST], LOGIN, list(domains))
+        result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, list(hosts), LOGIN, list(domains))
         self.tools = [row["tool"] for row in result.steps]
         self.assertNotIn(MARKER, repr(result))
         self.assertNotIn(USERNAME, repr(result))
@@ -566,6 +566,16 @@ class OwnLoginTest(BrowserCase):
                 self.assertEqual(len(self.seen), 1)
                 self.assertNotIn(MARKER, self.everything_sent())
                 self.assertNotIn("signin_fill_username", self.tools)
+
+    def test_ci_a_login_is_typed_on_the_other_host_a_site_signs_in_on(self):
+        """Prime Video sends a visitor who is not signed in to Amazon, and the login a person
+        saved for Amazon is the one for it."""
+        moves = f"<script>location.href = 'https://{OTHER}/login';</script>"
+        pages = {SIGNIN_URL: moves, f"https://{OTHER}/login": ONE_STEP, f"https://{OTHER}/done": ACCOUNT}
+        result = self.own(pages, domains=(OTHER,), hosts=(HOST, OTHER))
+        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, []))
+        self.assertIn(MARKER, self.posted(OTHER))
+        self.assertNotIn(MARKER, self.posted(HOST))
 
     def test_ci_a_site_that_blocks_after_the_password_ends_the_pass(self):
         self.statuses = {CHECK_URL: 403}
