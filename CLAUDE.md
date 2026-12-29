@@ -6,7 +6,10 @@
    five minutes after the site asked.
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
-   run stops.
+   run stops. Persona does not pass itself off as a person: a dream waits 7 seconds between
+   the pages it opens, always the same (a founder's word of 29 December 2026 asks for 5 to
+   10), and on Amazon's hosts, Prime Video's among them, each request of a signed-in browser
+   carries `Agent/Persona` in its user agent (`NAMED_TO` in `persona/guards.py`).
 4. Every model call goes through the spend guard. The chat's calls go through a guard
    and a daily cap of their own.
 5. The model never sees passwords or verification codes.
@@ -50,8 +53,13 @@
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
-    Rule 3 stands. A browser a person is let into (rule 10) is as restricted and is
-    confirmed the same way. It has a screen, because Kernel shows no other.
+    Rule 3 stands. The one browser without a list is the one a person is let into to sign
+    in themselves (rule 10): a sign-in page loads parts of itself, its own bot check among
+    them, from hosts nobody can list beforehand. Kernel's reply has to confirm everything
+    else for it, and that Chrome refuses Google's sign-in page there (rule 18). It has a
+    screen, because Kernel shows no other. No kept session is loaded into it and no dream
+    reads in it. Before its session is kept, the cookies of every host that is not approved
+    are deleted.
 12. While a signed-in page is read, the page block is on: a second connection from the main
     process fails every request that is not GET, HEAD or OPTIONS. In a reading job it is
     set before any page is opened. If it cannot be set, or is not in place when the read

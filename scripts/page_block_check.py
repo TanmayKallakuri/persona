@@ -20,7 +20,7 @@ from playwright.sync_api import Error as PlaywrightError
 
 from persona.browser import BrowserConnectError, BrowserNotRestricted, kernel_browser, open_page
 from persona.config import ConfigError, load_config
-from persona.guards import allowed_hosts_ok
+from persona.guards import allowed_hosts_ok, covered
 from persona.page_guard import PageGuardError, address_for_trace, page_guard
 
 CHECK_PATH = "/persona-page-block-check"
@@ -45,18 +45,6 @@ def https_host(address: str) -> str | None:
     except ValueError:
         return None
     return host.lower() if parts.scheme == "https" and host else None
-
-
-def covered(host: str, allowed: list[str]) -> bool:
-    """Whether the list covers a host. "*.a.example" covers the names under a.example and
-    not a.example itself."""
-    for entry in allowed:
-        if entry.startswith("*."):
-            if host.endswith(entry[1:]) and len(host) > len(entry) - 1:
-                return True
-        elif host == entry:
-            return True
-    return False
 
 
 def _status(value: object) -> int | None:

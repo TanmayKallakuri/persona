@@ -233,6 +233,31 @@ def allowed_hosts_ok(hosts: object) -> bool:
     return True
 
 
+def covered(host: str, allowed: list[str]) -> bool:
+    """Whether the list covers a host. "*.a.example" covers the names under a.example and
+    not a.example itself."""
+    for entry in allowed:
+        if entry.startswith("*."):
+            if host.endswith(entry[1:]) and len(host) > len(entry) - 1:
+                return True
+        elif host == entry:
+            return True
+    return False
+
+
+# Amazon's terms ask software that acts for a person to name itself in the user agent of
+# every request. These are Amazon's hosts, Prime Video's among them.
+NAMED_TO = (
+    "*.amazon.com", "*.primevideo.com", "*.media-amazon.com", "*.ssl-images-amazon.com", "*.aiv-cdn.net",
+)  # fmt: skip
+AGENT_NAME = "Agent/Persona"
+
+
+def with_agent_name(user_agent: str) -> str:
+    """The browser's own user agent with Persona's name behind it."""
+    return user_agent if AGENT_NAME in user_agent else f"{user_agent} {AGENT_NAME}".strip()
+
+
 # Last path segments that name a list of what a person bought. The name approves nothing.
 HISTORY_SEGMENTS = frozenset({"purchases", "purchasehistory", "purchase-history", "purchase_history"})
 
@@ -285,7 +310,7 @@ def saved_page(url: object, read_addresses: object) -> bool:
 # Path segments that name a list of things a person looked at on a shop. The whole
 # segment has to be one of these: "history" alone is an order history on many shops.
 VIEWED_SEGMENTS = frozenset(
-    {"recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history"}
+    {"recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history", "watch-history"}
 )
 
 
@@ -299,6 +324,11 @@ def viewed_page(url: object, read_addresses: object) -> bool:
     if saved_page(url, read_addresses) or not approved_address(url, read_addresses):
         return False
     return _names_list(url, VIEWED_SEGMENTS)
+
+
+def watched_page(url: object, read_addresses: object) -> bool:
+    """Whether a page of viewed items lists the films and series a person watched."""
+    return viewed_page(url, read_addresses) and _names_list(url, frozenset({"watch-history"}))
 
 
 def read_page(url: object, read_addresses: object) -> bool:

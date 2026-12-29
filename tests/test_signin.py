@@ -1178,6 +1178,22 @@ class PersonSignInTest(unittest.TestCase):
             self.assertEqual(view.calls, (0, 0, 0), outcome)
             self.assertEqual(result.danger_kind, outcome if outcome != "signin_wrong_host" else "", outcome)
 
+    def test_a_site_may_sign_the_person_in_on_another_approved_host(self):
+        """Prime Video sends a visitor who is not signed in to Amazon's sign-in page."""
+        other = OTHER.removeprefix("https://")
+        for hosts, status, outcome, shown in (
+            ([HOST, other], 200, SIGNED_IN, 1),
+            ([HOST, other], 403, "http_403", 0),
+            ([HOST], 200, "signin_wrong_host", 0),
+            ([HOST, f"not-{other}"], 200, "signin_wrong_host", 0),
+        ):
+            with self.subTest(hosts=hosts, status=status):
+                landed = screen(f"{OTHER}/login", EMAIL, PASSWORD, status=status)
+                page, view = waiting(routes={SIGNIN_URL: landed, CHECK_URL: account()}), View(True)
+                result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door, hosts)
+                self.assertEqual((result.outcome, view.calls[0]), (outcome, shown))
+                self.assertEqual((page.typed, page.pressed), ([], []))
+
     def test_a_block_on_the_check_address_is_a_danger_kind_too(self):
         page, view = waiting(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL), CHECK_URL: screen(CHECK_URL, status=403)}), View(True)
         result = self.person(page, view)

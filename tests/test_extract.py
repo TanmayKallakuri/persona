@@ -1079,7 +1079,7 @@ class ViewedPageTest(unittest.TestCase):
         self.assertIs(viewed_page(PAGE_URL, VIEWED_ADDRESSES), False)  # an order page, as before
         self.assertIs(viewed_page(FAVORITES, VIEWED_ADDRESSES), False)  # a saved-items page, as before
         store = "https://store.review-check.example"
-        for name in ("recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history", "Recently-Viewed"):
+        for name in ("recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history", "Recently-Viewed", "watch-history"):
             address = f"{store}/account/{name}"
             self.assertIs(viewed_page(address, [address]), True, name)
         # A loose word names no viewed list: an order history is often called history.
