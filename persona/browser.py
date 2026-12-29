@@ -310,7 +310,7 @@ class SigninBrowser:
         except APIError as error:
             raise NotShown(_status_of(error)) from None
         url = _field(view, "url")
-        if not isinstance(url, str) or not SHOWN_ADDRESS.fullmatch(url):
+        if _field(view, "scope") != "control" or not isinstance(url, str) or not SHOWN_ADDRESS.fullmatch(url):
             raise NotShown()
         return url
 
