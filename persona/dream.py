@@ -17,7 +17,7 @@ from typing import Any, Callable
 from persona.browser import PROFILE_NAME
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.gateway import ModelCaller
-from persona.guards import allowed_hosts_ok
+from persona.guards import ReadAddresses, allowed_hosts_ok, kinds_ok
 from persona.mapping import MappingResult
 from persona.models import Model
 from persona.reading import ReadingResult, failed_reading
@@ -194,7 +194,9 @@ def job_runner(
     its allowed hosts from that reply too. If they are not a host list that can be used,
     the job ends failed with hosts_not_approved and nothing is opened. It takes the name of
     its connection's profile from that reply as well. If that is not a profile name, the
-    job ends failed with no_kept_session and nothing is opened.
+    job ends failed with no_kept_session and nothing is opened. For a site whose pages were
+    found after a sign-in the reply says what each address holds (read_kinds). If that does
+    not name a kind for each address, the job ends failed with address_not_approved.
     """
 
     def run_job(candidate: dict, started: dict) -> JobResult:
@@ -207,6 +209,11 @@ def job_runner(
             or not all(isinstance(address, str) for address in addresses)
         ):
             return failed_reading("address_not_approved")
+        kinds = started.get("read_kinds")
+        if kinds is not None:
+            if not kinds_ok(kinds, addresses):
+                return failed_reading("address_not_approved")
+            addresses = ReadAddresses(addresses, kinds)
         hosts = started.get("allowed_hosts")
         if not allowed_hosts_ok(hosts):
             return failed_reading("hosts_not_approved")

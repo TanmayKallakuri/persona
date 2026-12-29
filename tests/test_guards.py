@@ -3,13 +3,23 @@ import unittest
 
 from persona.guards import (
     NAVIGATION_BUTTON_NAMES,
+    PAGE_KINDS,
     REASON_CODES,
+    ReadAddresses,
     allowed_hosts_ok,
     block_kind,
     check_arguments,
     check_click,
     check_landing,
     check_navigate,
+    history_page,
+    kinds_ok,
+    order_page,
+    page_kind,
+    read_page,
+    saved_page,
+    viewed_page,
+    watched_page,
 )
 
 HOST = "shop.example.com"
@@ -32,8 +42,27 @@ class NavigateGuardTest(unittest.TestCase):
             "https://shop.example.com/index.php?route=account/logout",
             "https://shop.example.com/wishlist/remove/3",
             "https://shop.example.com/address/delete?id=2",
+            "https://shop.example.com/sign-out",
+            "https://shop.example.com/account?do=SignOut",
+            "https://shop.example.com/logoff",
+            "https://shop.example.com/orders/7/cancel",
+            "https://shop.example.com/membership/cancel-membership",
+            "https://shop.example.com/mail/unsubscribe?u=1",
+            "https://shop.example.com/bill/pay",
+            "https://shop.example.com/pay-now",
+            "https://shop.example.com/payment/start",
+            "https://shop.example.com/orders/7/buy-again",
+            "https://shop.example.com/buy/7",
+            "https://shop.example.com/orders/7/reorder",
+            "https://shop.example.com/account/close-account",
         ):
             self.assertFalse(check_navigate(url, HOST).allowed, url)
+        # The short words count only when they stand alone.
+        for url in (
+            "https://shop.example.com/preorders", "https://shop.example.com/repayable", "https://shop.example.com/buyers",
+            "https://shop.example.com/account/subscriptions", "https://shop.example.com/orders",
+        ):  # fmt: skip
+            self.assertTrue(check_navigate(url, HOST).allowed, url)
 
     def test_http_is_refused_with_its_code(self):
         decision = check_navigate("http://shop.example.com/account", HOST)
@@ -330,10 +359,49 @@ class AllowedHostsTest(unittest.TestCase):
             self.assertIs(allowed_hosts_ok(hosts), False, hosts)
 
 
+class PageKindTest(unittest.TestCase):
+    """What a page holds, for a site whose pages were found after a sign-in."""
+
+    LIST = f"https://{HOST}/my/stuff"
+
+    def kinds(self, kinds: dict, url: str) -> tuple:
+        pages = ReadAddresses(list(kinds), kinds)
+        said = (order_page(url, pages), saved_page(url, pages), viewed_page(url, pages), watched_page(url, pages))
+        self.assertEqual(read_page(url, pages), any(said))
+        return page_kind(url, pages), history_page(url, pages)
+
+    def test_the_kind_that_was_found_counts_and_not_the_words_of_the_address(self):
+        for kind in PAGE_KINDS:
+            self.assertEqual(self.kinds({self.LIST: kind}, self.LIST), (kind, kind == "orders"))
+        wishes = f"https://{HOST}/wishlist"
+        self.assertEqual(self.kinds({wishes: "watched"}, wishes), ("watched", False))
+        # The same addresses as a plain list are read by their words, as before.
+        self.assertEqual((page_kind(self.LIST, [self.LIST]), page_kind(wishes, [wishes])), ("", "saved"))
+
+    def test_a_list_of_orders_gives_only_links_when_they_are_read_one_by_one(self):
+        kinds = {self.LIST: "orders", f"{self.LIST}/*": "orders", f"https://{HOST}/later": "saved"}
+        self.assertEqual(self.kinds(kinds, self.LIST), ("", False))
+        self.assertEqual(self.kinds(kinds, f"{self.LIST}/A1"), ("orders", False))
+        self.assertEqual(self.kinds(kinds, f"https://{HOST}/later"), ("saved", False))
+
+    def test_a_kind_approves_nothing(self):
+        kinds = {self.LIST: "orders"}
+        for url in (f"{self.LIST}/A1", f"{self.LIST}?tab=1", "https://other.example.com/my/stuff", None, 5):
+            self.assertEqual(self.kinds(kinds, url), ("", False), url)
+
+    def test_kinds_ok(self):
+        self.assertTrue(kinds_ok({self.LIST: "orders"}, [self.LIST]))
+        for kinds in (
+            None, [], {}, {self.LIST: "bank"}, {self.LIST: None}, {self.LIST: ["orders"]},
+            {self.LIST: "orders", f"{self.LIST}/*": "orders"}, {f"{self.LIST}/": "orders"},
+        ):  # fmt: skip
+            self.assertFalse(kinds_ok(kinds, [self.LIST]), kinds)
+
+
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 56)
-        self.assertEqual(len(set(REASON_CODES)), 56)
+        self.assertEqual(len(REASON_CODES), 58)
+        self.assertEqual(len(set(REASON_CODES)), 58)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -389,6 +457,7 @@ class ReasonCodesTest(unittest.TestCase):
             "order_page_not_read", "hosts_not_approved", "browser_not_restricted",
             "page_block_not_set", "page_block_lost", "write_blocked",
             "page_incomplete", "page_unreadable", "purchases_rejected", "access_blocked",
+            "no_history_found", "find_call_failed",
         }  # fmt: skip
         session_codes = (
             "session_not_signed_in", "no_kept_session", "session_error", "session_not_kept",
