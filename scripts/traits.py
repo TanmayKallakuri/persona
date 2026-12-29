@@ -1,13 +1,13 @@
-"""Label a user's stored searches and purchases and publish their traits.
+"""Label a user's stored items and publish their traits.
 
     python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 
-In order: the notes the chat kept are made events, every page of the notes, searches and
-purchases is read, those with no stored label are labelled in chunks by a model and each
-chunk's labels are stored, the same model is asked once which subjects one broader
-interest explains, code makes the subject and brand traits, and one publish counts the
-behaviour and buying traits and stores them all. It prints counts only: never
-a note, a search, an item, a subject or a brand.
+In order: the notes the chat kept are made events, every page of the notes, searches,
+purchases and calendar titles is read, those with no stored label are labelled in chunks
+by a model and each chunk's labels are stored, the same model is asked once which
+subjects one broader interest explains, code makes the subject and brand traits, and one
+publish counts the behaviour and buying traits and stores them all. It prints counts only:
+never a note, a search, an item, a title, a subject or a brand.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from persona.traits import (
     JOINED_VERSION,
     LABEL_VERSION,
     MAX_BRAND_CHARS,
+    NO_TOPIC,
     ROLE,
     JoinCall,
     Labels,
@@ -42,6 +43,10 @@ STORED_AT_ONCE = 200  # how many labels the backend takes in one call
 # How long one call may take. A reply holds a label for each of up to 40 items, and no worker
 # waits for it. Three such calls fit in the time the pickup gives this script.
 CALL_SECONDS = 240
+# How long the one joining call may take. After a first read of a calendar it is sent several
+# times the subjects of any run before. Two label calls at their limit fit beside it, and a
+# chunk's labels are stored at once, so a run that is stopped is taken up where it was.
+JOIN_SECONDS = 410
 
 
 def uuid_text(value: str) -> str:
@@ -118,7 +123,7 @@ def join(
     published as they are, and an item without one is left out and asked about on the next
     run. With no interest joined before, the first labels are published."""
     call = JoinCall(None)
-    subjects = set(labels.subjects.values())
+    subjects = set(labels.subjects.values()) - {NO_TOPIC}
     if len(subjects) < 2:
         return labels, LABEL_VERSION, call  # nothing to join
     stored = {item["id"]: stored_label(item) for item in read_items(store, user_id, tz, maker, JOINED_VERSION)}
@@ -179,7 +184,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         models = load_models()
         model = models.model_for(ROLE)
-        caller = caller_for(models.provider_for(ROLE), config, CALL_SECONDS)
+        provider = models.provider_for(ROLE)
+        caller = caller_for(provider, config, CALL_SECONDS)
+        joiner = caller_for(provider, config, JOIN_SECONDS)
     except ModelsError as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1
@@ -214,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
             f"Read: {len(items) - bought} searches and {bought} purchases, "
             f"already labelled: {len(items) - len(to_label)}"
         )
+        did = sum(1 for item in items if item.get("kind") == "calendar")
+        if did:
+            print(f"Of the {len(items) - bought}, from the calendar: {did}")
 
         calls = labelled_now = sensitive_now = unknown_now = 0
         tokens_in = tokens_out = 0
@@ -257,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         labels, version, call = join(
             store, args.user, args.tz, maker, items, labels,
-            lambda known: join_subjects(guard, model, caller, in_use, known),
+            lambda known: join_subjects(guard, model, joiner, in_use, known),
         )  # fmt: skip
         tokens_in += call.tokens_in
         tokens_out += call.tokens_out
@@ -267,6 +277,10 @@ def main(argv: list[str] | None = None) -> int:
         traits = traits_from_labels(items, labels)
         interests = sum(1 for trait in traits if trait["kind"] == "interest")
         print(f"Subject traits: {interests}, brand traits: {len(traits) - interests}")
+        lived = [trait["value"] for trait in traits if "calendar" in trait["value"]]
+        if lived:
+            both = sum(1 for value in lived if value["searches"] or value["purchases"])
+            print(f"Interests with the calendar behind them: {len(lived)}, {both} of them with something else too")
         # An empty list is still published: the new set replaces the old.
         published = store.publish(args.user, args.tz, maker, version, traits)
         print(
