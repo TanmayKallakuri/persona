@@ -511,6 +511,7 @@ class KeptCookiesTest(BrowserCase):
                 {**cookie, "domain": f"ads.{HOST}"},
                 {**cookie, "domain": f".{OTHER}", "sameSite": "None"},
                 {**cookie, "domain": OTHER, "path": "/deep"},
+                {**cookie, "domain": f"in-a-frame.{OTHER}", "sameSite": "None", "partitionKey": f"https://{HOST}"},
             ]
         )
         self.assertIs(only_the_sites_cookies(page, [f"www.{HOST}"]), True)

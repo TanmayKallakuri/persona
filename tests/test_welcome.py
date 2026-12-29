@@ -75,18 +75,16 @@ class FakeTab:
     def __init__(self, case, moves: bool = True, raises: bool = False) -> None:
         self.case, self.moves, self.raises = case, moves, raises
         self.url = LOGIN.check_url  # where a confirmed sign-in leaves the tab
-        self.context = SimpleNamespace(pages=[self], new_cdp_session=lambda page: self)
+        self.context = SimpleNamespace(
+            pages=[self], cookies=lambda: list(self.cookies), clear_cookies=self.clear_cookies
+        )
         self.cookies: list[dict] = []
         self.deletes = True  # whether the browser deletes a cookie it is told to
 
-    def send(self, method, params=None):
-        if method == "Storage.getCookies":
-            return {"cookies": [dict(cookie) for cookie in self.cookies]}
-        assert method == "Network.deleteCookies", method
+    def clear_cookies(self, domain):
         self.case.events.append("cookie deleted")
         if self.deletes:
-            self.cookies = [c for c in self.cookies if any(c.get(key) != params[key] for key in params)]
-        return {}
+            self.cookies = [cookie for cookie in self.cookies if cookie["domain"] != domain]
 
     def goto(self, address):
         self.case.events.append(f"tab sent to {address}")
@@ -903,14 +901,14 @@ class WelcomeTest(WelcomeCase):
     def test_only_the_sites_cookies_are_kept_of_a_persons_sign_in(self):
         """The person's browser has no host list, so other hosts leave cookies in it."""
         site = [
-            {"name": "s", "domain": f".{SITE_HOST}", "path": "/"},
-            {"name": "s", "domain": SITE_HOST, "path": "/"},
-            {"name": "s", "domain": f"api.{SITE_HOST}", "path": "/v1"},
+            {"name": "s", "domain": f".{SITE_HOST}"},
+            {"name": "s", "domain": SITE_HOST},
+            {"name": "s", "domain": f"api.{SITE_HOST}"},
         ]
         others = [
-            {"name": "s", "domain": ".ads.example", "path": "/", "partitionKey": {"topLevelSite": "made-up"}},
-            {"name": "s", "domain": f"other.{SITE_HOST}", "path": "/"},  # a host nobody approved
-            {"name": "s", "domain": f"not{SITE_HOST}", "path": "/"},
+            {"name": "s", "domain": ".ads.example"},
+            {"name": "s", "domain": f"other.{SITE_HOST}"},  # a host nobody approved
+            {"name": "s", "domain": f"not{SITE_HOST}"},
         ]
         self.tab.cookies = [*others, *site]
         self.assertEqual(self.person_welcome(), 0)

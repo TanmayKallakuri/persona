@@ -94,14 +94,11 @@ def only_the_sites_cookies(page, hosts: list[str]) -> bool:
     site's are left. The browser a person signs in with has no host list, so other hosts
     left theirs. A dream reaches the approved hosts alone and has no use for them."""
     try:
-        # Each one is deleted by its name, host, path and partition.
-        browser = page.context.new_cdp_session(page)
-        for cookie in browser.send("Storage.getCookies")["cookies"]:
-            if not _of_site(cookie["domain"], hosts):
-                named = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
-                browser.send("Network.deleteCookies", named)
-        left = browser.send("Storage.getCookies")["cookies"]
-        return all(_of_site(cookie["domain"], hosts) for cookie in left)
+        context = page.context
+        for domain in {cookie["domain"] for cookie in context.cookies()}:
+            if not _of_site(domain, hosts):
+                context.clear_cookies(domain=domain)
+        return all(_of_site(cookie["domain"], hosts) for cookie in context.cookies())
     except Exception:
         return False
 
