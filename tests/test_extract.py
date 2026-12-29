@@ -4,6 +4,7 @@ No browser, no model and no network beyond 127.0.0.1."""
 import hashlib
 import http.client
 import importlib.util
+import itertools
 import json
 import tempfile
 import unittest
@@ -437,6 +438,171 @@ November 3, 2026\tDesk Lamp\t3\t$25.00
 
 def bought(order_date, name, quantity, price) -> dict:
     return {"order_date": order_date, "name": name, "quantity": quantity, "price": price}
+
+
+class OrderInLinesTest(unittest.TestCase):
+    """One order's page with no table: each value on a line of its own, as on Target."""
+
+    PAGE = """Orders
+Order details
+Placed at 3:15 PM on Dec 5, 2026
+Desk Lamp
+$30.00 unit price
+Qty 1
+Sold by Example Lamps
+Arrived
+9:05 AM on Dec 7, 2026
+Phone Case
+$12.50 unit price
+Qty 2
+View invoice
+$59.13
+Subtotal
+$55.00
+Tax
+$4.13
+Total
+$59.13
+"""
+    BOTH = [item("Desk Lamp", 1, "$30.00"), item("Phone Case", 2, "$12.50 unit price")]
+
+    def read(self, items, page=PAGE, order_date="Dec 5, 2026"):
+        return read(reply(items, order_date), page)
+
+    def test_each_product_is_kept_with_the_orders_date_and_its_own_price(self):
+        for order_date in ("Dec 5, 2026", "Placed at 3:15 PM on Dec 5, 2026"):
+            extraction = self.read(self.BOTH, order_date=order_date)
+            self.assertEqual((extraction.items_kept, extraction.items_dropped, extraction.outcome), (2, 0, "purchases_accepted"))
+            self.assertEqual(
+                [(e["occurred_at"][:10], *e["payload"].values()) for e in extraction.events],
+                [("2026-12-05", "Desk Lamp", 1, "$30.00"), ("2026-12-05", "Phone Case", 2, "$12.50")],
+            )
+            self.assertEqual({e["raw_ref"] for e in extraction.events}, {PAGE_URL})
+
+    def test_a_value_that_is_not_the_products_own_drops_it(self):
+        for wrong in (
+            item("Desk Lamp", 1, "$12.50 unit price"),  # another product's price
+            item("Desk Lamp", 1, "$59.13"),  # the order's total
+            item("Desk Lamp", 2, "$30.00"),  # another product's quantity
+            item("Subtotal", 1, "$55.00"),  # a sum has no quantity
+            item("View invoice", 1, "$59.13"),
+            item("Not On The Page", 1, "$30.00"),
+            item("Desk Lamp", 1, None),
+            "Desk Lamp",
+        ):
+            extraction = self.read([wrong])
+            self.assertEqual((extraction.events, extraction.items_dropped), ([], 1), wrong)
+
+    def test_a_product_the_reply_left_out_gives_its_price_to_nobody(self):
+        page = "Placed on Dec 5, 2026\nDesk Lamp\nPhone Case\n$12.50\nQty 1\n"
+        self.assertEqual(self.read([item("Desk Lamp", 1, "$12.50")], page).events, [])
+
+    def test_a_name_is_kept_once(self):
+        self.assertEqual(self.read([self.BOTH[0]] * 2).items_kept, 1)
+
+    def test_two_dates_in_the_replys_date_are_no_date(self):
+        page = self.PAGE + "Dec 5, 2026 to Dec 7, 2026\n"
+        self.assertEqual(self.read(self.BOTH, page, "Dec 5, 2026 to Dec 7, 2026").events, [])
+
+
+class NotBoughtTest(unittest.TestCase):
+    """A reply that lists what the page itself says was cancelled or is only recommended, or
+    gives a delivery date for the order's. Made-up pages, in each layout the reader knows."""
+
+    PRODUCTS = (("Desk Lamp", 1, "$30.00"), ("Phone Case 6.1 inch", 2, "$12.50"), ("USB Cable", 3, "$8.00"))
+    LAMP, CASE, CABLE = ("\n".join((name, f"{price} unit price", f"Qty {count}", "")) for name, count, price in PRODUCTS)
+    TOP = "Orders\nPlaced at 3:15 PM on Dec 5, 2026\n"
+    TOTALS = "View invoice\n$59.13\nSubtotal\n$55.00\nTotal\n$59.13\n"
+    ROWS = "Order date\tDec 5, 2026\nDelivery date\tDec 7, 2026\nDesk Lamp\t1\t$30.00\tShipped\n"
+
+    def kept(self, page, listed=(0, 1), day="Dec 5, 2026", address=PAGE_URL) -> list[str]:
+        items = [bought(day, *self.PRODUCTS[number]) for number in listed]
+        extraction = events_from_reply(json.dumps({"order_date": day, "items": items}), page, address, TODAY)
+        self.assertEqual(extraction.items_kept + extraction.items_dropped, len(items))
+        return [event["payload"]["name"].split()[0] for event in extraction.events]
+
+    def test_a_cancelled_product_is_dropped_and_the_others_are_kept(self):
+        for page in (
+            self.TOP + self.LAMP + "Picked up\n" + self.CASE + "Canceled\n" + self.TOTALS,  # below the product
+            self.TOP + self.CASE + "Cancelled on Dec 6, 2026\nDelivered\n" + self.LAMP + self.TOTALS,
+            self.TOP + "Delivered\n" + self.LAMP + "Buy it again\nCanceled\n1 item\n" + self.CASE + self.TOTALS,  # above it
+            self.TOP + "This item was canceled\n" + self.CASE + "Delivered\n" + self.LAMP + self.TOTALS,
+            self.TOP + self.LAMP + "Delivered\n" + self.CASE + "Canceled. You will not be charged.\n" + self.TOTALS,
+            self.ROWS + "Phone Case 6.1 inch\t2\t$12.50\tCanceled\n",  # in its row
+            self.ROWS + "2\tPhone Case 6.1 inch\tCanceled\n",
+        ):
+            self.assertEqual(self.kept(page), ["Desk"], page)
+            self.assertEqual(self.kept(page, address=HISTORY), ["Desk"], page)
+            self.assertEqual(self.kept(page, listed=[0]), ["Desk"], page)  # the reply that is right loses nothing
+
+    def test_a_cancelled_order_gives_nothing(self):
+        both = self.LAMP + "Sold by Example Lamps\n" + self.CASE
+        for page in (
+            f"Order canceled\n{self.TOP}{both}{self.TOTALS}", f"{self.TOP}Canceled\n{both}", f"{self.TOP}Canceled\nTrack\n{both}",
+            f"Order status\tCanceled\n{self.ROWS}Phone Case 6.1 inch\t2\t$12.50\n",
+        ):  # fmt: skip
+            self.assertEqual(self.kept(page), [], page)
+        page = f"Order placed Dec 5, 2026\nCanceled\n{self.LAMP}Order placed Nov 3, 2026\n{self.CASE}"
+        self.assertEqual(self.kept(page, address=HISTORY), [])
+        self.assertEqual(self.kept(page, [1], "Nov 3, 2026", HISTORY), ["Phone"])  # another order is not touched
+
+    def test_no_cancelled_product_is_kept_and_a_right_reply_loses_none_in_any_layout(self):
+        for count, above, extra, address in itertools.product((1, 2, 3), (True, False), ("", "Buy it again\n"), (PAGE_URL, HISTORY)):
+            for states in itertools.product(("Canceled\n", "Delivered\n"), repeat=count):
+                page, before = self.TOP, None
+                for state, product in zip(states, (self.LAMP, self.CASE, self.CABLE)):
+                    page += (state if above and state != before else "") + product + ("" if above else state) + extra
+                    before = state
+                good = [number for number, state in enumerate(states) if state == "Delivered\n"]
+                names = [self.PRODUCTS[number][0].split()[0] for number in good]
+                self.assertEqual(self.kept(page + self.TOTALS, good, address=address), names, page)
+                self.assertLessEqual(set(self.kept(page + self.TOTALS, range(count), address=address)), set(names), page)
+
+    def test_words_about_cancelling_drop_nothing(self):
+        for line in (
+            "Items can be canceled within 30 minutes", "This order can no longer be canceled", "Canceled items are refunded in 5 days",
+            "If canceled, you get a refund", "This order has not been canceled", "Cancel order",
+        ):  # fmt: skip
+            self.assertEqual(self.kept(f"{self.TOP}{line}\n{self.LAMP}{line}\n{self.CASE}{line}\n"), ["Desk", "Phone"], line)
+        self.assertEqual(self.kept("All\nCanceled\nRecommended for you\n" + self.TOP + self.LAMP + self.CASE), ["Desk", "Phone"])  # a menu
+
+    def test_a_recommended_product_is_dropped(self):
+        for heading in ("Recommended for you", "Recommendations", "You may also like", "Customers also bought"):
+            page = f"{self.TOP}{self.LAMP}{self.TOTALS}{heading}\n{self.CASE}Add to cart\n{self.CABLE}"
+            for address in (PAGE_URL, HISTORY):
+                self.assertEqual(self.kept(page, (0, 1, 2), address=address), ["Desk"], heading)
+                self.assertEqual(self.kept(page + self.LAMP, [0], address=address), ["Desk"], heading)  # bought, and shown again
+            self.assertEqual(self.kept(f"{self.ROWS}{heading}\nPhone Case 6.1 inch\t2\t$12.50\n"), ["Desk"], heading)
+
+    def test_a_sum_with_no_quantity_is_no_purchase(self):
+        sums = ("Subtotal", "Subtotal (2 items)", "Order total", "Total:")
+        lines = self.TOP + self.LAMP + "".join(f"{name}\n$30.00\n" for name in sums)
+        rows = self.ROWS + "".join(f"{name}\t$30.00\n" for name in sums)
+        for page, address in itertools.product((lines, rows), (PAGE_URL, HISTORY)):
+            items = [bought("Dec 5, 2026", "Desk Lamp", 1, "$30.00"), *(bought("Dec 5, 2026", name, None, "$30.00") for name in sums)]
+            extraction = events_from_reply(json.dumps({"order_date": "Dec 5, 2026", "items": items}), page, address, TODAY)
+            self.assertEqual([event["payload"]["name"] for event in extraction.events], ["Desk Lamp"], (page, address))
+            self.assertEqual(extraction.items_dropped, len(sums))
+        page = "Order placed Dec 5, 2026\nColgate Total\n$4.00\n"  # a product whose name ends so
+        reply_text = json.dumps({"items": [bought("Dec 5, 2026", "Colgate Total", None, "$4.00")]})
+        self.assertEqual(events_from_reply(reply_text, page, HISTORY, TODAY).items_kept, 1)
+
+    def test_a_delivery_date_is_not_the_order_date_when_the_page_shows_that(self):
+        for top in (
+            "Placed at 3:15 PM on Dec 5, 2026\nDelivered on Dec 7, 2026\n", "Ordered Dec 5, 2026, delivered Dec 7, 2026\n",
+            "Order date\nSat, Dec 5, 2026\nDelivery date\nMon, Dec 7, 2026\n",
+        ):  # fmt: skip
+            self.assertEqual(self.kept(top + self.LAMP, [0], "Dec 7, 2026"), [], top)
+            self.assertEqual(self.kept(top + self.LAMP, [0]), ["Desk"], top)
+        for top in ("Placed on Dec 5\n", "Order placed: 12/05/2026\n"):  # an order date that code cannot read
+            self.assertEqual(self.kept(f"{top}Delivered on Dec 7, 2026\n{self.LAMP}", [0], "Dec 7, 2026"), [], top)
+        self.assertEqual((self.kept(self.ROWS, [0], "Dec 7, 2026"), self.kept(self.ROWS, [0])), ([], ["Desk"]))
+        columns = "Order date\tDelivery date\nDec 5, 2026\tDec 7, 2026\nDesk Lamp\t1\t$30.00\n"
+        self.assertEqual((self.kept(columns, [0], "Dec 7, 2026"), self.kept(columns, [0])), ([], ["Desk"]))
+        history = f"Order placed Dec 5, 2026\nDelivered Dec 7, 2026\n{self.LAMP}"
+        self.assertEqual(self.kept(history, [0], "Dec 7, 2026", HISTORY), [])
+        self.assertEqual(self.kept(history, [0], address=HISTORY), ["Desk"])
+        self.assertEqual(self.kept("Dec 5, 2026\n" + self.LAMP, [0]), ["Desk"])  # no word for the date: as before
 
 
 class HistoryTest(unittest.TestCase):
