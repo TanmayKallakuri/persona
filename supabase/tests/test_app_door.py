@@ -36,6 +36,7 @@ APP_FUNCTIONS = {
     "app_skip_dream()", "app_plaid_finish(p_code text)", "app_signin_code(text, p_code text)",
     "app_signin_view(text)", "app_signin_done(text)",
     "app_github_begin(p_return_to text)", "app_github_finish(p_code text)",
+    "app_signin_login(text, p_username text, p_password text, p_address text)",
 }  # fmt: skip
 
 
@@ -337,7 +338,7 @@ class Door(unittest.TestCase):
 
     def test_a_signed_in_user_reads_no_table(self):
         user, _ = self.full_user()
-        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals", "signin_codes", "signin_views"):
+        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals", "signin_codes", "signin_views", "signin_logins"):
             self.refused(user, f"select count(*) from public.{table}", "permission denied")
 
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
@@ -346,6 +347,7 @@ class Door(unittest.TestCase):
             "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin('persona://bank')",
             "app_skip_dream()", "app_plaid_finish(repeat('0', 64))", "app_signin_code('shop-a', '482913')",
             "app_signin_view('shop-a')", "app_signin_done('shop-a')",
+            "app_signin_login('shop-a', 'made up', 'made up')",
         ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():

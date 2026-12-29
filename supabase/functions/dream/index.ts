@@ -9,7 +9,7 @@
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
 // connection_account_name, signin_code_want, signin_code_take, signin_code_close,
-// signin_view_put, signin_view_done, signin_view_close,
+// signin_view_put, signin_view_done, signin_view_close, signin_login_take, connection_pages_put,
 // pickup_claim, dream_read_start,
 // dream_read_wanted, dream_read_end, mail_reads_known, mail_reads_add). This file only
 // checks the token and passes the call on.
@@ -184,6 +184,18 @@ Deno.serve(async (req: Request) => {
       fn = 'signin_view_close'
       args = { p_connection_id: value('connection_id') }
       break
+    case 'signin_login_take':
+      // Sent by the welcome only, once its sign-in has started: the login the person handed
+      // over in the app for it, or null. It is handed out once and is in no log.
+      fn = 'signin_login_take'
+      args = { p_connection_id: value('connection_id') }
+      break
+    case 'connection_pages_put':
+      // Sent by the welcome only, before it records a sign-in with a person's own login: the
+      // pages of their history it found on the site, and the hosts those need.
+      fn = 'connection_pages_put'
+      args = { p_connection_id: value('connection_id'), p_pages: value('pages'), p_hosts: value('hosts') }
+      break
     case 'kept_sessions_pending':
       // Sent by the runner: the Kernel profiles to delete for users who deleted everything.
       fn = 'kept_sessions_pending'
@@ -231,7 +243,7 @@ Deno.serve(async (req: Request) => {
           'connection_open, connection_signin_started, connection_signin, ' +
           'connection_account_name, signin_code_want, signin_code_take, signin_code_close, ' +
           'signin_view_put, signin_view_done, signin_view_close, ' +
-          'kept_sessions_pending, ' +
+          'signin_login_take, connection_pages_put, kept_sessions_pending, ' +
           'kept_session_done, claim, read_start, read_wanted, read_end, mail_known, mail_read',
       })
   }

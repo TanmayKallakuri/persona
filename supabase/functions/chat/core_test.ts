@@ -5,7 +5,7 @@
 // No network and no database: the environment, the database call, Auth and fetch are
 // stand-ins.
 
-import { type Deps, handle, MAX_CONTEXT, MAX_HISTORY, MAX_MESSAGE, type RpcResult } from './core.ts'
+import { type Deps, handle, MAX_CONTEXT, MAX_HISTORY, MAX_MESSAGE, MAX_SITES, type RpcResult } from './core.ts'
 
 const ADDRESS = 'https://project.supabase.co/functions/v1/chat'
 const HOST = 'https://workspace--persona-pickup-chat.modal.run'
@@ -34,6 +34,7 @@ type Setting = {
   host?: () => Response | Promise<Response>
   put?: RpcResult
   held?: RpcResult
+  google?: RpcResult
 }
 type Seen = { rpcs: [string, Record<string, unknown>][]; sent: { url: string; init: RequestInit }[]; lines: string[] }
 
@@ -45,6 +46,7 @@ function setup(setting: Setting = {}): { deps: Deps; seen: Seen } {
     rpc: (fn, args) => {
       seen.rpcs.push([fn, args])
       if (fn === 'chat_begin') return Promise.resolve({ data: setting.dream === undefined ? true : setting.dream, error: null })
+      if (fn === 'own_logins_are_for') return Promise.resolve(setting.google ?? { data: true, error: null })
       if (fn === 'chat_context') return Promise.resolve(setting.held ?? { data: HELD, error: null })
       return Promise.resolve(setting.put ?? { data: (args.p_notes as unknown[]).length, error: null })
     },
@@ -202,5 +204,47 @@ Deno.test('a host that fails gives one code, and nothing of the message is in a 
     equal([reply.status, body], [status, { error: code }], code)
     const told = JSON.stringify(body) + seen.lines.join('\n')
     if (told.includes(WORDS) || told.includes(INGEST) || told.includes(TRAIT)) throw new Error(`a secret, the message or a trait is in: ${told}`)
+  }
+})
+
+const SITES = ['hulu.com', 'bbc.co.uk', 'bank.example', 'forum.example']
+
+Deno.test('the sites of a password file are sorted, and only names that were sent come back', async () => {
+  const host = () => Response.json({ read: ['hulu.com', 'made-up.example'], other: ['forum.example', 'hulu.com', 7], never: ['bank.example'] })
+  const { deps, seen } = setup({ host, dream: false }) // it needs no dream
+  const reply = await handle(post({ sites: SITES, message: WORDS, context: { x: 1 } }), deps)
+  equal([reply.status, await reply.json()], [200, { read: ['hulu.com'], other: ['forum.example'] }], 'what the app is told')
+  equal(seen.rpcs, [['own_logins_are_for', { p_user_id: USER }]], 'nothing is read and nothing is stored')
+  equal(JSON.parse(seen.sent[0].init.body as string), { sites: SITES }, 'domains and nothing else go on')
+  equal((seen.sent[0].init.headers as Record<string, string>).Authorization, `Bearer ${INGEST}`, 'the shared token goes to the host')
+  equal(seen.lines, [], 'nothing is logged')
+})
+
+Deno.test('only domains are sorted, each once and not too many', async () => {
+  for (const sites of [[], ['Hulu.com'], ['https://hulu.com'], ['hulu.com/login'], ['ada@example.com'], ['hulu'], ['hulu.com', 'hulu.com'], [WORDS], [7], [`${'a'.repeat(60)}.com`], 'hulu.com', Array.from({ length: MAX_SITES + 1 }, (_, n) => `a${n}.com`)]) {
+    const { deps, seen } = setup()
+    const reply = await handle(post({ sites }), deps)
+    equal([reply.status, await reply.json()], [400, { error: 'not a chat request' }], JSON.stringify(sites).slice(0, 40))
+    equal([seen.sent.length, seen.lines.length], [0, 0], 'nothing goes on')
+  }
+})
+
+Deno.test('sorting takes a signed-in user with Google connected, and a host that answers', async () => {
+  equal((await handle(post({ sites: SITES }, 'someone-elses-token'), setup().deps)).status, 401, 'no user')
+  const cases: [Setting, number, string][] = [
+    [{ google: { data: false, error: null } }, 409, 'google_not_connected'],
+    [{ google: { data: null, error: { message: 'refused' } } }, 502, 'chat_failed'],
+    [{ host: () => Response.json({ error: 'chat_cap_reached' }, { status: 429 }) }, 429, 'chat_cap_reached'],
+    [{ host: () => Response.json({ error: 'chat_timeout' }, { status: 502 }) }, 502, 'chat_failed'],
+    [{ host: () => Response.json({ read: 'hulu.com', other: [] }) }, 502, 'chat_failed'],
+    [{ host: () => new Response('not json') }, 502, 'chat_failed'],
+    [{ host: () => Promise.reject(new Error(`down ${WORDS}`)) }, 502, 'chat_failed'],
+  ]
+  for (const [setting, status, error] of cases) {
+    const { deps, seen } = setup(setting)
+    const reply = await handle(post({ sites: SITES }), deps)
+    equal([reply.status, await reply.json()], [status, { error }], error)
+    const lines = seen.lines.join()
+    if (lines.includes('hulu') || lines.includes(WORDS)) throw new Error(`a site is in a log line: ${lines}`)
   }
 })

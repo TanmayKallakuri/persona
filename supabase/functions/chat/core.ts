@@ -3,6 +3,12 @@
 //
 // One door:
 //   POST /chat  {message, history, model}   the app, with the signed-in user's own token.
+//   POST /chat  {sites}                     the same: the names of the sites in the user's
+//                                           password file, to be sorted by the model (step
+//                                           CI). Domains and nothing else of the file. Told
+//                                           back are those worth a sign-in. They are stored
+//                                           nowhere and logged nowhere, and it takes a
+//                                           connected Google account in place of a dream.
 //
 // What it does, in order:
 //   1. The token is asked of Supabase Auth. No user, no chat.
@@ -35,6 +41,8 @@ export const MAX_MESSAGE = 4000
 export const MAX_HISTORY = 60
 // What Persona holds on a user, as it is passed on. Longer than this and it is left out.
 export const MAX_CONTEXT = 20_000
+export const MAX_SITES = 150
+const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/
 const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/
 // The pipeline's host is one of Modal's own addresses and no other. Modal puts a region
@@ -72,6 +80,14 @@ export function requestOf(value: unknown): Record<string, unknown> | null {
   return passed
 }
 
+/** The sites to sort, or null when this is no such request: 1 to 150 domains, each once. */
+export function sitesOf(value: unknown): string[] | null {
+  if (!isObject(value) || !Array.isArray(value.sites)) return null
+  const sites = value.sites
+  if (sites.length < 1 || sites.length > MAX_SITES || new Set(sites).size !== sites.length) return null
+  return sites.every((site) => typeof site === 'string' && site.length <= 60 && DOMAIN.test(site)) ? sites : null
+}
+
 /** The notes of an answer that may be stored: three at most, each a line with a mark. */
 function notesOf(value: unknown): { text: string; sensitive: boolean }[] {
   if (!Array.isArray(value)) return []
@@ -83,6 +99,33 @@ function notesOf(value: unknown): { text: string; sensitive: boolean }[] {
     notes.push({ text: note.text, sensitive: note.sensitive })
   }
   return notes
+}
+
+/** Have the sites sorted. The app is told those the model put in one of the two groups that
+ * may be used, and only names it sent. Of the rest it is told nothing. */
+async function sorted(sites: string[], user: string, post: () => Promise<Response>, deps: Deps): Promise<Response> {
+  const allowed = await deps.rpc('own_logins_are_for', { p_user_id: user })
+  if (allowed.error) return json(502, { error: 'chat_failed' })
+  if (allowed.data !== true) return json(409, { error: 'google_not_connected' })
+  let status = 0
+  let body: unknown = null
+  try {
+    const answered = await post()
+    status = answered.status
+    body = await answered.json()
+  } catch (_error) {
+    body = null
+  }
+  if (status === 429) return json(429, { error: 'chat_cap_reached' })
+  if (status !== 200 || !isObject(body) || !Array.isArray(body.read) || !Array.isArray(body.other)) {
+    deps.log(`chat: the host sorted no sites and answered ${status}`)
+    return json(502, { error: 'chat_failed' })
+  }
+  const { read, other } = body
+  return json(200, {
+    read: read.filter((site) => sites.includes(site)),
+    other: other.filter((site) => sites.includes(site) && !read.includes(site)),
+  })
 }
 
 export async function handle(req: Request, deps: Deps): Promise<Response> {
@@ -103,7 +146,8 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
   } catch (_error) {
     given = null
   }
-  const request = requestOf(given)
+  const sites = sitesOf(given)
+  const request = sites === null ? requestOf(given) : { sites }
   if (request === null) return json(400, { error: 'not a chat request' })
 
   const address = deps.env('CHAT_URL') ?? ''
@@ -112,6 +156,14 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
     deps.log('chat: the function is not set up')
     return json(503, { error: 'chat_not_set_up' })
   }
+
+  const post = () =>
+    deps.fetch(address, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shared}` },
+      body: JSON.stringify(request),
+    })
+  if (sites !== null) return await sorted(sites, user, post, deps)
 
   const allowed = await deps.rpc('chat_begin', { p_user_id: user })
   if (allowed.error) return json(502, { error: 'chat_failed' })
@@ -125,11 +177,7 @@ export async function handle(req: Request, deps: Deps): Promise<Response> {
 
   let answered: Response
   try {
-    answered = await deps.fetch(address, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shared}` },
-      body: JSON.stringify(request),
-    })
+    answered = await post()
   } catch (_error) {
     deps.log('chat: the host did not answer')
     return json(502, { error: 'chat_failed' })
