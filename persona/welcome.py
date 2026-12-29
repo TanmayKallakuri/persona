@@ -36,6 +36,7 @@ from persona.browser import (
     BrowserConnectError,
     BrowserNotRestricted,
     SessionNotKept,
+    name_itself,
     open_page,
     signin_browser,
 )
@@ -237,6 +238,7 @@ def run_welcome(
             left = False
             try:
                 with page(restricted.cdp_url) as signin_page:
+                    name_itself(signin_page, hosts)
                     # Marked with the page ready and nothing typed yet. Without the mark
                     # nothing is typed.
                     try:

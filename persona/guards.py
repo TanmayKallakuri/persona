@@ -245,6 +245,19 @@ def covered(host: str, allowed: list[str]) -> bool:
     return False
 
 
+# Amazon's terms ask software that acts for a person to name itself in the user agent of
+# every request. These are Amazon's hosts, Prime Video's among them.
+NAMED_TO = (
+    "*.amazon.com", "*.primevideo.com", "*.media-amazon.com", "*.ssl-images-amazon.com", "*.aiv-cdn.net",
+)  # fmt: skip
+AGENT_NAME = "Agent/Persona"
+
+
+def with_agent_name(user_agent: str) -> str:
+    """The browser's own user agent with Persona's name behind it."""
+    return user_agent if AGENT_NAME in user_agent else f"{user_agent} {AGENT_NAME}".strip()
+
+
 # Last path segments that name a list of what a person bought. The name approves nothing.
 HISTORY_SEGMENTS = frozenset({"purchases", "purchasehistory", "purchase-history", "purchase_history"})
 
