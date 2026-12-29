@@ -1,6 +1,6 @@
 /** What the app says. Plain sentences, and never a backend message. */
 
-import type { Bank, DoorCode, Dream, DreamRead, Google, ReadName, Site } from './door';
+import type { Bank, DoorCode, Dream, DreamRead, Github, Google, ReadName, Site } from './door';
 
 const SITE_NAMES: Record<string, string> = {
   amazon: 'Amazon',
@@ -55,6 +55,8 @@ export function errorLine(code: DoorCode): string {
       return 'Google did not connect. Try again.';
     case 'bank_failed':
       return 'The bank did not connect. Try again.';
+    case 'github_failed':
+      return 'GitHub did not connect. Try again.';
     case 'no_dream_yet':
       return 'The chat opens when your first dream starts.';
     case 'chat_cap_reached':
@@ -101,6 +103,27 @@ export function bankLine(bank: Bank): string {
 /** What the bank's button says, or null when there is nothing to ask for. */
 export function bankLabel(bank: Bank): string | null {
   return bank.status === 'not_connected' ? 'Connect a bank' : null;
+}
+
+/** What the app says about the user's GitHub account. */
+export function githubLine(github: Github): string {
+  switch (github.status) {
+    case 'connected':
+      return `${github.login ? `Connected as ${github.login}` : 'Connected'}.`;
+    case 'needs_sign_in':
+      return 'GitHub no longer accepts Persona\u2019s access. Connect again.';
+    case 'not_connected':
+      return 'Not connected. You sign in on GitHub\u2019s own page. Persona reads your public projects and stars, and cannot change anything.';
+    default:
+      return 'Status not known. Update the app.';
+  }
+}
+
+/** What GitHub's button says, or null when there is nothing to ask for. */
+export function githubLabel(github: Github): string | null {
+  if (github.status === 'not_connected') return 'Connect GitHub';
+  if (github.status === 'needs_sign_in') return 'Connect GitHub again';
+  return null;
 }
 
 /** What the button says, or null when there is nothing to ask for. */
@@ -177,11 +200,12 @@ export function welcomeLines(name: string | null, dream: Dream | null, testing =
   };
 }
 
-const READ_LABELS: Record<ReadName, string> = { calendar: 'Calendar', mail: 'Mail receipts', bank: 'Bank', traits: 'What it learned' };
+const READ_LABELS: Record<ReadName, string> = { calendar: 'Calendar', mail: 'Mail receipts', bank: 'Bank', github: 'GitHub', traits: 'What it learned' };
 const READ_NOW: Record<ReadName, string> = {
   calendar: 'Reading your calendar.',
   mail: 'Reading the receipts in your mail.',
   bank: 'Reading what you bought through your bank.',
+  github: 'Reading your projects and stars on GitHub.',
   traits: 'Working out what it learned.',
 };
 
@@ -217,14 +241,15 @@ function readKept(name: ReadName, dream: Dream): string {
   if (name === 'calendar') return kept.calendarEvents === null ? '' : many(kept.calendarEvents, 'event', 'events');
   if (name === 'mail') return `${kept.mailPurchases} new`;
   if (name === 'bank') return `${kept.bankPurchases} new`;
+  if (name === 'github') return kept.githubItems === undefined ? '' : `${kept.githubItems} new`;
   return kept.traits === null ? '' : many(kept.traits, 'trait', 'traits');
 }
 
-/** The steps of a dream, in the order they run, each with where it stands. `bank`:
- * whether a bank is connected. With none, the bank's read has nothing to read and is
+/** The steps of a dream, in the order they run, each with where it stands. `bank` and
+ * `github`: whether there is one connected. With none, its read has nothing to read and is
  * left out. Empty: the pipeline has not taken the dream yet, or the dream is one from
  * before its reads were told. */
-export function dreamSteps(dream: Dream, bank: boolean): DreamStep[] {
+export function dreamSteps(dream: Dream, bank: boolean, github = false): DreamStep[] {
   const steps: DreamStep[] = [];
   if (dream.reads.length === 0) return steps;
   if (dream.sites > 0) {
@@ -235,7 +260,7 @@ export function dreamSteps(dream: Dream, bank: boolean): DreamStep[] {
     steps.push({ key: 'sites', label: 'Your sites', state, detail: `${dream.sitesRead} of ${dream.sites} read` });
   }
   for (const read of dream.reads) {
-    if (read.name === 'bank' && !bank) continue;
+    if ((read.name === 'bank' && !bank) || (read.name === 'github' && !github)) continue;
     const kept = read.state === 'done' ? readKept(read.name, dream) : '';
     steps.push({ key: read.name, label: READ_LABELS[read.name], state: read.state, detail: kept || STEP_WORDS[read.state] });
   }
