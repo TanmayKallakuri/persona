@@ -20,10 +20,15 @@ const keychain = {
   deleteItemAsync: (key: string) => SecureStore.deleteItemAsync(key, KEYCHAIN),
 };
 
+/** Keeps a value on this phone, encrypted: the session, and the logins the user imported. */
+export function phoneStore(): EncryptedStore {
+  return new EncryptedStore(keychain, AsyncStorage, Crypto.getRandomBytesAsync);
+}
+
 export function makeClient(config: Config): SupabaseClient {
   const client = createClient(config.supabaseUrl, config.supabaseKey, {
     auth: {
-      storage: new EncryptedStore(keychain, AsyncStorage, Crypto.getRandomBytesAsync),
+      storage: phoneStore(),
       autoRefreshToken: true,
       persistSession: true,
       detectSessionInUrl: false,

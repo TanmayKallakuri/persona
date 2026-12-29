@@ -1,6 +1,6 @@
 import type { Dream, Site } from '../src/door';
 import {
-  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, importLabel, noneFoundLine, othersLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -45,9 +45,20 @@ test('there is no greeting without a finished dream that read something', () => 
 });
 
 test('a site has a name people know, or its key with a capital', () => {
-  expect(siteName('ebay')).toBe('eBay');
-  expect(siteName('bestbuy')).toBe('Best Buy');
-  expect(siteName('target')).toBe('Target');
+  expect(siteName({ site: 'ebay' })).toBe('eBay');
+  expect(siteName({ site: 'bestbuy' })).toBe('Best Buy');
+  expect(siteName({ site: 'target' })).toBe('Target');
+  // A name from the backend's list of sites needs no line in the app.
+  expect(siteName({ site: 'newsite', name: 'New Site' })).toBe('New Site');
+});
+
+test('the password import says how many sites it signs in to, what it left alone, and what it did not find', () => {
+  const [one, two, three]: Site[] = ['bestbuy', 'target', 'primevideo'].map((key) => ({ site: key, status: 'not_connected', paused: false }));
+  expect([importLabel([]), importLabel([one]), importLabel([one, two])]).toEqual(['Keep for the next sign-in', 'Sign in to Best Buy', 'Sign in to 2 sites']);
+  expect(noneFoundLine([one, two, three])).toBe('That file has no login for Best Buy, Target or Prime Video.');
+  expect(othersLine(1)).toMatch(/other login was not kept\.$/);
+  expect(othersLine(212)).toMatch(/other 212 logins were not kept\.$/);
+  expect(othersLine(0)).not.toMatch(/other/);
 });
 
 const STATUSES = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const;
@@ -111,12 +122,12 @@ test('a site that waits for a code says so, and only while its sign-in runs', ()
   expect(statusLine(sites[2])).toBe('Signed in');
 });
 
-test('a site whose own sign-in page waits says so, and says what Persona does not do', () => {
+test('a site whose own sign-in page waits says so, and says what Persona does not keep', () => {
   const waiting: Site = { site: 'bestbuy', status: 'new', paused: false, viewWanted: true };
   expect(statusLine(waiting)).toBe('Waiting for you to sign in to Best Buy. Use the button above.');
   expect(pageLines(waiting)).toEqual({
     title: 'Sign in to Best Buy',
-    detail: "Best Buy's own sign-in page waits for you for seven minutes. If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost. You can also close it to get a code. When Best Buy shows you signed in, close it and tap \"I'm signed in\". Persona types nothing there and keeps no password.",
+    detail: "Best Buy's own sign-in page waits for you for seven minutes. Sign in there, or finish what it still asks. If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost. You can also close it to get a code. When Best Buy shows you signed in, close it and tap \"I'm signed in\". Persona keeps nothing you type there.",
     button: 'Open Best Buy',
   });
   const sites: Site[] = [waiting, { ...waiting, site: 'ebay', paused: true }, { ...waiting, site: 'target', status: 'signed_in' }, site('new')];

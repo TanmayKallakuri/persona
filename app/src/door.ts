@@ -1,5 +1,7 @@
-/** The app's door: the fourteen backend functions a signed-in user may call, and the chat.
+/** The app's door: the fifteen backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
+
+import type { Login } from './logins';
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
  * `signin_retry`: it never reported an end, and the user may ask again. `signin_failed`: it
@@ -14,8 +16,13 @@ export type SiteStatus =
   | 'unknown';
 /** `codeWanted`: the site asked for a code in the sign-in that is running, and the user
  * has not given one yet. `viewWanted`: the site's own sign-in page is open and waits for
- * the user to sign in there themselves. */
-export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean };
+ * the user to sign in there themselves. `name`: the site's name, where the backend's list
+ * of sites has one. `loginHosts`: the domains a login of this site is saved under. With one,
+ * the user may hand their login over; without, they sign in on the site's own page. */
+export type Site = {
+  site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean;
+  name?: string; loginHosts?: string[];
+};
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
 export type ReadName = 'calendar' | 'mail' | 'bank' | 'github' | 'traits';
@@ -88,7 +95,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done' | 'app_signin_login';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -126,6 +133,8 @@ const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 /** The address of a site's sign-in page as the backend hands it out: https, one line. */
 const PAGE_ADDRESS = /^https:\/\/[^\s]{1,1990}$/;
+/** A domain, as the backend's list of sites names one. */
+const DOMAIN = /^([a-z0-9-]+\.)+[a-z]{2,}$/;
 /** A sign-in code as a site sends it: four to eight digits. */
 const SIGNIN_CODE = /^[0-9]{4,8}$/;
 
@@ -268,14 +277,18 @@ export function parseState(value: unknown): State {
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
-    const { site, status, paused, code_wanted, view_wanted } = entry as Record<string, unknown>;
+    const { site, status, paused, code_wanted, view_wanted, name, login_hosts } = entry as Record<string, unknown>;
     if (typeof site !== 'string' || !SITE_KEY.test(site)) continue;
+    const called = nameOf(name);
+    const loginHosts = Array.isArray(login_hosts) ? login_hosts.filter((host) => typeof host === 'string' && DOMAIN.test(host)) : [];
     sites.push({
       site,
       status: typeof status === 'string' && SITE_STATUSES.includes(status) ? (status as SiteStatus) : 'unknown',
       paused: paused === true,
       ...(code_wanted === true ? { codeWanted: true } : {}),
       ...(view_wanted === true ? { viewWanted: true } : {}),
+      ...(called ? { name: called } : {}),
+      ...(loginHosts.length > 0 ? { loginHosts } : {}),
     });
   }
   let dream: Dream | null = null;
@@ -303,6 +316,9 @@ export function parseState(value: unknown): State {
 export type Door = {
   state(): Promise<State>;
   connect(site: string): Promise<void>;
+  /** Ask for a sign-in and hand over the user's own login for it. The backend keeps it until
+   * the sign-in takes it, once. */
+  signinLogin(site: string, login: Login): Promise<void>;
   /** Give the code a site sent the user, for the sign-in that is waiting for it. True: it
    * was taken. One code a sign-in: what is no code is never sent. */
   signinCode(site: string, typed: string): Promise<boolean>;
@@ -358,6 +374,10 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     async connect(site) {
       if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
       await call('app_connect', { p_site: site });
+    },
+    async signinLogin(site, { username, password }) {
+      if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
+      await call('app_signin_login', { p_site: site, p_username: username, p_password: password });
     },
     async signinCode(site, typed) {
       const code = signinCodeOf(typed);

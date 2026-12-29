@@ -399,6 +399,37 @@ describe('a sign-in code', () => {
   });
 });
 
+describe('a login the user hands over', () => {
+  const LOGIN = { username: 'ada@example.com', password: ' made up, "quoted" ' };
+
+  test('it goes as it is, for one site, and what is no site is sent nowhere', async () => {
+    const rpc = jest.fn(async () => ({ data: { given: true }, error: null }));
+    await makeDoor(rpc).signinLogin('bestbuy', LOGIN);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith('app_signin_login', { p_site: 'bestbuy', p_username: LOGIN.username, p_password: LOGIN.password });
+    const none = jest.fn(async () => ({ data: null, error: null }));
+    await expect(makeDoor(none).signinLogin('Best Buy', LOGIN)).rejects.toMatchObject({ code: 'not_approved' });
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  test('an error holds nothing of the login', async () => {
+    const rpc = jest.fn(async () => ({ data: null, error: { message: `made-up text with ${LOGIN.password}` }, status: 400 }));
+    const error = await makeDoor(rpc).signinLogin('bestbuy', LOGIN).catch((caught: Error) => caught);
+    expect([String(error), JSON.stringify(error)].join()).not.toContain('made up');
+  });
+
+  test('the state names the sites a login can be handed over for, and the domains it is saved under', () => {
+    const entry = { site: 'primevideo', status: 'new', paused: false };
+    const read = (more: object) => parseState({ sites: [{ ...entry, ...more }], dream: null }).sites[0];
+    expect(read({ name: 'Prime Video', login_hosts: ['amazon.com', 'primevideo.com'] })).toEqual({
+      ...entry, name: 'Prime Video', loginHosts: ['amazon.com', 'primevideo.com'],
+    });
+    for (const login_hosts of [undefined, null, [], 'amazon.com', ['com', '.com', '*.com', 'https://amazon.com', 5]]) {
+      expect(read({ login_hosts })).toEqual(entry);
+    }
+  });
+});
+
 describe('a sign-in the user does themselves', () => {
   const PAGE = 'https://kernel.invalid/live/view?token=made-up';
 

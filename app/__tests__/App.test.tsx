@@ -4,11 +4,13 @@ import { Animated, StyleSheet } from 'react-native';
 
 import App from '../App';
 import { configFromBuild } from '../src/config';
-import { makeClient } from '../src/supabase';
+import { makeClient, phoneStore } from '../src/supabase';
+import { pickPasswordFile } from '../src/passwordFile';
 import { colors, CONTROL_HEIGHT, space, type } from '../src/theme';
 
 jest.mock('../src/Orb', () => ({ Orb: () => null }));
-jest.mock('../src/supabase', () => ({ makeClient: jest.fn() }));
+jest.mock('../src/supabase', () => ({ makeClient: jest.fn(), phoneStore: jest.fn() }));
+jest.mock('../src/passwordFile', () => ({ pickPasswordFile: jest.fn() }));
 jest.mock('../src/config', () => ({ configFromBuild: jest.fn() }));
 jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
 // The phone's plain storage, made up. It holds the one mark that an account was made here.
@@ -72,7 +74,14 @@ function setUp(held: Reply | Error = { data: { session: SESSION }, error: null }
   };
   jest.mocked(configFromBuild).mockReturnValue({ supabaseUrl: 'https://project.example', supabaseKey: 'sb_publishable_made_up' });
   jest.mocked(makeClient).mockReturnValue(client as never);
-  return { client, unsubscribe, tell: (session: unknown, event = 'CHANGED') => tell(event, session) };
+  const kept = new Map<string, string>();
+  const store = {
+    getItem: async (key: string) => kept.get(key) ?? null,
+    setItem: async (key: string, value: string) => void kept.set(key, value),
+    removeItem: async (key: string) => void kept.delete(key),
+  };
+  jest.mocked(phoneStore).mockReturnValue(store as never);
+  return { client, kept, unsubscribe, tell: (session: unknown, event = 'CHANGED') => tell(event, session) };
 }
 
 afterEach(async () => {
@@ -454,6 +463,22 @@ test('deleting everything says so, ends the session of this phone, and makes a n
   // The new account is not said to be deleted when its own session ends later.
   await act(async () => tell(null, 'SIGNED_OUT'));
   expect(screen.getByText(OUT_OF_REACH)).toBeOnTheScreen();
+});
+
+test('a password file signs in to its sites, its logins stay on the phone, and go with the account', async () => {
+  const { client, kept } = setUp();
+  const site = { site: 'bestbuy', status: 'not_connected', paused: false, name: 'Best Buy', login_hosts: ['bestbuy.com'] };
+  client.rpc.mockImplementation(async (name) => ({ data: name === 'app_delete_everything' ? { deleted: true } : { sites: [site], dream: null }, error: null }));
+  jest.mocked(pickPasswordFile).mockResolvedValue('url,username,password\nhttps://www.bestbuy.com,ada,made-up\nhttps://other.example,ada,other-one\n');
+  await render(<App />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Choose password file' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Sign in to Best Buy' }));
+  expect(client.rpc).toHaveBeenCalledWith('app_signin_login', { p_site: 'bestbuy', p_username: 'ada', p_password: 'made-up' });
+  expect([...kept.values()].join()).toContain('made-up');
+  expect([...kept.values()].join() + JSON.stringify(client.rpc.mock.calls)).not.toContain('other-one');
+  await deleteEverything(client);
+  expect(screen.getByText(DELETED)).toBeOnTheScreen();
+  expect(kept.size).toBe(0);
 });
 
 async function deleteEverything(client: ReturnType<typeof setUp>['client']) {

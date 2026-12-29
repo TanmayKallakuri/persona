@@ -3,9 +3,11 @@ import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, Style
 
 import { DoorError, signinCodeOf, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
+import type { Chosen, KeptLogins } from '../logins';
 import { Orb } from '../Orb';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
+import { Import } from './Import';
 import {
   bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
@@ -17,7 +19,7 @@ const WATCH_MS = 30_000; // how often the state is read again while a dream runs
 // and the user has three minutes to give it.
 const SIGNIN_WATCH_MS = 5_000;
 
-export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, connectGithub, signInOnSite }: {
+export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, connectGithub, signInOnSite, pickPasswords, logins }: {
   door: Door;
   onSessionEnded: () => void;
   /** Told each time a dream is seen running. The chat comes with it. */
@@ -33,6 +35,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   /** A site's own sign-in page, from its opening until the user closes it. Gives the state
    * the backend tells then. Without it no such page is offered. */
   signInOnSite?: (site: string) => Promise<State>;
+  /** The phone's file picker, for the password file the user exported. Gives its text. */
+  pickPasswords?: () => Promise<string | null>;
+  /** The logins the user picked from that file, kept on this phone. */
+  logins?: KeptLogins;
 }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -42,8 +48,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const [busy, setBusy] = useState<string | null>('refresh');
   // What the user has typed into a site's code box. It is on the screen and nowhere else.
   const [typed, setTyped] = useState<Record<string, string>>({});
-  // The site whose sign-in the user asked for on this screen: its page opens by itself.
-  const [asked, setAsked] = useState<string | null>(null);
+  // The sites whose sign-in the user asked for on this screen: their pages open by themselves.
+  const [asked, setAsked] = useState<string[]>([]);
   // The site whose page was opened and closed: the user can say that they are signed in.
   const [opened, setOpened] = useState<string | null>(null);
   const screen = useRef<ScrollViewInstance>(null);
@@ -130,10 +136,34 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const pull = () => void run('refresh', () => door.state());
   const connect = (site: Site) =>
     void run(site.site, async () => {
-      await door.connect(site.site);
-      setAsked(site.site);
+      // With a login the user imported, code signs in with it. Without one they do it themselves.
+      const login = site.loginHosts && logins ? await logins.get(site.site) : null;
+      await (login ? door.signinLogin(site.site, login) : door.connect(site.site));
+      setAsked([site.site]);
       setOpened(null);
       return door.state();
+    });
+  // The logins picked from the password file: kept on this phone, and each site is asked for
+  // its sign-in. One the backend refuses does not hold up the others, and is said after them.
+  const importLogins = (chosen: Chosen[]) =>
+    void run('import', async () => {
+      await logins?.keep(chosen);
+      const going: string[] = [];
+      let refused: unknown = null;
+      for (const { site, login } of chosen.filter((one) => connectLabel(one.site))) {
+        try {
+          await door.signinLogin(site.site, login);
+          going.push(site.site);
+        } catch (error) {
+          refused ??= error;
+        }
+      }
+      setAsked(going);
+      setOpened(null);
+      const next = await door.state();
+      if (refused === null) return next;
+      setState(next);
+      throw refused;
     });
   // One code a sign-in: the box is emptied whatever the backend says, and a code that was
   // not taken is said in one line.
@@ -168,9 +198,12 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // the user happens to see the card. Once: after that the card's button opens it.
   useEffect(() => {
     if (state === null || busy !== null || dreaming) return;
-    const ready = pagesWaiting(state.sites).find((site) => site.site === asked);
+    const waiting = pagesWaiting(state.sites);
+    // One page at a time: the user may be back only to fetch a code for the one they opened.
+    if (waiting.some((site) => site.site === opened)) return;
+    const ready = waiting.find((site) => asked.includes(site.site));
     if (!ready) return;
-    setAsked(null);
+    setAsked((all) => all.filter((site) => site !== ready.site));
     openPage(ready);
   });
   // A start or a skip can go through and its answer still be lost on the way back. So
@@ -253,6 +286,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const canStart = canStartDream(state.dream, state.google.status === 'connected');
   // After a finished dream the screen greets the user and says where things stand.
   const welcome = welcomeLines(state.name, state.dream, state.testing === true);
+  // The sites whose sign-in the user asked for and that is on its way, and the sites a login
+  // from their password file can be used for.
+  const coming = state.sites.filter((site) => asked.includes(site.site) && signingIn([site]));
+  const importable = state.sites.filter((site) => site.loginHosts);
   return (
     <ScrollView ref={screen} testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
@@ -424,11 +461,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
         </Group>
 
         <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
-        {signInOnSite
-          ? state.sites.filter((site) => site.site === asked && signingIn([site])).map((site) => (
-              <Text key={site.site} style={styles.dim}>{pageComingLine(site)}</Text>
-            ))
-          : null}
+        {signInOnSite && coming.length > 0 ? <Text style={styles.dim}>{pageComingLine(coming)}</Text> : null}
+        {pickPasswords && logins && importable.length > 0 ? (
+          <Import sites={importable} busy={busy === 'import'} disabled={busy !== null} pick={pickPasswords} onSignIn={importLogins} />
+        ) : null}
         {state.sites.length === 0 ? (
           <Text style={styles.dim}>No sites are available yet.</Text>
         ) : (
@@ -438,7 +474,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
                 key={site.site}
                 icon="bag.fill"
                 tile={TILES.site}
-                title={siteName(site.site)}
+                title={siteName(site)}
                 detail={statusLine(site)}
                 good={site.status === 'signed_in' && !site.paused}
               >

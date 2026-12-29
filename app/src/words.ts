@@ -13,8 +13,42 @@ const SITE_NAMES: Record<string, string> = {
   practicesoftwaretesting: 'Practice store',
 };
 
-export function siteName(key: string): string {
-  return SITE_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
+export function siteName({ site, name }: Pick<Site, 'site' | 'name'>): string {
+  return name ?? SITE_NAMES[site] ?? site.charAt(0).toUpperCase() + site.slice(1);
+}
+
+/** Names in a row: "Best Buy, Target or Prime Video". */
+function anyOf(names: string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+}
+
+/** What the card for the password file says, from the first tap to the end. */
+export const IMPORT = {
+  title: 'Import your passwords',
+  detail:
+    'Choose the password file (CSV) you exported from your browser or password manager. This phone reads it. Only the logins you pick are sent, and code types each one once to sign Persona in. No AI model sees them.',
+  button: 'Choose password file',
+  found: 'Logins found',
+  notAPasswordFile: 'That is not a password file. Choose the CSV file your browser or password manager exported.',
+  notRead: 'That file could not be read. Try again.',
+  deleteFile: 'Now delete the exported file: anyone who opens it can read your passwords.',
+};
+
+/** Said when a password file has no login for any site Persona can read. */
+export function noneFoundLine(sites: Site[]): string {
+  return `That file has no login for ${anyOf(sites.map(siteName))}.`;
+}
+
+/** The other logins in the file: only how many there are. */
+export function othersLine(others: number): string {
+  if (others === 0) return 'The logins you pick are kept on this phone, encrypted, for the next sign-in.';
+  return `The logins you pick are kept on this phone, encrypted, for the next sign-in. The file's other ${others === 1 ? 'login was' : `${others} logins were`} not kept.`;
+}
+
+/** What the button under the logins says. `sites`: those a sign-in can be asked for now. */
+export function importLabel(sites: Site[]): string {
+  if (sites.length === 0) return 'Keep for the next sign-in';
+  return sites.length === 1 ? `Sign in to ${siteName(sites[0])}` : `Sign in to ${sites.length} sites`;
 }
 
 export function statusLine(site: Site): string {
@@ -23,8 +57,8 @@ export function statusLine(site: Site): string {
     case 'signed_in':
       return 'Signed in';
     case 'new':
-      if (site.viewWanted) return `Waiting for you to sign in to ${siteName(site.site)}. Use the button above.`;
-      if (site.codeWanted) return `${siteName(site.site)} sent you a code. Enter it above.`;
+      if (site.viewWanted) return `Waiting for you to sign in to ${siteName(site)}. Use the button above.`;
+      if (site.codeWanted) return `${siteName(site)} sent you a code. Enter it above.`;
       return 'Signing you in. This can take a few minutes.';
     case 'signin_retry':
       return 'The sign-in did not finish. You can try again.';
@@ -273,10 +307,10 @@ export function dreamSteps(dream: Dream, bank: boolean, github = false): DreamSt
  * there is nothing to ask for. */
 export function connectLabel(site: Site): string | null {
   if (site.paused) return null;
-  if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
-  if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  if (site.status === 'not_connected') return `Connect ${siteName(site)}`;
+  if (site.status === 'signin_retry') return `Try ${siteName(site)} again`;
   // Persona was signed out: only the user asking starts a new sign-in.
-  if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
+  if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site)} again`;
   return null;
 }
 
@@ -290,17 +324,17 @@ export function pagesWaiting(sites: Site[]): Site[] {
  * when it was opened for the first time, and always did once it was opened again. */
 const TYPING = 'If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost.';
 
-/** What is said while the page is on its way: it opens by itself, so before it does. */
-export function pageComingLine(site: Site): string {
-  return `If ${siteName(site.site)}'s own sign-in page opens, sign in there. ${TYPING}`;
+/** What is said while a sign-in is on its way: a site's page opens by itself, so before it does. */
+export function pageComingLine(sites: Site[]): string {
+  return `If the sign-in page of ${anyOf(sites.map(siteName))} opens, finish signing in there. ${TYPING}`;
 }
 
 /** What the card for such a site says: what to do, and what Persona does not do. */
 export function pageLines(site: Site): { title: string; detail: string; button: string } {
-  const name = siteName(site.site);
+  const name = siteName(site);
   return {
     title: `Sign in to ${name}`,
-    detail: `${name}'s own sign-in page waits for you for seven minutes. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". Persona types nothing there and keeps no password.`,
+    detail: `${name}'s own sign-in page waits for you for seven minutes. Sign in there, or finish what it still asks. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". Persona keeps nothing you type there.`,
     button: `Open ${name}`,
   };
 }
@@ -312,7 +346,7 @@ export function codesWanted(sites: Site[]): Site[] {
 
 /** What the code box says: whose code it is, and what happens to it. */
 export function codeLines(site: Site): { title: string; detail: string; field: string } {
-  const name = siteName(site.site);
+  const name = siteName(site);
   return {
     title: `${name} sent you a code`,
     detail: `Enter it within three minutes. Persona types it once to finish signing in to ${name}.`,

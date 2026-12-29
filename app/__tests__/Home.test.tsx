@@ -3,6 +3,7 @@ import { AccessibilityInfo, Animated } from 'react-native';
 
 import { DoorError, type Door, type State, type ChatTurn } from '../src/door';
 import type { GoogleOutcome } from '../src/google';
+import { makeKeptLogins, type Login } from '../src/logins';
 import { Home } from '../src/screens/Home';
 import { type } from '../src/theme';
 import * as ui from '../src/ui';
@@ -72,6 +73,7 @@ function setUp(first: State | DoorError = RESTING) {
       return first;
     }),
     connect: jest.fn(async (_site: string) => undefined),
+    signinLogin: jest.fn(async (_site: string, _login: Login) => undefined),
     signinCode: jest.fn(async (_site: string, _typed: string) => true),
     signinView: jest.fn(async (_site: string) => 'https://kernel.invalid/live/1'),
     signinDone: jest.fn(async (_site: string) => undefined),
@@ -616,7 +618,7 @@ test('a waiting sign-in page is opened with a tap, can be opened again, and ends
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
   expect(screen.getByText('Sign in to eBay')).toBeOnTheScreen();
   expect(screen.getByText('Waiting for you to sign in to eBay. Use the button above.')).toBeOnTheScreen();
-  expect(screen.getByText(/Persona types nothing there and keeps no password\./)).toBeOnTheScreen();
+  expect(screen.getByText(/Persona keeps nothing you type there\./)).toBeOnTheScreen();
   // Nobody asked for this sign-in on this screen: the page does not open by itself.
   expect(signIn).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: "I'm signed in" })).toBeNull();
@@ -652,14 +654,14 @@ test('the page of a sign-in the user has just asked for opens by itself once it 
   await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
   expect(signIn).not.toHaveBeenCalled(); // not ready yet
   // How to type there is said before the page opens: it covers the screen then.
-  expect(screen.getByText(/^If eBay's own sign-in page opens, sign in there\. If the keyboard does not come up/)).toBeOnTheScreen();
+  expect(screen.getByText(/^If the sign-in page of eBay opens, finish signing in there\. If the keyboard does not come up/)).toBeOnTheScreen();
   door.state.mockResolvedValue(ready);
   await act(async () => {
     await jest.advanceTimersByTimeAsync(5_000);
   });
   expect(signIn).toHaveBeenCalledTimes(1);
   expect(signIn).toHaveBeenCalledWith('ebay');
-  expect(screen.queryByText(/^If eBay's own sign-in page opens/)).toBeNull();
+  expect(screen.queryByText(/^If the sign-in page of eBay opens/)).toBeNull();
   // Closed again: it stays closed until the user taps.
   await act(async () => {
     await jest.advanceTimersByTimeAsync(15_000);
@@ -667,6 +669,142 @@ test('the page of a sign-in the user has just asked for opens by itself once it 
   expect(signIn).toHaveBeenCalledTimes(1);
   expect(door.signinDone).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: "I'm signed in" })).toBeOnTheScreen();
+});
+
+/** Two sites a login can be handed over for, and one that is signed in already. */
+const OWN: State = {
+  ...SETTLED,
+  sites: [
+    { site: 'bestbuy', name: 'Best Buy', status: 'not_connected', paused: false, loginHosts: ['bestbuy.com'] },
+    { site: 'target', name: 'Target', status: 'not_connected', paused: false, loginHosts: ['target.com'] },
+    { site: 'primevideo', name: 'Prime Video', status: 'signed_in', paused: false, loginHosts: ['amazon.com'] },
+    { site: 'ebay', status: 'not_connected', paused: false },
+  ],
+};
+const PASSWORDS = [
+  'name,url,username,password', 'a,https://www.bestbuy.com,ada@example.com,made-up-1', 'b,https://www.bestbuy.com,bob@example.com,made-up-2',
+  'c,https://login.target.com,ada@example.com,made-up-3', 'd,https://www.amazon.com,ada@example.com,made-up-4', 'e,https://other.example,ada@example.com,made-up-5',
+].join('\n');
+
+async function withPasswords(file: () => Promise<string | null>, first: State = OWN) {
+  const { door, ended } = setUp(first);
+  const stored = new Map<string, string>();
+  const logins = makeKeptLogins({
+    getItem: async (key) => stored.get(key) ?? null,
+    setItem: async (key, value) => void stored.set(key, value),
+    removeItem: async (key) => void stored.delete(key),
+  });
+  const signIn = jest.fn(async (_site: string): Promise<State> => door.state());
+  const pick = jest.fn(file);
+  await render(
+    <Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} pickPasswords={pick} logins={logins} />,
+  );
+  return { door, logins, signIn, pick };
+}
+const press = (name: string) => fireEvent.press(screen.getByRole('button', { name }));
+
+test('a password file signs in to every picked site, one login each, and no password is ever shown', async () => {
+  const { door, logins } = await withPasswords(async () => PASSWORDS);
+  await press('Choose password file');
+  const rows = screen.getAllByRole('checkbox');
+  expect(rows.map((row) => [row.props.accessibilityLabel, row.props.accessibilityState.checked])).toEqual([
+    ['Best Buy, ada@example.com, saved for www.bestbuy.com', true],
+    ['Best Buy, bob@example.com, saved for www.bestbuy.com', false],
+    ['Target, ada@example.com, saved for login.target.com', true],
+    ['Prime Video, ada@example.com, saved for www.amazon.com', true],
+  ]);
+  expect([...screen.queryAllByText(/made-up-/), ...screen.queryAllByLabelText(/made-up-/)]).toEqual([]);
+  expect(screen.getByText(/The file's other login was not kept\.$/)).toBeOnTheScreen();
+  // Nothing has left the phone yet. The other login of the same site takes the first one's place.
+  expect(door.signinLogin).not.toHaveBeenCalled();
+  await fireEvent.press(rows[1]);
+  door.state.mockResolvedValue({ ...OWN, sites: OWN.sites.map((site) => (site.status === 'not_connected' && site.loginHosts ? { ...site, status: 'new' } : site)) });
+  await press('Sign in to 2 sites');
+  expect(door.signinLogin.mock.calls.map(([site, login]) => [site, login.username, login.password])).toEqual([
+    ['bestbuy', 'bob@example.com', 'made-up-2'], ['target', 'ada@example.com', 'made-up-3'],
+  ]);
+  expect(door.connect).not.toHaveBeenCalled();
+  expect(screen.getAllByText('Signing you in. This can take a few minutes.')).toHaveLength(2);
+  expect(screen.getByText(/^If the sign-in page of Best Buy or Target opens/)).toBeOnTheScreen();
+  expect(screen.getByText(/^Now delete the exported file/)).toBeOnTheScreen();
+  // The one for the site that is signed in already waits on the phone.
+  expect(await logins.get('primevideo')).toEqual({ username: 'ada@example.com', password: 'made-up-4' });
+  expect(await logins.get('bestbuy')).toEqual({ username: 'bob@example.com', password: 'made-up-2' });
+});
+
+test('a login that is not picked, and a file that is put away, go nowhere', async () => {
+  const { door, logins } = await withPasswords(async () => PASSWORDS);
+  await press('Choose password file');
+  for (const row of [0, 2]) await fireEvent.press(screen.getAllByRole('checkbox')[row]);
+  await press('Keep for the next sign-in'); // Prime Video alone is left, and it is signed in
+  expect(door.signinLogin).not.toHaveBeenCalled();
+  expect(await logins.get('bestbuy')).toBeNull();
+  await press('Choose password file');
+  await press('Cancel');
+  expect(door.signinLogin).not.toHaveBeenCalled();
+  expect(screen.queryAllByRole('checkbox')).toEqual([]);
+});
+
+test('a site the backend refuses does not hold up the others, and is said after them', async () => {
+  const { door } = await withPasswords(async () => PASSWORDS);
+  await press('Choose password file');
+  door.signinLogin.mockRejectedValueOnce(new DoorError('site_stopped'));
+  door.state.mockResolvedValue({ ...OWN, sites: OWN.sites.map((site) => (site.site === 'target' ? { ...site, status: 'new' } : site)) });
+  await press('Sign in to 2 sites');
+  expect(door.signinLogin.mock.calls.map(([site]) => site)).toEqual(['bestbuy', 'target']);
+  expect(screen.getByRole('alert')).toHaveTextContent('This site is paused.');
+  expect(screen.getByText(/^If the sign-in page of Target opens/)).toBeOnTheScreen();
+});
+
+test('"Sign in again" uses the kept login, and a site without one is signed in to by the user', async () => {
+  const again: State = { ...OWN, sites: OWN.sites.map((site) => ({ ...site, status: 'needs_sign_in' })) };
+  const { door, logins } = await withPasswords(async () => null, again);
+  await logins.keep([{ site: again.sites[0], login: { username: 'ada', password: 'made-up-1' } }]);
+  await press('Sign in to Best Buy again');
+  expect(door.signinLogin).toHaveBeenCalledWith('bestbuy', { username: 'ada', password: 'made-up-1' });
+  expect(door.connect).not.toHaveBeenCalled();
+  await press('Sign in to Target again');
+  await press('Sign in to eBay again');
+  expect(door.connect.mock.calls).toEqual([['target'], ['ebay']]);
+  expect(door.signinLogin).toHaveBeenCalledTimes(1);
+});
+
+test('what is no password file, has no login for a site, or cannot be read is said in one line', async () => {
+  const { door, pick } = await withPasswords(async () => null);
+  await press('Choose password file'); // closed: nothing to say
+  expect(screen.queryByRole('alert')).toBeNull();
+  for (const [file, line] of [
+    [async () => 'Title,Date', 'That is not a password file. Choose the CSV file your browser or password manager exported.'],
+    [async () => 'url,username,password\nhttps://other.example,ada,x', 'That file has no login for Best Buy, Target or Prime Video.'],
+    [async () => { throw new Error('made-up failure'); }, 'That file could not be read. Try again.'],
+  ] as const) {
+    pick.mockImplementationOnce(file);
+    await press('Choose password file');
+    expect(screen.getByRole('alert')).toHaveTextContent(line);
+  }
+  expect(door.signinLogin).not.toHaveBeenCalled();
+});
+
+test('two pages do not open over each other, and no import is offered where no site takes a login', async () => {
+  jest.useFakeTimers();
+  const { door, signIn } = await withPasswords(async () => PASSWORDS);
+  await press('Choose password file');
+  const waiting: State = { ...OWN, sites: OWN.sites.map((site) => (site.loginHosts ? { ...site, status: 'new', viewWanted: true } : site)) };
+  door.state.mockResolvedValue(waiting);
+  await press('Sign in to 2 sites');
+  // The first page was opened and closed, for a code perhaps: the second waits for the user.
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(15_000);
+  });
+  expect(signIn.mock.calls).toEqual([['bestbuy']]);
+  door.state.mockResolvedValue({ ...waiting, sites: waiting.sites.map((site) => (site.site === 'bestbuy' ? { ...site, status: 'signed_in', viewWanted: false } : site)) });
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(5_000);
+  });
+  expect(signIn.mock.calls).toEqual([['bestbuy'], ['target']]);
+  await screen.unmount();
+  await withPasswords(async () => PASSWORDS, SETTLED);
+  expect(screen.queryByRole('button', { name: 'Choose password file' })).toBeNull();
 });
 
 test('a page that no longer waits is said in one line', async () => {
