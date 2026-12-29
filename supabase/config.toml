@@ -12,6 +12,9 @@ verify_jwt = false
 [functions.dream]
 verify_jwt = false
 
+[functions.github]
+verify_jwt = false
+
 [functions.google]
 verify_jwt = false
 

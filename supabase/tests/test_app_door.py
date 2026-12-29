@@ -26,7 +26,7 @@ DSN = os.environ.get("PERSONA_SQL_TEST_DSN", "")
 DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "chat_notes", "danger_ledger", "dreams", "event_labels", "events",
-    "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
+    "github_connections", "github_signins", "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
     "mail_reads", "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "site_login_owners", "site_stops", "test_users",
     "trace_steps", "traits",
 )  # fmt: skip
@@ -35,6 +35,7 @@ APP_FUNCTIONS = {
     "app_google_begin(p_return_to text)", "app_google_finish(p_code text)", "app_plaid_begin(p_return_to text)",
     "app_skip_dream()", "app_plaid_finish(p_code text)", "app_signin_code(text, p_code text)",
     "app_signin_view(text)", "app_signin_done(text)",
+    "app_github_begin(p_return_to text)", "app_github_finish(p_code text)",
 }  # fmt: skip
 
 
@@ -206,6 +207,14 @@ class Door(unittest.TestCase):
             (user,),
         )
         db.execute(
+            "insert into public.github_connections (user_id, github_id, login, token_secret) values (%s, 42, 'ada', %s)",
+            (user, vault_secret()),
+        )
+        db.execute(
+            "insert into public.github_signins (user_id, state, return_to, verifier) values (%s, %s, 'persona://github', %s)",
+            (user, uuid.uuid4().hex + uuid.uuid4().hex, uuid.uuid4().hex + uuid.uuid4().hex),
+        )
+        db.execute(
             "insert into public.google_signins"
             " (user_id, state, return_to, verifier, answered_at, link_code_hash, google_sub, scopes, token_secret)"
             " values (%s, %s, 'persona://google', %s, now(), repeat('0', 64), '1234567890', array['openid'], %s)",
@@ -360,6 +369,7 @@ class Door(unittest.TestCase):
                 "name": None,
                 "google": {"status": "not_connected"},
                 "bank": {"status": "not_connected"},
+                "github": {"status": "not_connected"},
                 "testing": False,
             },
         )
@@ -603,7 +613,7 @@ class Door(unittest.TestCase):
             (claimed["work"]["kind"], claimed["work"]["user_id"], claimed["work"]["dream_id"]), ("dream", user, dream[0][0])
         )
         # With no site there is no job to start, and the sites are closed as finished. To
-        # the person the dream is still open: its four reads wait.
+        # the person the dream is still open: its five reads wait.
         self.db.execute("set local role service_role")
         self.db.execute("select public.dream_finish(%s, 'finished')", (dream[0][0],))
         self.db.execute("reset role")
@@ -612,17 +622,17 @@ class Door(unittest.TestCase):
         self.assertEqual((state["status"], state["finished_at"]), ("open", None))
         self.assertEqual(
             state["reads"],
-            [{"name": name, "state": "waiting"} for name in ("calendar", "mail", "bank", "traits")],
+            [{"name": name, "state": "waiting"} for name in ("calendar", "mail", "bank", "github", "traits")],
         )
         # Each read is marked as it runs. The dream is finished when the last has ended.
-        for name, ok in (("calendar", True), ("mail", True), ("bank", False), ("traits", True)):
+        for name, ok in (("calendar", True), ("mail", True), ("bank", False), ("github", True), ("traits", True)):
             self.assertEqual(self.read("start", dream[0][0], name), {"start": True})
             self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
             self.read("end", dream[0][0], name, ok)
         state = self.call(user, "select public.app_state()")["dream"]
         self.assertEqual(state["status"], "finished")
         self.assertIsNotNone(state["finished_at"])
-        self.assertEqual([read["state"] for read in state["reads"]], ["done", "done", "failed", "done"])
+        self.assertEqual([read["state"] for read in state["reads"]], ["done", "done", "failed", "done", "done"])
 
     def read(self, step: str, dream: str, name: str, ok: bool | None = None) -> dict:
         """One of the pickup's three calls about a read, as the pipeline's own role."""
@@ -657,7 +667,7 @@ class Door(unittest.TestCase):
         # Its sites were done, and still it did not finish: the person ended it.
         self.assertEqual(state["status"], "stopped")
         self.assertEqual(self.one("select status from public.dreams where id = %s", dream), "stopped")
-        self.assertEqual([read["state"] for read in state["reads"]], ["done", "skipped", "skipped", "skipped"])
+        self.assertEqual([read["state"] for read in state["reads"]], ["done", "skipped", "skipped", "skipped", "skipped"])
         self.assertTrue(self.one("select skipped_at is not null from public.dreams where id = %s", dream))
         # The pickup is told the running read is not wanted, and the next ones do not start.
         self.assertEqual(self.read("wanted", dream, "mail"), {"wanted": False})
@@ -667,7 +677,7 @@ class Door(unittest.TestCase):
         self.assertEqual(self.read("end", dream, "mail", True), {"state": "skipped"})
         self.assertEqual(
             [read["state"] for read in self.call(user, "select public.app_state()")["dream"]["reads"]],
-            ["done", "skipped", "skipped", "skipped"],
+            ["done", "skipped", "skipped", "skipped", "skipped"],
         )
 
     def test_a_skip_before_the_reads_begin_starts_none_of_them(self):
@@ -682,7 +692,7 @@ class Door(unittest.TestCase):
         state = self.call(user, "select public.app_skip_dream()")["dream"]
         self.assertEqual(state["status"], "stopped")
         self.assertEqual({read["state"] for read in state["reads"]}, {"skipped"})
-        for name in ("calendar", "mail", "bank", "traits"):
+        for name in ("calendar", "mail", "bank", "github", "traits"):
             self.assertEqual(self.read("start", dream, name), {"start": False})
 
     def test_a_dream_that_stopped_on_its_own_still_gets_its_reads(self):
@@ -695,7 +705,7 @@ class Door(unittest.TestCase):
         self.db.execute("reset role")
         # Nobody skipped it: the accounts are read, and until then it is open to the person.
         self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
-        for name in ("calendar", "mail", "bank", "traits"):
+        for name in ("calendar", "mail", "bank", "github", "traits"):
             self.assertEqual(self.read("start", dream, name), {"start": True})
             self.read("end", dream, name, True)
         self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "stopped")
@@ -773,9 +783,9 @@ class Door(unittest.TestCase):
         # One dream so far, so everything from its start on is its own. Nothing read the
         # calendar and no trait was made: those two are null.
         self.assertEqual(
-            kept, {"calendar_events": None, "mail_purchases": 3, "bank_purchases": 1, "site_items": 1, "traits": None}
+            kept, {"calendar_events": None, "mail_purchases": 3, "bank_purchases": 1, "github_items": 0, "site_items": 1, "traits": None}
         )
-        for name in ("calendar", "mail", "bank", "traits"):
+        for name in ("calendar", "mail", "bank", "github", "traits"):
             self.read("start", first, name)
             self.read("end", first, name, True)
         self.db.execute("update public.dreams set created_at = now() - interval '1 minute' where id = %s", (self.picked_up(user),))
