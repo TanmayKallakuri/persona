@@ -377,6 +377,12 @@ class PurchasesPageTest(PersonaPageCase):
             "2 calendar events and 1 GitHub project over 2 months, Jan 2026 to Feb 2026",
         )
         self.assertEqual(self.line({"searches": 4}), "4 searches over 2 months, Jan 2026 to Feb 2026")  # stored before step O
+        # Titles from a viewing history stand apart from both.
+        self.assertEqual(self.line({"searches": 0, "purchases": 0, "watched": 5}), "5 titles watched over 2 months, Jan 2026 to Feb 2026")
+        self.assertEqual(
+            self.line({"searches": 0, "purchases": 1, "watched": 1}),
+            "1 purchase and 1 title watched over 2 months, Jan 2026 to Feb 2026",
+        )
 
     def test_2_the_three_buying_traits_draw_their_own_cards(self):
         cadence = {"orders": 4, "items": 7, "first": "2026-03-02", "last": "2026-04-12", "days_with_an_order": 3,

@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from persona import mail
+from persona import mail, traits
 from persona.config import Config
 from persona.dream_store import DreamStoreError
 from persona.mail import Mail, MailError, MailRun
@@ -461,6 +461,119 @@ class ReadOnceTest(World):
         self.assertEqual(self.run_read(limit=50).opened, run.opened)
 
 
+RIDE = """<h1>Thanks for riding, Sam</h1><table><tr><td>Total</td><td>$23.45</td></tr>
+<tr><td>Trip fare</td><td>$19.10</td></tr></table><p>You rode with Alexandra</p><p>Zoom Cabs</p>
+<p>ZoomXL 5.2 miles, 18 min</p><p>7:42 PM</p><p>12 Elm Street, Springfield</p><p>8:00 PM</p><p>Springfield Airport</p>"""
+MEAL = """<p>Order confirmed</p><p>Curry House</p><table><tr><td>Lamb Biryani</td><td>$14.00</td></tr>
+<tr><td>Garlic Naan</td><td>$4.00</td></tr><tr><td>Delivery fee</td><td>$2.99</td></tr></table><p>12 Elm Street</p>"""
+TICKET = """<p>You're going to the movies!</p><p>The Long Winter</p><p>Grand Cinema 12, Springfield</p>
+<table><tr><td>2 Adult tickets</td><td>$31.00</td></tr></table><p>Seats F7, F8</p>"""
+
+
+class KindsTest(World):
+    """A ride, a meal and a ticket say what they are in the name that is stored."""
+
+    def names(self, html: str, sender: str, kind: object, seller: object, items: list) -> list[dict]:
+        self.sent.clear()
+        self.mails["m1"] = message(html=html, sender=sender)
+        content = json.dumps({"order_date": None, "kind": kind, "seller": seller, "items": items})
+        self.model_reply.choices[0].message.content = content
+        self.last = self.run_read()
+        return [event for body in self.sent for event in body["events"]]
+
+    def test_of_a_ride_only_the_service_and_the_price_are_kept(self):
+        cabs = "Zoom Cabs <receipts@mail.zoomcabs.example>"
+        for named in ("ZoomXL", "12 Elm Street, Springfield", "You rode with Alexandra"):
+            (event,) = self.names(RIDE, cabs, "ride", "Zoom Cabs", [{"name": named, "quantity": 3, "price": "$19.10"}])
+            self.assertEqual(event["payload"], {"name": "ride with Zoom Cabs", "quantity": 1, "price": "$19.10", "kind": "ride", "seller": "Zoom Cabs"})
+            self.assertEqual((event["item_ref"], event["merchant"], event["occurred_at"]), ("m1:ride", "mail.zoomcabs.example", "2026-12-01T19:30:00Z"))
+        # One ride for a mail, whatever the model lists.
+        lines = [{"name": name, "quantity": 1, "price": None} for name in ("ZoomXL", "Trip fare", "Springfield Airport")]
+        self.assertEqual(len(self.names(RIDE, cabs, "ride", "Zoom Cabs", lines)), 1)
+        self.assertEqual((self.last.items_kept, self.last.items_dropped, self.last.kinds), (1, 2, {"ride": 1}))
+
+    def test_a_driver_or_a_place_is_no_service(self):
+        for seller, sender in (
+            ("Alexandra", "receipts@zoomcabs.example"), ("Springfield Airport", "receipts@zoomcabs.example"),
+            ("Other Cabs", "receipts@othercabs.example"), ("Zoom Cabs", "receipts@pay.example"), ("Zoom Cabs", "nobody"), (None, "receipts@zoomcabs.example"), (7, "x@y.example"),
+        ):  # fmt: skip
+            with self.subTest(seller=seller, sender=sender):
+                (event,) = self.names(RIDE, sender, "ride", seller, [{"name": "ZoomXL", "quantity": 1, "price": None}])
+                self.assertEqual((event["payload"]["name"], event["payload"]["seller"]), ("ride", None))
+                for private in ("Alexandra", "Elm", "Airport", "ZoomXL"):
+                    self.assertNotIn(private, json.dumps(event))
+
+    def test_a_meal_carries_its_restaurant_when_the_mail_shows_it(self):
+        dishes = [{"name": "Lamb Biryani", "quantity": 1, "price": "$14.00"}, {"name": "Garlic Naan", "quantity": 2, "price": "$4.00"}]
+        found = self.names(MEAL, "no-reply@bring.example", "meal", "Curry House", dishes)
+        self.assertEqual([event["payload"]["name"] for event in found], ["meal from Curry House: Lamb Biryani", "meal from Curry House: Garlic Naan"])
+        self.assertEqual((found[1]["payload"]["quantity"], found[1]["payload"]["price"], self.last.kinds), (2, "$4.00", {"meal": 1}))
+        for seller in ("Thai Garden", "", None, "x" * 61):
+            found = self.names(MEAL, "no-reply@bring.example", "meal", seller, dishes[:1])
+            self.assertEqual([event["payload"]["name"] for event in found], ["meal: Lamb Biryani"])
+
+    def test_the_trait_maker_can_name_the_restaurant_and_the_service_as_a_brand(self):
+        ride = self.names(RIDE, "receipts@zoomcabs.example", "ride", "Zoom Cabs", [{"name": "ZoomXL", "quantity": 1, "price": None}])
+        meal = self.names(MEAL, "no-reply@bring.example", "meal", "Curry House", [{"name": "Lamb Biryani", "quantity": 1, "price": None}])
+        items = [{"kind": "purchased", "words": event["payload"]["name"]} for event in ride + meal]
+        labels = traits.labels_from_reply({"labels": [
+            {"i": 0, "subject": "rides", "brand": "zoom cabs", "sensitive": False},
+            {"i": 1, "subject": "indian food", "brand": "curry house", "sensitive": False},
+        ]}, items)  # fmt: skip
+        self.assertEqual(labels.brands, {0: "zoom cabs", 1: "curry house"})
+
+    def test_a_ticket_carries_its_title_and_never_the_cinema(self):
+        (event,) = self.names(TICKET, "tickets@films.example", "ticket", "Grand Cinema 12, Springfield", [{"name": "The Long Winter", "quantity": 2, "price": "$31.00"}])
+        self.assertEqual(event["payload"], {"name": "ticket: The Long Winter", "quantity": 2, "price": "$31.00", "kind": "ticket", "seller": None})
+
+    def test_the_kind_changes_no_other_check(self):
+        # A name the mail does not show is not kept, and with no item there is no event.
+        for kind in ("ride", "meal", "ticket"):
+            self.assertEqual(self.names(MEAL, "a@b.example", kind, "Curry House", [{"name": "Pizza", "quantity": 1, "price": None}]), [])
+            self.assertEqual(self.names(MEAL, "a@b.example", kind, "Curry House", []), [])
+        # Anything else is stored as it always was, with the same key.
+        plain = self.names(MEAL, "a@b.example", "other", "Curry House", [{"name": "Garlic Naan", "quantity": 1, "price": None}])
+        for kind in (None, "hotel", ["ride"], {}):
+            self.assertEqual(self.names(MEAL, "a@b.example", kind, "Curry House", [{"name": "Garlic Naan", "quantity": 1, "price": None}]), plain)
+        self.assertEqual(plain[0]["payload"], {"name": "Garlic Naan", "quantity": 1, "price": None})
+        self.assertEqual(self.last.kinds, {})
+
+    def test_the_extractor_is_asked_for_the_kind_and_the_seller(self):
+        schemas = []
+
+        def caller(model_id, messages, schema, schema_name):
+            schemas.append(schema)
+            return self.model_reply
+
+        mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, caller, today=TODAY, get=self.get, post=self.post, send=self.send)
+        self.assertEqual(schemas, [mail.MAIL_SCHEMA])
+        self.assertEqual(mail.MAIL_SCHEMA["required"], ["order_date", "kind", "seller", "items"])
+        self.assertEqual(mail.MAIL_SCHEMA["properties"]["kind"]["enum"], ["ride", "meal", "ticket", "other"])
+        self.assertNotIn("kind", mail.extract.ORDER_ITEMS_SCHEMA["properties"])
+
+
+class BacklogTest(World):
+    def test_each_run_goes_on_with_the_older_mails(self):
+        self.listed = [f"m{number}" for number in range(1, 8)]  # newest first
+        self.mails = {found: message(found) for found in self.listed}
+        known: set[str] = set()
+        seen = []
+        for _ in range(4):
+            self.gets.clear()
+            run = self.run_read(limit=3, known=set(known), mark=known.update)
+            seen.append(([path.lstrip("/") for _, path, _ in self.gets if path], run.listed, run.known, run.waiting))
+        self.assertEqual(seen, [
+            (["m1", "m2", "m3"], 7, 0, 4), (["m4", "m5", "m6"], 7, 3, 1), (["m7"], 7, 6, 0), ([], 7, 7, 0),
+        ])  # fmt: skip
+        # A new mail comes before the old ones that wait.
+        known.discard("m6")
+        self.listed.insert(0, "m9")
+        self.mails["m9"] = message("m9")
+        self.gets.clear()
+        run = self.run_read(limit=1, known=known)
+        self.assertEqual(([path for _, path, _ in self.gets if path], run.waiting), (["/m9"], 1))
+
+
 class ReadPurchasesTest(World):
     def test_a_receipt_becomes_events_from_the_mails_own_lines(self):
         run = self.run_read()
@@ -489,7 +602,7 @@ class ReadPurchasesTest(World):
         self.mails["m2"] = message("m2")
         self.run_read(limit=10)
         self.assertEqual(self.posts, [(GOOGLE, TOKEN, {"op": "access_token", "user_id": USER})])
-        self.assertEqual(self.gets[0], (ACCESS, "", [("q", "category:purchases newer_than:1y -from:chase.com"), ("maxResults", "10"), ("fields", "messages(id),nextPageToken")]))
+        self.assertEqual(self.gets[0], (ACCESS, "", [("q", "category:purchases newer_than:1y -from:chase.com"), ("maxResults", "500"), ("fields", "messages(id),nextPageToken")]))
         self.assertEqual([call[1] for call in self.gets[1:]], ["/m1", "/m2"])
         for call in self.gets[1:]:
             self.assertEqual(call[2], [("format", "full"), ("fields", "id,internalDate,payload")])
@@ -658,6 +771,9 @@ class ScriptTest(unittest.TestCase):
             "300 new events stored. Model calls that failed: 2. Mails not stored: 1.",
             "Cost of this run: $0.43.",
         ])  # fmt: skip
+        _, printed, _ = self.run_script(["--user", USER], MailRun(listed=900, known=150, waiting=600, kinds={"ticket": 2, "ride": 31}))
+        self.assertIn("600 older mails are left for the next runs.", printed)
+        self.assertIn("Of those mails: ride 31, meal 0, ticket 2.", printed)
         _, printed, calls = self.run_script(["--user", USER, "--limit", "20"], MailRun(cap_reached=True))
         self.assertEqual((calls[0][4], printed[-1]), (20, "The day's spend cap was reached: the run stopped there."))
 

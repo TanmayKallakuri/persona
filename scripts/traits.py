@@ -283,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         for kind, source in OTHER_SOURCES.items():
             behind = [trait["value"] for trait in traits if kind in trait["value"]]
             if behind:
-                rest = {"searches", "purchases", *OTHER_SOURCES} - {kind}
+                rest = {"searches", "purchases", "watched", *OTHER_SOURCES} - {kind}
                 both = sum(1 for value in behind if any(value.get(key) for key in rest))
                 print(f"Interests with {source} behind them: {len(behind)}, {both} of them with something else too")
         # An empty list is still published: the new set replaces the old.

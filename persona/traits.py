@@ -75,6 +75,11 @@ OTHER_KINDS = {"calendar": CALENDAR_MESSAGE, "github": GITHUB_MESSAGE}
 
 SUBJECTS_MESSAGE = "Subjects already used for this person. Reuse one when it fits: "
 
+# How the words of a title from a history file begin (persona/collectors/history.py). The
+# message below is sent only with such a line, so every other call stays as it was.
+WATCHED = "watched on "
+WATCHED_MESSAGE = f"""A line that starts with "viewed: {WATCHED}" is not about shopping. After the name of the service comes the title of a film or a series the person watched. Its subject is the genre or the field of that title, such as "crime dramas", "baking shows" or "space documentaries", and never the title itself. When you do not know the title and its words do not say, its subject is "films and series". Its brand is null."""
+
 SCHEMA_NAME = "shopping_labels"
 LABELS_SCHEMA = {
     "type": "object",
@@ -155,8 +160,15 @@ def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
         messages.append(
             {"role": "system", "content": SUBJECTS_MESSAGE + "; ".join(shown[:MAX_SUBJECTS_SHOWN])}
         )
+    if any(_watched(item) for item in items):  # what a watched title is
+        messages.append({"role": "system", "content": WATCHED_MESSAGE})
     messages.append({"role": "user", "content": "\n".join(lines)})
     return messages
+
+
+def _watched(item: object) -> bool:
+    """A film or a series from a history file: an item looked at whose words say so."""
+    return isinstance(item, dict) and item.get("kind") == "viewed" and _words(item).startswith(WATCHED)
 
 
 def most_used(counts: dict[str, int]) -> list[str]:
@@ -221,6 +233,8 @@ def labels_from_reply(reply: object, items: list) -> Labels:
         if _other(items[i]):
             continue  # a name in a calendar title or a project is no brand the person shops for
         brand = clean_label(entry.get("brand"))
+        if _watched(items[i]):
+            brand = None  # the service and a title are no brand the person shops for
         if brand is not None and len(brand) <= MAX_BRAND_CHARS and _brand_in(brand, _words(items[i])):
             labels.brands[i] = brand
     labels.not_labelled = set(range(len(items))) - set(labels.subjects) - labels.sensitive
@@ -285,6 +299,11 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
         sittings = _sittings(items, members)
         if sittings is not None:
             value["sittings"] = sittings
+        titles = [_words(items[i]) for i in members if _watched(items[i])]
+        if titles:
+            # Counted apart and each title once: one watched in three months is three items.
+            value["searches"] -= len(titles)
+            value["watched"] = len(set(titles))
         if value["slots"]:
             # The largest count. On a tie, the name that comes first in the alphabet.
             value["busiest_slot"] = min(value["slots"], key=lambda slot: (-value["slots"][slot], slot))
