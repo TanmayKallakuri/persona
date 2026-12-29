@@ -439,6 +439,71 @@ def bought(order_date, name, quantity, price) -> dict:
     return {"order_date": order_date, "name": name, "quantity": quantity, "price": price}
 
 
+class OrderInLinesTest(unittest.TestCase):
+    """One order's page with no table: each value on a line of its own, as on Target."""
+
+    PAGE = """Orders
+Order details
+Placed at 3:15 PM on Dec 5, 2026
+Desk Lamp
+$30.00 unit price
+Qty 1
+Sold by Example Lamps
+Arrived
+9:05 AM on Dec 7, 2026
+Phone Case
+$12.50 unit price
+Qty 2
+View invoice
+$59.13
+Subtotal
+$55.00
+Tax
+$4.13
+Total
+$59.13
+"""
+    BOTH = [item("Desk Lamp", 1, "$30.00"), item("Phone Case", 2, "$12.50 unit price")]
+
+    def read(self, items, page=PAGE, order_date="Dec 5, 2026"):
+        return read(reply(items, order_date), page)
+
+    def test_each_product_is_kept_with_the_orders_date_and_its_own_price(self):
+        for order_date in ("Dec 5, 2026", "Placed at 3:15 PM on Dec 5, 2026"):
+            extraction = self.read(self.BOTH, order_date=order_date)
+            self.assertEqual((extraction.items_kept, extraction.items_dropped, extraction.outcome), (2, 0, "purchases_accepted"))
+            self.assertEqual(
+                [(e["occurred_at"][:10], *e["payload"].values()) for e in extraction.events],
+                [("2026-12-05", "Desk Lamp", 1, "$30.00"), ("2026-12-05", "Phone Case", 2, "$12.50")],
+            )
+            self.assertEqual({e["raw_ref"] for e in extraction.events}, {PAGE_URL})
+
+    def test_a_value_that_is_not_the_products_own_drops_it(self):
+        for wrong in (
+            item("Desk Lamp", 1, "$12.50 unit price"),  # another product's price
+            item("Desk Lamp", 1, "$59.13"),  # the order's total
+            item("Desk Lamp", 2, "$30.00"),  # another product's quantity
+            item("Subtotal", 1, "$55.00"),  # a sum has no quantity
+            item("View invoice", 1, "$59.13"),
+            item("Not On The Page", 1, "$30.00"),
+            item("Desk Lamp", 1, None),
+            "Desk Lamp",
+        ):
+            extraction = self.read([wrong])
+            self.assertEqual((extraction.events, extraction.items_dropped), ([], 1), wrong)
+
+    def test_a_product_the_reply_left_out_gives_its_price_to_nobody(self):
+        page = "Placed on Dec 5, 2026\nDesk Lamp\nPhone Case\n$12.50\nQty 1\n"
+        self.assertEqual(self.read([item("Desk Lamp", 1, "$12.50")], page).events, [])
+
+    def test_a_name_is_kept_once(self):
+        self.assertEqual(self.read([self.BOTH[0]] * 2).items_kept, 1)
+
+    def test_two_dates_in_the_replys_date_are_no_date(self):
+        page = self.PAGE + "Dec 5, 2026 to Dec 7, 2026\n"
+        self.assertEqual(self.read(self.BOTH, page, "Dec 5, 2026 to Dec 7, 2026").events, [])
+
+
 class HistoryTest(unittest.TestCase):
     """A purchase history: many orders on one page, each product with its own order's values."""
 

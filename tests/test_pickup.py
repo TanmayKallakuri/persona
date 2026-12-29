@@ -16,6 +16,7 @@ from unittest import mock
 from persona import pickup as pickup_module
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
+from persona.guards import host_of
 from persona.login_store import (
     LOGINS_FROM,
     EnvLoginStore,
@@ -26,7 +27,7 @@ from persona.login_store import (
     login_variables,
 )
 from persona.logins import machine_logins, ready_sites
-from persona.mapping import SIGNIN_PAGES
+from persona.mapping import SIGNIN_PAGES, SITES
 from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
@@ -43,6 +44,7 @@ from persona.pickup import (
     run_pickup,
     run_script,
 )
+from persona.signin import on_site
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -1301,6 +1303,11 @@ class PickupScriptTest(unittest.TestCase):
         self.assertIn(person_site, self.script.sites_to_sign_in(Logins(), out=lines.append))
         self.assertNotIn(person_site, looked)
         self.assertTrue(looked)  # the other sites are looked up as before
+
+    def test_both_addresses_of_such_a_site_are_on_the_sites_own_host(self):
+        for site, addresses in SIGNIN_PAGES.items():
+            for address in addresses:
+                self.assertTrue(on_site(address, host_of(SITES[site])), (site, address))
 
     def test_a_welcome_for_such_a_site_is_given_no_login_of_this_machine(self):
         person_site = sorted(SIGNIN_PAGES)[0]
