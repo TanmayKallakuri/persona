@@ -75,16 +75,19 @@ class FakeTab:
     def __init__(self, case, moves: bool = True, raises: bool = False) -> None:
         self.case, self.moves, self.raises = case, moves, raises
         self.url = LOGIN.check_url  # where a confirmed sign-in leaves the tab
-        self.context = SimpleNamespace(
-            pages=[self], cookies=lambda: list(self.cookies), clear_cookies=self.clear_cookies
-        )
+        self.context = SimpleNamespace(pages=[self], new_cdp_session=lambda page: self)
         self.cookies: list[dict] = []
+        self.late: list[dict] = []  # set by an answer that comes after the first deletes
         self.deletes = True  # whether the browser deletes a cookie it is told to
 
-    def clear_cookies(self, domain):
+    def send(self, method, named=None):
+        if method == "Network.getAllCookies":
+            return {"cookies": [dict(cookie) for cookie in self.cookies]}
+        self.case.assertEqual(method, "Network.deleteCookies")
         self.case.events.append("cookie deleted")
         if self.deletes:
-            self.cookies = [cookie for cookie in self.cookies if cookie["domain"] != domain]
+            self.cookies.remove(named)
+        self.cookies, self.late = [*self.cookies, *self.late], []
 
     def goto(self, address):
         self.case.events.append(f"tab sent to {address}")
@@ -908,10 +911,11 @@ class WelcomeTest(WelcomeCase):
         ]
         others = [
             {"name": "s", "domain": ".ads.example"},
+            {"name": "s", "domain": ".ads.example", "partitionKey": {"topLevelSite": "made-up"}},
             {"name": "s", "domain": f"other.{SITE_HOST}"},  # a host nobody approved
             {"name": "s", "domain": f"not{SITE_HOST}"},
         ]
-        self.tab.cookies = [*others, *site]
+        self.tab.cookies, self.tab.late = [*others, *site], [{"name": "late", "domain": ".ads.example"}]
         self.assertEqual(self.person_welcome(), 0)
         self.assertEqual(self.tab.cookies, site)
         self.assertLess(self.events.index("tab sent to about:blank"), self.events.index("cookie deleted"))

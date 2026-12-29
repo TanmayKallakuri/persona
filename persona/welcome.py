@@ -61,6 +61,9 @@ _CODE = re.compile(r"[a-z0-9_]{1,40}")
 # After the tab is moved off the site, the browser needs a few seconds to write the tab's
 # new place into its profile. A save made sooner can keep the tab on the site's page.
 SETTLE_SECONDS = 6.0
+# How often the cookies are looked at, this far apart, until only the site's are left.
+COOKIE_LOOKS = 6
+COOKIE_LOOK_SECONDS = 1.0
 # The save restarts the browser with the tabs the profile now holds. The welcome looks at
 # them once, and then this many more times, this far apart.
 RESTORE_LOOKS = 5
@@ -84,18 +87,25 @@ def _of_site(domain: str, hosts: list[str]) -> bool:
     return covered(name, hosts) or any(f".{host.removeprefix('*.')}".endswith(f".{name}") for host in hosts)
 
 
-def only_the_sites_cookies(page, hosts: list[str]) -> bool:
+def only_the_sites_cookies(page, hosts: list[str], wait: Callable[[float], Any]) -> bool:
     """Delete every cookie that belongs to no approved host, and say whether only the
     site's are left. The browser a person signs in with has no host list, so other hosts
-    left theirs. A dream reaches the approved hosts alone and has no use for them."""
+    left theirs. A dream reaches the approved hosts alone and has no use for them. An answer
+    still on its way when the page was left can set one again, so it looks a few times."""
     try:
-        context = page.context
-        for domain in {cookie["domain"] for cookie in context.cookies()}:
-            if not _of_site(domain, hosts):
-                context.clear_cookies(domain=domain)
-        return all(_of_site(cookie["domain"], hosts) for cookie in context.cookies())
+        browser = page.context.new_cdp_session(page)
+        for _ in range(COOKIE_LOOKS):
+            held = browser.send("Network.getAllCookies")["cookies"]
+            others = [cookie for cookie in held if not _of_site(cookie["domain"], hosts)]
+            if not others:
+                return True
+            for cookie in others:
+                named = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
+                browser.send("Network.deleteCookies", named)
+            wait(COOKIE_LOOK_SECONDS)
     except Exception:
-        return False
+        pass
+    return False
 
 
 def left_the_site(
@@ -110,7 +120,7 @@ def left_the_site(
         page.goto(BLANK_PAGE)
         if web_page_open(page):
             return False
-        if hosts is not None and not only_the_sites_cookies(page, hosts):
+        if hosts is not None and not only_the_sites_cookies(page, hosts, wait):
             return False
         wait(settle_seconds)
         return not web_page_open(page)

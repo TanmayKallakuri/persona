@@ -514,7 +514,7 @@ class KeptCookiesTest(BrowserCase):
                 {**cookie, "domain": f"in-a-frame.{OTHER}", "sameSite": "None", "partitionKey": f"https://{HOST}"},
             ]
         )
-        self.assertIs(only_the_sites_cookies(page, [f"www.{HOST}"]), True)
+        self.assertIs(only_the_sites_cookies(page, [f"www.{HOST}"], lambda seconds: None), True)
         left = {(one["domain"], one["value"], one["httpOnly"]) for one in page.context.cookies()}
         self.assertEqual(left, {(f".{HOST}", "made-up", True), (f"www.{HOST}", "made-up", False)})
 
