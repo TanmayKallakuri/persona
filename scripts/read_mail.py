@@ -90,6 +90,8 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         out(f"The mail was not read: {error.reason} ({error.status}).")
         return 1
     out(f"Mail read with {model.id}: {run.listed} purchase mails listed, {run.known} read before and not opened, {run.opened} read.")
+    if run.jobs_listed:
+        out(f"Job mails of LinkedIn and Indeed: {run.jobs_listed} listed, {run.job_mails} read, of which applications {run.jobs.get('applied', 0)} and job alerts {run.jobs.get('alert', 0)}.")
     if run.waiting:
         out(f"{run.waiting} older mails are left for the next runs.")
     out(f"Not shown to the model: {run.sign_in} about signing in, {run.unreadable} that could not be read.")
