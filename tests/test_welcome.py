@@ -893,7 +893,7 @@ class WelcomeTest(WelcomeCase):
     def fresh_browser(self, found=SIGNED_IN, healthy=True, blank=True, error=None):
         """The browser that looks at the session that was just kept, and what it finds."""
         tab = SimpleNamespace(url="about:blank" if blank else PERSON_PAGES[1])
-        blocked = SimpleNamespace(healthy=lambda: healthy)
+        blocked = SimpleNamespace(healthy=lambda: healthy, refused=[], refused_count=0)
 
         def look(page, address, host):
             self.events.append("kept session looked at")
