@@ -3,11 +3,11 @@
     python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 
 In order: the notes the chat kept are made events, every page of the notes, searches,
-purchases and calendar titles is read, those with no stored label are labelled in chunks
-by a model and each chunk's labels are stored, the same model is asked once which
-subjects one broader interest explains, code makes the subject and brand traits, and one
-publish counts the behaviour and buying traits and stores them all. It prints counts only:
-never a note, a search, an item, a title, a subject or a brand.
+purchases, calendar titles and GitHub projects is read, those with no stored label are
+labelled in chunks by a model and each chunk's labels are stored, the same model is asked
+once which subjects one broader interest explains, code makes the subject and brand traits,
+and one publish counts the behaviour and buying traits and stores them all. It prints counts
+only: never a note, a search, an item, a title, a project, a subject or a brand.
 """
 
 from __future__ import annotations
@@ -40,6 +40,8 @@ from persona.traits import (
     traits_from_labels,
 )
 
+# The kinds of item that are counted apart, each with its source as the printed lines name it.
+OTHER_SOURCES = {"calendar": "the calendar", "github": "GitHub"}
 STORED_AT_ONCE = 200  # how many labels the backend takes in one call
 # How long one call may take. A reply holds a label for each of up to 40 items, and no worker
 # waits for it. Three such calls fit in the time the pickup gives this script.
@@ -222,9 +224,10 @@ def main(argv: list[str] | None = None) -> int:
             f"Read: {len(items) - bought} searches and {bought} purchases, "
             f"already labelled: {len(items) - len(to_label)}"
         )
-        did = sum(1 for item in items if item.get("kind") == "calendar")
-        if did:
-            print(f"Of the {len(items) - bought}, from the calendar: {did}")
+        for kind, source in OTHER_SOURCES.items():
+            apart = sum(1 for item in items if item.get("kind") == kind)
+            if apart:
+                print(f"Of the {len(items) - bought}, from {source}: {apart}")
 
         calls = labelled_now = sensitive_now = unknown_now = 0
         tokens_in = tokens_out = 0
@@ -278,10 +281,12 @@ def main(argv: list[str] | None = None) -> int:
         traits = traits_from_labels(items, labels)
         interests = sum(1 for trait in traits if trait["kind"] == "interest")
         print(f"Subject traits: {interests}, brand traits: {len(traits) - interests}")
-        lived = [trait["value"] for trait in traits if "calendar" in trait["value"]]
-        if lived:
-            both = sum(1 for value in lived if value["searches"] or value["purchases"])
-            print(f"Interests with the calendar behind them: {len(lived)}, {both} of them with something else too")
+        for kind, source in OTHER_SOURCES.items():
+            behind = [trait["value"] for trait in traits if kind in trait["value"]]
+            if behind:
+                rest = {"searches", "purchases", "watched", *OTHER_SOURCES} - {kind}
+                both = sum(1 for value in behind if any(value.get(key) for key in rest))
+                print(f"Interests with {source} behind them: {len(behind)}, {both} of them with something else too")
         # An empty list is still published: the new set replaces the old.
         published = store.publish(args.user, args.tz, maker, version, traits)
         print(

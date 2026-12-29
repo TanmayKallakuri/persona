@@ -371,6 +371,11 @@ class PurchasesPageTest(PersonaPageCase):
         )
         self.assertEqual(self.line({"searches": 0, "purchases": 1}), "1 purchase over 2 months, Jan 2026 to Feb 2026")
         self.assertEqual(self.line({"searches": 4, "purchases": 0}), "4 searches over 2 months, Jan 2026 to Feb 2026")
+        # Steps CB and GH: what the person did, and their projects on GitHub, are no searches.
+        self.assertEqual(
+            self.line({"searches": 0, "purchases": 0, "calendar": 2, "github": 1}),
+            "2 calendar events and 1 GitHub project over 2 months, Jan 2026 to Feb 2026",
+        )
         self.assertEqual(self.line({"searches": 4}), "4 searches over 2 months, Jan 2026 to Feb 2026")  # stored before step O
         # Titles from a viewing history stand apart from both.
         self.assertEqual(self.line({"searches": 0, "purchases": 0, "watched": 5}), "5 titles watched over 2 months, Jan 2026 to Feb 2026")
