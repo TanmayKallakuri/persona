@@ -342,6 +342,7 @@ The extractor says in the same reply as the purchases what a purchase history sh
 - A product the page says was cancelled: in its row, on a line below it, or under a heading. When the line can be about either of two products and the reply lists both, both are dropped, because the page does not show which one was bought.
 - A product under a heading that recommends ("Recommended for you", "You may also like", "Customers also bought").
 - A purchase dated with another day than the page's own order date ("Placed on", "Ordered", "Order date"), such as the day of delivery. A page that puts no such words to any date is read as before.
+- A line that only names a sum ("Subtotal", "Order total"), and on an order's page with no table whatever has no quantity.
 
 The words are English ones. A page in other words rests on the extractor's reading.
 

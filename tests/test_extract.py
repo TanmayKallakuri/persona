@@ -574,6 +574,19 @@ class NotBoughtTest(unittest.TestCase):
                 self.assertEqual(self.kept(page + self.LAMP, [0], address=address), ["Desk"], heading)  # bought, and shown again
             self.assertEqual(self.kept(f"{self.ROWS}{heading}\nPhone Case 6.1 inch\t2\t$12.50\n"), ["Desk"], heading)
 
+    def test_a_sum_with_no_quantity_is_no_purchase(self):
+        sums = ("Subtotal", "Subtotal (2 items)", "Order total", "Total:")
+        lines = self.TOP + self.LAMP + "".join(f"{name}\n$30.00\n" for name in sums)
+        rows = self.ROWS + "".join(f"{name}\t$30.00\n" for name in sums)
+        for page, address in itertools.product((lines, rows), (PAGE_URL, HISTORY)):
+            items = [bought("Dec 5, 2026", "Desk Lamp", 1, "$30.00"), *(bought("Dec 5, 2026", name, None, "$30.00") for name in sums)]
+            extraction = events_from_reply(json.dumps({"order_date": "Dec 5, 2026", "items": items}), page, address, TODAY)
+            self.assertEqual([event["payload"]["name"] for event in extraction.events], ["Desk Lamp"], (page, address))
+            self.assertEqual(extraction.items_dropped, len(sums))
+        page = "Order placed Dec 5, 2026\nColgate Total\n$4.00\n"  # a product whose name ends so
+        reply_text = json.dumps({"items": [bought("Dec 5, 2026", "Colgate Total", None, "$4.00")]})
+        self.assertEqual(events_from_reply(reply_text, page, HISTORY, TODAY).items_kept, 1)
+
     def test_a_delivery_date_is_not_the_order_date_when_the_page_shows_that(self):
         for top in (
             "Placed at 3:15 PM on Dec 5, 2026\nDelivered on Dec 7, 2026\n", "Ordered Dec 5, 2026, delivered Dec 7, 2026\n",

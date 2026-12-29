@@ -223,6 +223,7 @@ _RECOMMENDED = re.compile(
     r"\brecommend(?:ed|ations?)\b|\bsuggested for you\b|\b(?:may|might) (?:also )?like\b|\balso (?:bought|viewed|like)\b",
     re.IGNORECASE,
 )
+_SUM = re.compile(r"(?:(?:order|grand|estimated|items?) )?(?:sub[- ]?)?total(?: ?\(.*\))?:?", re.IGNORECASE)  # no product's name
 _WHOLE = re.compile(r"\b(?:order|status)\b", re.IGNORECASE)  # a line that speaks of the order
 _OTHER_STATE = re.compile(r"\b(?:delivered|shipped|picked up|arriv(?:ed|es|ing)|ready|processing|preparing)\b", re.IGNORECASE)
 _COUNT = re.compile(r"\W*(?:[^\W\d]+\W*)?[1-9][0-9]{0,2}\W*(?:[^\W\d]+\W*)?")  # "Qty: 2", "2 items"
@@ -463,8 +464,9 @@ def _purchase_in_lines(
     item: object, names: set[str], lines: list[list[str]], ordered: date, today: date, left_out: set[int]
 ) -> tuple[str, str] | None:
     """The page's own name and price for one item of one order's page that has no table:
-    the check of a purchase history, with the order's date standing for every line."""
-    if not isinstance(item, dict):
+    the check of a purchase history, with the order's date standing for every line. What
+    has no quantity, such as a sum, is no purchase there."""
+    if not isinstance(item, dict) or item.get("quantity") is None:
         return None
     days = [{ordered}, *(set() for _ in lines[1:])]
     listed = _listed_purchase({**item, "order_date": ordered.isoformat()}, names, lines, days, today, left_out)
@@ -546,7 +548,7 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
             cells, day = _purchase_in_lines(item, names, lines, found, today, left_out), found
         else:
             cells, day = _cells_for(item, lines, used), found
-        if cells is None or len(cells[0]) > MAX_NAME_CHARS:
+        if cells is None or len(cells[0]) > MAX_NAME_CHARS or _SUM.fullmatch(cells[0]):
             continue
         name, price = cells
         page = f"{address}#{day.isoformat()}" if history else address  # stands for one order
