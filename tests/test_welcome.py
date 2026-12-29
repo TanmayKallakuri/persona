@@ -313,9 +313,10 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
-    def person_signin(self, page, signin_url, check_url, site_host, view):
+    def person_signin(self, page, signin_url, check_url, site_host, view, hosts):
         """The made-up sign-in by the person: it uses the door the way the real one does."""
         self.assertIs(page, self.tab)
+        self.assertEqual(hosts, HOSTS)
         self.assertEqual((signin_url, check_url, site_host), (*PERSON_PAGES, SITE_HOST))
         self.events.append("person's sign-in")
         view.open()
@@ -1006,7 +1007,7 @@ class WelcomeTest(WelcomeCase):
             self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
 
     def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
-        def dropping(page, signin_url, check_url, site_host, view):
+        def dropping(page, signin_url, check_url, site_host, view, hosts):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
 
         with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):

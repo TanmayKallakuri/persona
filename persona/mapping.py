@@ -25,6 +25,7 @@ SITES = {
     # address is on the host the site signs in on and keeps its account pages on.
     "bestbuy": "https://www.bestbuy.com/",
     "target": "https://www.target.com/",
+    "primevideo": "https://www.primevideo.com/",
 }
 
 # The sites a person signs in to themselves (step BS). The welcome opens the site's own
@@ -37,7 +38,11 @@ SIGNIN_PAGES = {
     "bestbuy": ("https://www.bestbuy.com/identity/global/signin", "https://www.bestbuy.com/purchasehistory/purchases"),
     # Target's sign-in page opens only for a visitor its order list sent there.
     "target": ("https://www.target.com/orders", "https://www.target.com/orders"),
-}
+    # The watch history sends a visitor who is not signed in to Amazon's sign-in page.
+    "primevideo": (
+        "https://www.primevideo.com/settings/watch-history", "https://www.primevideo.com/settings/watch-history",
+    ),
+}  # fmt: skip
 
 ROLE = "site_mapper"
 

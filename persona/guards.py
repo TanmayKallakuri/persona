@@ -233,6 +233,18 @@ def allowed_hosts_ok(hosts: object) -> bool:
     return True
 
 
+def covered(host: str, allowed: list[str]) -> bool:
+    """Whether the list covers a host. "*.a.example" covers the names under a.example and
+    not a.example itself."""
+    for entry in allowed:
+        if entry.startswith("*."):
+            if host.endswith(entry[1:]) and len(host) > len(entry) - 1:
+                return True
+        elif host == entry:
+            return True
+    return False
+
+
 # Last path segments that name a list of what a person bought. The name approves nothing.
 HISTORY_SEGMENTS = frozenset({"purchases", "purchasehistory", "purchase-history", "purchase_history"})
 

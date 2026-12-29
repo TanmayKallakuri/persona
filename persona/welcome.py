@@ -41,7 +41,7 @@ from persona.browser import (
 from persona.account_name import read_account_name
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
-from persona.guards import allowed_hosts_ok, host_of
+from persona.guards import allowed_hosts_ok, covered, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import SIGNIN_PAGES, SITES
 from persona.profile_read import check_kept_session
@@ -78,15 +78,10 @@ def _code(value: object) -> str:
 
 
 def _of_site(domain: str, hosts: list[str]) -> bool:
-    """Whether a browser would send a cookie of this domain to one of the approved hosts."""
-    domain = domain.lstrip(".").lower()
-    for host in hosts:
-        name = host.removeprefix("*.")
-        if name == domain or name.endswith(f".{domain}"):
-            return True
-        if host != name and domain.endswith(f".{name}"):
-            return True
-    return False
+    """Whether a browser would send a cookie of this domain to one of the approved hosts:
+    the domain is one of them or stands above one."""
+    name = domain.lstrip(".").lower()
+    return covered(name, hosts) or any(f".{host.removeprefix('*.')}".endswith(f".{name}") for host in hosts)
 
 
 def only_the_sites_cookies(page, hosts: list[str]) -> bool:
@@ -247,6 +242,7 @@ def run_welcome(
                                     done=lambda: store.signin_view_done(connection_id),
                                     close=lambda: store.signin_view_close(connection_id),
                                 ),
+                                hosts,
                             )  # fmt: skip
                         else:
                             signed = signin(
