@@ -476,33 +476,33 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(self.pickup(endpoint, reads=READS), 0)
         self.assertEqual(
             self.names(),
-            ["welcome.py", "dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "traits.py"],
+            ["welcome.py", "dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "read_github.py", "traits.py"],
         )
         reads = self.runs[2:]
         self.assertEqual(
             [run["command"][2:] for run in reads],
-            [["--user", USER]] * 3 + [["--user", USER, "--tz", "America/Los_Angeles"]],
+            [["--user", USER]] * 4 + [["--user", USER, "--tz", "America/Los_Angeles"]],
         )
-        self.assertEqual([run["seconds"] for run in reads], [5 * 60, 25 * 60, 5 * 60, 15 * 60])
+        self.assertEqual([run["seconds"] for run in reads], [5 * 60, 25 * 60, 5 * 60, 3 * 60, 15 * 60])
         for run in reads:  # what a dream is given: no proxy variable and no part of a login
             self.assertNotIn("HTTPS_PROXY", run["env"])
             self.assertNotIn(PASSWORD, run["env"].values())
-        self.assertEqual(self.lines[-1], "Reads run after dreams: 4. Not ended well: 0.")
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 5. Not ended well: 0.")
         # Each read is marked before it runs and after, by its name, for the dream. The
         # welcome and the dream itself are not reads: nothing asks about them.
         self.assertEqual(
             [mark for mark in endpoint.marks if mark[0] != "wanted"],
-            [step for name in ("calendar", "mail", "bank", "traits") for step in (("start", DREAM, name), ("end", DREAM, name, True))],
+            [step for name in ("calendar", "mail", "bank", "github", "traits") for step in (("start", DREAM, name), ("end", DREAM, name, True))],
         )
-        self.assertEqual([run["wanted"] is not None for run in self.runs], [False, False, True, True, True, True])
+        self.assertEqual([run["wanted"] is not None for run in self.runs], [False, False, True, True, True, True, True])
 
     def test_a_dream_the_person_skipped_gets_none_of_its_reads(self):
         endpoint = Endpoint(A_DREAM)
         endpoint.skipped_from = "calendar"
         self.assertEqual(self.pickup(endpoint, reads=READS), 0)
         self.assertEqual(self.names(), ["dream.py"])
-        self.assertEqual([mark[0] for mark in endpoint.marks], ["start"] * 4)  # nothing ran, so nothing ended
-        for name in ("calendar read", "mail read", "bank read", "traits run"):
+        self.assertEqual([mark[0] for mark in endpoint.marks], ["start"] * 5)  # nothing ran, so nothing ended
+        for name in ("calendar read", "mail read", "bank read", "GitHub read", "traits run"):
             self.assertIn(f"The {name} is not run: the dream was skipped.", self.lines)
         self.assertNotIn("Reads run after dreams", "\n".join(self.lines))
 
@@ -528,8 +528,8 @@ class PickupTest(unittest.TestCase):
         endpoint = Endpoint(A_DREAM)
         endpoint.broken = {"start"}
         self.pickup(endpoint, reads=READS)
-        self.assertEqual(len(self.runs), 5)
-        self.assertEqual([run["wanted"] for run in self.runs], [None] * 5)
+        self.assertEqual(len(self.runs), 6)
+        self.assertEqual([run["wanted"] for run in self.runs], [None] * 6)
         self.assertEqual({mark[0] for mark in endpoint.marks}, {"start"})  # no end for a read that was never marked
         self.assertIn("The mail read's start could not be marked (the dream endpoint replied 503). It runs unmarked.", self.lines)
 
@@ -537,9 +537,9 @@ class PickupTest(unittest.TestCase):
         endpoint = Endpoint(A_DREAM)
         endpoint.broken = {"wanted", "end"}
         self.pickup(endpoint, reads=READS)
-        self.assertEqual(len(self.runs), 5)  # no answer counts as still wanted
+        self.assertEqual(len(self.runs), 6)  # no answer counts as still wanted
         self.assertIn("The bank read's end could not be marked (the dream endpoint replied 503).", self.lines)
-        self.assertEqual(self.lines[-1], "Reads run after dreams: 4. Not ended well: 0.")
+        self.assertEqual(self.lines[-1], "Reads run after dreams: 5. Not ended well: 0.")
 
     def test_the_read_scripts_exist_and_take_these_arguments(self):
         for _, _, script, arguments, _ in READS:
@@ -556,7 +556,7 @@ class PickupTest(unittest.TestCase):
         self.codes["read_mail.py"] = None  # stopped at its deadline
         self.codes["sync_plaid.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
         self.assertEqual(self.pickup(Endpoint(A_DREAM), reads=READS), 0)  # the reads do not change the exit code
-        self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "traits.py"])
+        self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "read_github.py", "traits.py"])
         for line in (
             "The calendar read ended with exit code 1.",
             "The mail read was stopped at its deadline of 25 minutes, with everything it started. It is not run again.",
@@ -566,13 +566,13 @@ class PickupTest(unittest.TestCase):
             self.assertIn(line, self.lines)
         self.assertEqual(
             self.lines[-2:],
-            ["Pieces of work taken: 1. Not ended well: 0.", "Reads run after dreams: 4. Not ended well: 3."],
+            ["Pieces of work taken: 1. Not ended well: 0.", "Reads run after dreams: 5. Not ended well: 3."],
         )
 
     def test_the_reads_follow_a_dream_that_failed_and_none_follows_a_dream_that_never_started(self):
         self.codes["dream.py"] = None
         self.pickup(Endpoint(A_DREAM), reads=READS)
-        self.assertEqual(len(self.runs), 5)
+        self.assertEqual(len(self.runs), 6)
         self.runs.clear()
         self.codes["dream.py"] = FileNotFoundError(2, "No such file", "/made/up/python")
         self.pickup(Endpoint(A_DREAM, {**A_DREAM, "user_id": "x"}, WELCOME), reads=READS)

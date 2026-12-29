@@ -13,6 +13,7 @@ from persona.models import load_models
 from persona.spend import SpendGuard
 from persona.traits import (
     CALENDAR_MESSAGE,
+    GITHUB_MESSAGE,
     INTERESTS_MESSAGE,
     JOIN_MESSAGE,
     JOIN_SCHEMA,
@@ -66,6 +67,12 @@ def viewed(number: int, name: str = "", month: str = "2026-01") -> dict:
 def did(number: int, title: str = "", month: str = "2026-01") -> dict:
     """Something the person did, by its title in their calendar."""
     return {"id": f"id-{number}", "kind": "calendar", "words": title or f"title {number}", "month": month,
+            "slot": None, "sitting": None}  # fmt: skip
+
+
+def starred(number: int, words: str = "", month: str = "2026-01") -> dict:
+    """A project the person starred on GitHub."""
+    return {"id": f"id-{number}", "kind": "github", "words": words or f"starred project-{number}", "month": month,
             "slot": None, "sitting": None}  # fmt: skip
 
 
@@ -892,6 +899,22 @@ class CalendarTest(unittest.TestCase):
         labels = labelled({**dict.fromkeys(range(5), NO_TOPIC), **dict.fromkeys(range(5, 9), "live music")})
         (trait,) = traits_from_labels(items, labels)
         self.assertEqual((trait["name"], trait["value"]["share"]), ("interest:live music", 1.0))
+
+    def test_a_github_project_has_a_rule_of_its_own_and_is_counted_apart(self):
+        """Step GH: a project the person made or starred is an item too."""
+        line = "starred zorblat-arm (Python; robotics): Moves a robot arm"
+        messages = messages_for([starred(0, line), did(1, "Evening yoga")])
+        self.assertEqual([m["content"] for m in messages], [
+            SYSTEM_MESSAGE, CALENDAR_MESSAGE, GITHUB_MESSAGE, f"0: github: {line}\n1: calendar: Evening yoga",
+        ])  # fmt: skip
+        self.assertEqual([m["content"] for m in messages_for([starred(0, line)])], [SYSTEM_MESSAGE, GITHUB_MESSAGE, f"0: github: {line}"])
+        found = labels_from_reply({"labels": [entry(0, "robotics", "zorblat-arm")]}, [starred(0, line)])
+        self.assertEqual((found.subjects, found.brands), ({0: "robotics"}, {}))
+        items = [bought(0), did(1, month="2026-02"), starred(2, month="2026-03"), starred(3, month="2026-03"), viewed(4)]
+        (trait,) = traits_from_labels(items, labelled(dict.fromkeys(range(5), "robotics")))
+        self.assertEqual({key: trait["value"][key] for key in ("purchases", "calendar", "github", "searches", "share")},
+                         {"purchases": 1, "calendar": 1, "github": 2, "searches": 1, "share": 1.0})  # fmt: skip
+        self.assertEqual((trait["confidence"], len(trait["evidence"])), (0.5, 5))
 
     def test_no_topic_is_not_sent_to_the_joining_call(self):
         with tempfile.TemporaryDirectory() as folder:

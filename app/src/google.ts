@@ -13,8 +13,9 @@ export type AuthBrowser = (url: string, returnTo: string) => Promise<{ type: str
 const CODE = /^[0-9a-f]{64}$/;
 
 /** What the browser came back with: how the sign-in ended at the backend, and the link
- * code when it went well. Anything that is not the app's own return address is a failure. */
-export function readReturn(url: string | undefined, returnTo: string): { outcome: 'ok' | 'cancelled' | 'failed'; code: string | null } {
+ * code when it went well. Anything that is not the app's own return address is a failure.
+ * `name`: the word the backend puts before how it ended (`?google=ok`). */
+export function readReturn(url: string | undefined, returnTo: string, name = 'google'): { outcome: 'ok' | 'cancelled' | 'failed'; code: string | null } {
   const failed = { outcome: 'failed' as const, code: null };
   if (typeof url !== 'string' || !url.startsWith(`${returnTo}?`)) return failed;
   const query = url.slice(returnTo.length + 1).split('#')[0];
@@ -23,7 +24,7 @@ export function readReturn(url: string | undefined, returnTo: string): { outcome
     const at = pair.indexOf('=');
     if (at > 0) values.set(pair.slice(0, at), pair.slice(at + 1));
   }
-  const outcome = values.get('google');
+  const outcome = values.get(name);
   if (outcome === 'cancelled') return { outcome: 'cancelled', code: null };
   const code = values.get('code') ?? '';
   if (outcome !== 'ok' || !CODE.test(code)) return failed;

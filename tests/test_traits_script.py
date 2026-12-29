@@ -371,6 +371,25 @@ class TraitsScriptTest(ScriptCase):
         for word in NEVER_PRINTED:
             self.assertNotIn(word, printed)
 
+    def test_github_projects_are_counted_on_lines_of_their_own_and_never_named(self):
+        kinds = ["purchased", "calendar", "github", "github"]
+        items = [
+            {"id": f"id-{i}", "kind": kind, "words": "zorblat arm", "month": "2026-01", "slot": None, "sitting": None, "label": None}
+            for i, kind in enumerate(kinds)
+        ]
+        answer = json.dumps({"labels": [{"i": i, "subject": "robotics", "brand": None, "sensitive": False} for i in range(4)]})
+        code, printed = self.run_script(FakeStore(searches=items), answer=answer)
+        self.assertEqual(code, 0)
+        for line in (
+            "Of the 3, from the calendar: 1\n",
+            "Of the 3, from GitHub: 2\n",
+            "Interests with the calendar behind them: 1, 1 of them with something else too\n",
+            "Interests with GitHub behind them: 1, 1 of them with something else too\n",
+        ):
+            self.assertIn(line, printed)
+        for word in NEVER_PRINTED:
+            self.assertNotIn(word, printed)
+
     def test_the_role_used_is_trait_maker(self):
         self.run_script(FakeStore())
         self.assertEqual(self.roles, [("model", "trait_maker"), ("provider", "trait_maker")])

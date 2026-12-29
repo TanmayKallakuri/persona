@@ -6,9 +6,9 @@ pickup runs the script a founder would run by hand, in a process of its own:
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
 
 After a dream the pickup starts the reads for that dream's user itself (step AJ), each
-once and in this order: the calendar, the receipts in the mail, the banks, the traits.
-They are the scripts a founder started by hand before. A read that fails or is stopped at
-its deadline is not run again, and the next one still runs.
+once and in this order: the calendar, the receipts in the mail, the banks, the GitHub
+account, the traits. They are scripts a founder can start by hand too. A read that fails or
+is stopped at its deadline is not run again, and the next one still runs.
 
 Each read is marked in the database as it starts and as it ends (step BJ), so the app can
 show how far a dream is. The answer to a start says whether to run the read at all: not
@@ -55,12 +55,13 @@ DREAM_SECONDS = 3 * 60 * 60
 # database knows the read by, the name the pickup's lines use, the script, the arguments
 # after --user, and the deadline in seconds. With the
 # dream and each script's stop, one start stays below the four hours the host gives it
-# (deploy/modal_app.py): 180 + 5 + 25 + 5 + 15 minutes, and at most a minute to stop each.
+# (deploy/modal_app.py): 180 + 5 + 25 + 5 + 3 + 15 minutes, and at most a minute to stop each.
 TRAITS_TZ = "America/Los_Angeles"  # the zone a founder gave scripts/traits.py by hand
 READS = (
     ("calendar", "calendar read", "read_google_calendar.py", (), 5 * 60),
     ("mail", "mail read", "read_mail.py", (), 25 * 60),
     ("bank", "bank read", "sync_plaid.py", (), 5 * 60),
+    ("github", "GitHub read", "read_github.py", (), 3 * 60),
     ("traits", "traits run", "traits.py", ("--tz", TRAITS_TZ), 15 * 60),
 )
 # How often a running read's pickup asks whether the read is still wanted. A skip stops
