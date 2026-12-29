@@ -200,8 +200,9 @@
     var sittings = typeof v.sittings === "number" && isFinite(v.sittings) && v.sittings > 0 ? " in " + plural(v.sittings, "sitting") : "";
     // A purchase is in no sitting, so the sittings stand with the searches.
     var made = [];
-    if (num(v.searches) || !(num(v.purchases) || num(v.watched))) made.push(plural(num(v.searches), "search", "searches") + sittings);
+    if (num(v.searches) || !(num(v.purchases) || num(v.calendar) || num(v.watched))) made.push(plural(num(v.searches), "search", "searches") + sittings);
     if (num(v.purchases)) made.push(plural(num(v.purchases), "purchase"));
+    if (num(v.calendar)) made.push(plural(num(v.calendar), "calendar event"));
     if (num(v.watched)) made.push(plural(num(v.watched), "title") + " watched");
     card.appendChild(el("p", "line", made.join(" and ") + " over " + plural(num(v.months), "month") + (span ? ", " + span : "")));
     card.appendChild(bar(Math.min(1, num(v.share) * 4)));

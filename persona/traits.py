@@ -8,8 +8,9 @@ The same model is then asked which subjects one broader interest explains, so th
 shoes from one site and a fitness watch from another can stand behind one trait. What it
 answers is a second set of labels, kept beside the first.
 
-Two more kinds of item are labelled the same way (step AV): a note the chat kept of what
-the person said, and an item the person looked at.
+Three more kinds of item are labelled the same way: a note the chat kept of what the person
+said, an item the person looked at (step AV), and what the person did, by its title in their
+calendar (step CB).
 """
 
 from __future__ import annotations
@@ -46,7 +47,10 @@ SLOTS = ("weekday_early", "weekday_daytime", "weekday_evening", "weekend_day", "
 
 MAX_WORD_CHARS = 120
 # The kinds whose line says what it is. Every other item goes as its words alone.
-MARKED_KINDS = ("said", "viewed")
+MARKED_KINDS = ("said", "viewed", "calendar")
+# The subject of a calendar title that does not say what it was about. It is stored like any
+# other, so the title is not asked about again, and no trait is made of it.
+NO_TOPIC = "no topic"
 MAX_SUBJECT_WORDS = 3
 MAX_BRAND_CHARS = 30
 
@@ -60,6 +64,9 @@ SYSTEM_MESSAGE = """You label what a person searched for and bought while shoppi
 For every line give four things. i: the line's number. subject: what the person was shopping for, as a general product subject of one to three lowercase English words, such as "running shoes", "phone chargers" or "desk lamps". brand: a brand name, only if those exact words are in the line; otherwise null. sensitive: true if the line is about health or a medical need, sex or sexuality, religion, politics, money trouble, or anything else a person would likely want kept private; otherwise false.
 
 Use the same subject for lines about the same kind of thing. Do not add lines and do not skip lines."""
+
+# Sent only with items from the calendar, so every other call stays as it was.
+CALENDAR_MESSAGE = f"""A line that starts with "calendar:" is not about shopping. It is the title of something in the person's calendar that they did or went to. Its subject is the activity or the field it was about, such as "yoga", "live music" or "machine learning", and never a person's name. When the title does not say what it was about, as "Call with Sam" or "Meeting" does not, its subject is "{NO_TOPIC}". Its brand is null."""
 
 SUBJECTS_MESSAGE = "Subjects already used for this person. Reuse one when it fits: "
 
@@ -114,26 +121,32 @@ def _said(item: object) -> bool:
     return isinstance(item, dict) and item.get("kind") == "said"
 
 
+def _did(item: object) -> bool:
+    return isinstance(item, dict) and item.get("kind") == "calendar"
+
+
 def _mark(item: object) -> str:
-    """What a line starts with: its kind for a note and for an item looked at, and nothing
-    for any other item."""
+    """What a line starts with: its kind for a note, an item looked at and a title from the
+    calendar, and nothing for any other item."""
     kind = item.get("kind") if isinstance(item, dict) else None
     return f"{kind}: " if isinstance(kind, str) and kind in MARKED_KINDS else ""
 
 
 def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
-    """What the trait maker is sent: the system message, the subjects in use when there
-    are any, and one line for each item. The subjects come most used first; each goes
-    through clean_label and the first 60 are shown."""
+    """What the trait maker is sent: the system message, what a calendar title is when there
+    is one, the subjects in use when there are any, and one line for each item. The subjects
+    come most used first; each goes through clean_label and the first 60 are shown."""
     lines = []
     for i, item in enumerate(items):
         words = "".join(ch if ch.isprintable() else " " for ch in _words(item))
         lines.append(f"{i}: {_mark(item)}{words[:MAX_WORD_CHARS]}")
     messages = [{"role": "system", "content": SYSTEM_MESSAGE}]
+    if any(_did(item) for item in items):
+        messages.append({"role": "system", "content": CALENDAR_MESSAGE})
     shown: list[str] = []
     for subject in subjects:
         label = clean_label(subject)
-        if label is not None and label not in shown:
+        if label is not None and label != NO_TOPIC and label not in shown:
             shown.append(label)
     if shown:
         messages.append(
@@ -209,6 +222,8 @@ def labels_from_reply(reply: object, items: list) -> Labels:
         if not isinstance(sensitive, bool) or subject is None:
             continue  # not labelled
         labels.subjects[i] = subject
+        if _did(items[i]):
+            continue  # a name in a calendar title is no brand the person shops for
         brand = clean_label(entry.get("brand"))
         if _watched(items[i]):
             brand = None  # the service and a title are no brand the person shops for
@@ -259,10 +274,11 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
     for label, members in kept:
         n = len(members)
         bought = sum(1 for i in members if _bought(items[i]))
+        did = sum(1 for i in members if _did(items[i]))
         months = sorted({items[i]["month"] for i in members if isinstance(items[i].get("month"), str)})
         m = len(months)
         value = {
-            "searches": n - bought,
+            "searches": n - bought - did,
             "purchases": bought,
             "share": round(n / total, 3),
             "months": m,
@@ -270,6 +286,8 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
             "last_month": months[-1] if months else None,
             "slots": _slots(items, members),
         }
+        if did:
+            value["calendar"] = did
         sittings = _sittings(items, members)
         if sittings is not None:
             value["sittings"] = sittings
@@ -294,10 +312,10 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
 
 
 def traits_from_labels(items: list, labelled: Labels) -> list[dict]:
-    """The list for publish: interests, then brands, each with the ids of its searches and
-    purchases."""
-    total = len(labelled.subjects)
-    return _traits(items, labelled.subjects, "interest", MIN_INTEREST_ITEMS, MAX_INTERESTS, total) + _traits(
+    """The list for publish: interests, then brands, each with the ids of the items behind it."""
+    subjects = {i: subject for i, subject in labelled.subjects.items() if subject != NO_TOPIC}
+    total = max(1, len(subjects))
+    return _traits(items, subjects, "interest", MIN_INTEREST_ITEMS, MAX_INTERESTS, total) + _traits(
         items, labelled.brands, "brand", MIN_BRAND_ITEMS, MAX_BRANDS, total
     )
 
@@ -369,7 +387,7 @@ def join_subjects(
     """One model call through the spend guard: which subjects one broader interest explains.
     The model is sent subjects and counts, never an item's words. known are the interests
     found before. It never raises: a call that fails comes back with its code."""
-    sent = most_used(in_use)[:MAX_SUBJECTS_JOINED]
+    sent = [subject for subject in most_used(in_use) if subject != NO_TOPIC][:MAX_SUBJECTS_JOINED]
     system = JOIN_MESSAGE + (f"\n\n{INTERESTS_MESSAGE}{'; '.join(sorted(known))}" if known else "")
     lines = "\n".join(f"{subject}: {in_use[subject]}" for subject in sent)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": lines}]
