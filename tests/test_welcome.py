@@ -165,6 +165,9 @@ class WelcomeCase(unittest.TestCase):
         self.fails_on: str | None = None  # a clean-up step that raises
         self.kept: list[str] = []
         self.browser_calls: list[tuple] = []
+        # The login the person handed over in the app for this sign-in, as the backend gives it.
+        self.handed: tuple[int, dict] = (200, {"login": None})
+        self.given = None  # the login the person's sign-in was started with
         self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=self.post)
         self.addCleanup(self.assert_nothing_leaked)
 
@@ -197,6 +200,11 @@ class WelcomeCase(unittest.TestCase):
             if self.echo and reply.get("started") is True:
                 reply["claim"] = self.echo(body.get("claim"))  # the backend gives back the claim it checked
             return self.start_reply[0], json.dumps(reply)
+        if body["op"] == "signin_login_take":
+            # Asked once, for the welcome's own connection, and only after the start mark.
+            self.assertEqual(body, {"op": "signin_login_take", "connection_id": CONNECTION})
+            self.assertEqual(self.events[-1], "start marked")
+            return self.handed[0], json.dumps(self.handed[1])
         if body["op"] in ("signin_view_put", "signin_view_done", "signin_view_close"):
             # Asked by the person's sign-in, for the welcome's own connection. The address
             # goes with the put and with nothing else.
@@ -316,9 +324,10 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
-    def person_signin(self, page, signin_url, check_url, site_host, view, hosts):
+    def person_signin(self, page, signin_url, check_url, site_host, view, hosts, login, domains):
         """The made-up sign-in by the person: it uses the door the way the real one does."""
         self.assertIs(page, self.tab)
+        self.given = (login, domains)
         self.assertEqual(hosts, HOSTS)
         self.assertEqual((signin_url, check_url, site_host), (*PERSON_PAGES, SITE_HOST))
         self.events.append("person's sign-in")
@@ -902,6 +911,32 @@ class WelcomeTest(WelcomeCase):
         others = [body for body in self.calls if body["op"] != "signin_view_put"]
         self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
 
+    def test_a_login_the_person_handed_over_goes_to_their_sign_in_and_nowhere_else(self):
+        """Step CI. It comes from the backend once the sign-in has started, never from this
+        machine's login store, and goes on with the domains the site's list names for it."""
+        own = {SITE: {"logins": ["example.com"]}}
+        self.handed = (200, {"login": {"username": USERNAME, "password": MARKER}})
+        with mock.patch.dict("persona.mapping.OWN_SITES", own):
+            self.assertEqual(self.person_welcome(), 0)
+        self.assertEqual(self.given, (Login(USERNAME, MARKER, *PERSON_PAGES), ["example.com"]))
+        self.assertEqual([body["op"] for body in self.calls].count("signin_login_take"), 1)
+        self.assertNotIn("sign-in", self.events)
+
+        # None handed over, a backend that cannot be asked, or a reply that is no login: the
+        # person signs in themselves, as before.
+        for reply in (
+            (200, {"login": None}),
+            (400, {"error": "unknown op"}),
+            (200, {"login": {"username": USERNAME}}),
+            (200, {"login": MARKER}),
+            (200, {}),
+        ):
+            with self.subTest(reply=reply):
+                self.setUp()
+                self.handed = reply
+                self.assertEqual(self.person_welcome(), 0)
+                self.assertEqual(self.given, (None, []))
+
     def test_only_the_sites_cookies_are_kept_of_a_persons_sign_in(self):
         """The person's browser has no host list, so other hosts leave cookies in it."""
         site = [
@@ -1011,7 +1046,7 @@ class WelcomeTest(WelcomeCase):
             self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
 
     def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
-        def dropping(page, signin_url, check_url, site_host, view, hosts):
+        def dropping(page, signin_url, check_url, site_host, view, hosts, login, domains):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
 
         with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
@@ -1060,6 +1095,13 @@ class ConnectionOpsTest(unittest.TestCase):
         store, calls = self.store(200, {"connection_id": CONNECTION, "profile_name": PROFILE})
         self.assertEqual(store.connection_open(USER, SITE)["profile_name"], PROFILE)
         self.assertEqual(calls, [{"op": "connection_open", "user_id": USER, "site": SITE}])
+
+    def test_no_error_about_a_handed_over_login_holds_it(self):
+        for reply in ('{"login": "' + MARKER, json.dumps([MARKER]), json.dumps({"given": MARKER})):
+            store = DreamStore("https://backend.invalid", TOKEN, post=lambda *_, reply=reply: (200, reply))
+            with self.assertRaises(DreamStoreError) as caught:
+                store.signin_login_take(CONNECTION)
+            self.assertNotIn(MARKER, str(caught.exception))
 
     def test_signin_code_take_gives_the_code_or_none_and_no_error_holds_one(self):
         store, calls = self.store(200, {"code": GIVEN})

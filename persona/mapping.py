@@ -5,8 +5,10 @@ into the parts to store. Both scripts/understand_site.py and the dream loop call
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Callable
 
 from persona.config import Config
@@ -16,33 +18,24 @@ from persona.runner import WorkerRun, run_worker
 from persona.site_record import stamp_site_record, validate_site_record
 from persona.spend import SpendGuard
 
+# The real sites, from the one list they are added to (persona/sites.toml). On each of them
+# a person signs in with a login of their own (steps BS and CI). The welcome opens the
+# site's own sign-in page in its browser, code types the login the person handed over from
+# their password file, and what the site still asks is the person's to answer. With no
+# login handed over the person does all of it. No machine holds a login for such a site.
+OWN_SITES: dict[str, dict] = tomllib.loads((Path(__file__).parent / "sites.toml").read_text(encoding="utf-8"))
+
 SITES = {
     "lambdatest-playground": "https://ecommerce-playground.lambdatest.io/",
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
-    # A real site: the saved login is one person's own account (rule 10). Nothing opens it
-    # until a founder has approved its read addresses and hosts and named its owner. The
-    # address is on the host the site signs in on and keeps its account pages on.
-    "bestbuy": "https://www.bestbuy.com/",
-    "target": "https://www.target.com/",
-    "primevideo": "https://www.primevideo.com/",
+    # A real site opens on the host its sign-in is checked on and its pages are read on.
+    **{site: f"https://{host_of(entry['check'])}/" for site, entry in OWN_SITES.items()},
 }
 
-# The sites a person signs in to themselves (step BS). The welcome opens the site's own
-# sign-in page in its browser and the person uses that browser for a few minutes. Persona
-# types nothing there and holds no password for the site. For each site: its sign-in
-# address, and an address that stays open only for someone who is signed in. Both are on
-# hosts a founder approved for the site. A real site belongs here: what it asks after a
-# password is different on every site, and only the person can answer it.
-SIGNIN_PAGES = {
-    "bestbuy": ("https://www.bestbuy.com/identity/global/signin", "https://www.bestbuy.com/purchasehistory/purchases"),
-    # Target's sign-in page opens only for a visitor its order list sent there.
-    "target": ("https://www.target.com/orders", "https://www.target.com/orders"),
-    # The watch history sends a visitor who is not signed in to Amazon's sign-in page.
-    "primevideo": (
-        "https://www.primevideo.com/settings/watch-history", "https://www.primevideo.com/settings/watch-history",
-    ),
-}  # fmt: skip
+# For each real site: its sign-in address, and an address that stays open only for someone
+# who is signed in.
+SIGNIN_PAGES = {site: (entry["signin"], entry["check"]) for site, entry in OWN_SITES.items()}
 
 ROLE = "site_mapper"
 

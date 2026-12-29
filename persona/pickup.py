@@ -46,9 +46,10 @@ from persona.mapping import SIGNIN_PAGES
 
 SCRIPTS = REPO_ROOT / "scripts"
 
-# A sign-in is a few page loads. The database closes a claimed sign-in with no outcome
-# after 15 minutes, so this stays below that.
-WELCOME_SECONDS = 10 * 60
+# A sign-in is a few page loads, and seven minutes for the person where the site wants
+# them. The database closes a claimed sign-in with no outcome after 15 minutes, so this
+# stays below that.
+WELCOME_SECONDS = 12 * 60
 # A job runs for 20 minutes at most and a dream has 50 jobs at most.
 DREAM_SECONDS = 3 * 60 * 60
 # What the pickup runs after a dream, for the dream's user, in this order: the name the

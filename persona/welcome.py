@@ -42,8 +42,8 @@ from persona.account_name import read_account_name
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, covered, host_of
-from persona.login_store import LoginStoreError
-from persona.mapping import SIGNIN_PAGES, SITES
+from persona.login_store import Login, LoginStoreError
+from persona.mapping import OWN_SITES, SIGNIN_PAGES, SITES
 from persona.profile_read import check_kept_session
 from persona.signin import (
     DANGER_KINDS,
@@ -204,7 +204,8 @@ def run_welcome(
         out("The reply to connection_open cannot be used. Stopped. Nothing was opened.")
         return 1
 
-    # A site the person signs in to themselves has no login to read, and none is read.
+    # For a site a person signs in to with a login of their own, this machine holds none and
+    # none is read. The person may have handed theirs over: it is asked for further down.
     by_person = SIGNIN_PAGES.get(site)
     login = None
     if by_person is None:
@@ -242,9 +243,17 @@ def run_welcome(
                         refused = error
                     if started:
                         if by_person:
-                            # The person signs in on the site's own page. The address of
-                            # the browser goes from Kernel to the backend, and is held
-                            # here no longer than that call.
+                            # Handed out once, and only now that the sign-in has started. A
+                            # backend that cannot be asked leaves it all to the person.
+                            try:
+                                given = store.signin_login_take(connection_id)
+                            except DreamStoreError:
+                                given = None
+                            login = Login(*given, *by_person) if given else None
+                            # Code types that login, and the person signs in on the site's
+                            # own page where there is none or the site asks for more. The
+                            # address of the browser goes from Kernel to the backend, and
+                            # is held here no longer than that call.
                             signed = person_signin(
                                 signin_page, by_person[0], by_person[1], host_of(SITES[site]),
                                 ViewDoor(
@@ -252,7 +261,7 @@ def run_welcome(
                                     done=lambda: store.signin_view_done(connection_id),
                                     close=lambda: store.signin_view_close(connection_id),
                                 ),
-                                hosts,
+                                hosts, login, OWN_SITES.get(site, {}).get("logins", []),
                             )  # fmt: skip
                         else:
                             signed = signin(

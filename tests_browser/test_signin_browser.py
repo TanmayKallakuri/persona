@@ -497,6 +497,82 @@ class PersonSignInBrowserTest(BrowserCase):
         self.assertEqual((result.outcome, asks), ("http_403", []))
 
 
+class OwnLoginTest(BrowserCase):
+    """Step CI: the person handed over the login from their own password file. Code types it
+    once, and the person is let in only when the site does not show them signed in then."""
+
+    def answer(self, route, request):
+        """The check address shows the account once the site took the password, and a code
+        too where the site asks for one."""
+        parts = urlsplit(request.url)
+        if request.method == "POST":
+            self.steps.append(parts.path)
+        needed = ["/done", "/code"] if self.asks_for_code else ["/done"]
+        self.pages[CHECK_URL] = ACCOUNT if self.takes and self.steps == needed else ONE_STEP
+        super().answer(route, request)
+
+    def own(self, pages, takes=True, code=False, domains=("shop.test",), person=None):
+        self.takes, self.asks_for_code, self.steps = takes, code, []
+        page = self.open(pages)
+        self.seen: list[str] = []  # the address the person is shown
+
+        def done():
+            if person is not None:
+                person(page)
+            return True
+
+        door = signin.ViewDoor(open=lambda: self.seen.append(page.url), done=done, close=lambda: None)
+        result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, [HOST], LOGIN, list(domains))
+        self.tools = [row["tool"] for row in result.steps]
+        self.assertNotIn(MARKER, repr(result))
+        self.assertNotIn(USERNAME, repr(result))
+        self.assertEqual(len(page.context.pages), 1)  # the look's own tab is gone
+        return result
+
+    def test_ci_a_login_the_site_takes_signs_in_with_nobody_asked(self):
+        for name, form in (("one step", ONE_STEP), ("two steps", TWO_STEP.replace("{extra}", ""))):
+            with self.subTest(name):
+                self.assertEqual(self.own({SIGNIN_URL: form}).outcome, SIGNED_IN)
+                self.assertEqual(self.seen, [])
+                self.assertEqual((self.tools[0], self.tools[-1]), ("signin_open", "signin_look"))
+                self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_ci_a_site_that_asks_for_a_code_shows_the_person_that_very_page(self):
+        code = '<form action="/code" method="post"><input name="otp" autocomplete="one-time-code"><button>Go</button></form>'
+        result = self.own(
+            {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": code, f"https://{HOST}/code": ACCOUNT}, code=True,
+            person=lambda page: (page.fill("input", "123456"), page.click("button"), page.wait_for_url("**/code")),
+        )  # fmt: skip
+        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual(self.seen, [f"https://{HOST}/done"])
+        self.assertEqual(self.steps, ["/done", "/code"])
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_ci_a_login_the_site_does_not_take_is_typed_once_and_left_to_the_person(self):
+        result = self.own({SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": ONE_STEP}, takes=False)
+        self.assertEqual(result.outcome, "user_signin_not_confirmed")
+        self.assertEqual(len(self.seen), 1)
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_ci_a_captcha_is_never_answered_by_code(self):
+        self.own({SIGNIN_URL: TWO_STEP.replace("{extra}", CAPTCHA_FRAME)})
+        self.assertEqual(len(self.seen), 1)
+        self.assertNotIn(MARKER, self.everything_sent())
+
+    def test_ci_a_login_is_typed_only_under_a_domain_it_was_saved_for(self):
+        for domains in ((), ("other.test",), ("op.test",), ("www.shop.test",)):
+            with self.subTest(domains=domains):
+                self.own({SIGNIN_URL: ONE_STEP}, domains=domains)
+                self.assertEqual(len(self.seen), 1)
+                self.assertNotIn(MARKER, self.everything_sent())
+                self.assertNotIn("signin_fill_username", self.tools)
+
+    def test_ci_a_site_that_blocks_after_the_password_ends_the_pass(self):
+        self.statuses = {CHECK_URL: 403}
+        result = self.own({SIGNIN_URL: ONE_STEP})
+        self.assertEqual((result.outcome, result.danger_kind, self.seen), ("http_403", "http_403", []))
+
+
 class KeptCookiesTest(BrowserCase):
     """What a person's sign-in leaves in the browser is kept for the approved hosts alone."""
 

@@ -230,6 +230,21 @@ class DreamStore:
         is left of a code."""
         self._object({"op": "signin_code_close", "connection_id": connection_id}, "closed")
 
+    def signin_login_take(self, connection_id: str) -> tuple[str, str] | None:
+        """The username and password the person handed over for this sign-in, or None. The
+        backend wipes them as it hands them out: they are given once. Sent once, and never
+        printed or put in an error."""
+        login = self._object({"op": "signin_login_take", "connection_id": connection_id}, "login")["login"]
+        if not isinstance(login, dict):
+            return None
+        username, password = login.get("username"), login.get("password")
+        return (username, password) if isinstance(username, str) and isinstance(password, str) else None
+
+    def sites_put(self, sites: list[dict]) -> int:
+        """Tell the backend the list of real sites (persona/sites.toml). Returns how many it
+        took. A site that is no longer on the list is closed there."""
+        return self._object({"op": "sites_put", "sites": sites}, "sites")["sites"]
+
     def signin_view_put(self, connection_id: str, url: str) -> None:
         """Hand the backend the address at which the welcome's browser can be used, for a
         site the person signs in to themselves. The app gives it to that person only.

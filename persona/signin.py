@@ -15,9 +15,12 @@ Without a code door, or with any other code form, the pass ends `unexpected_mfa`
 
 Step BS: user_sign_in is for a site the person signs in to themselves. The site's own
 sign-in page is opened, the browser is shown to the person for a few minutes, and when
-they come back the check address says whether they are signed in. Nothing is typed, no
-field is looked for and no login is held: what a site asks after a password is different
-on every site, and only the person can answer it.
+they come back the check address says whether they are signed in. What a site asks after
+a password is different on every site, and only the person can answer it.
+
+Step CI: a person can hand over the login of such a site from their own password file.
+Then code types it on the site's page first, once, and the person is shown the page only
+for what the site still asks. Without one nothing is typed and no field is looked for.
 
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
@@ -467,9 +470,46 @@ def _person_done(page, view: ViewDoor) -> bool:
     return False
 
 
+def _on_domain(host: str, domains: list[str]) -> bool:
+    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
+
+
+def _signed_in_by_code(page, login: Login, domains: list[str], site_host: str, trace: _Trace) -> bool:
+    """Type the login the person handed over into the site's own form, once, and say whether
+    the site shows them signed in. A no leaves the page as it stands, for the person. The
+    login is typed only on a host under a domain it was saved for. A block ends the pass."""
+    found = NOT_SIGNED_IN
+    try:
+        trace.begin("signin_find_form")
+        _wait_for(page, SIGNIN_FIELDS)  # the page may still be on its way to the form
+        host = host_of(page.url)
+        if not _on_domain(host, domains):
+            raise _Stop("signin_wrong_host")
+        trace.end()
+        _fill_form(page, login, host, _port_of(page.url), trace)
+        trace.begin("signin_look")
+        if page.locator(PASSWORD_FIELD).count() == 0 and not any(_code_fields(page)):
+            # Asked in a tab of its own: should the site still want something of the
+            # person, the page that asks for it is not left.
+            tab = page.context.new_page()
+            try:
+                found = check_session(tab, login.check_url, site_host).outcome
+            finally:
+                tab.close()
+        trace.end(None if found == SIGNED_IN else found)
+    except _Stop as stop:
+        trace.end(str(stop))
+    except Exception:
+        trace.end("signin_error")  # nothing of the error is kept: its text can quote a login value
+    if found in ("http_403", "http_429"):
+        raise _Stop(found)
+    return found == SIGNED_IN
+
+
 def _person_pass(
-    page, signin_url: str, check_url: str, site_host: str, trace: _Trace, view: ViewDoor, hosts: list[str]
-) -> str:
+    page, signin_url: str, check_url: str, site_host: str, trace: _Trace, view: ViewDoor, hosts: list[str],
+    login: Login | None, domains: list[str],
+) -> str:  # fmt: skip
     # Open the site's own sign-in page. A block ends the pass as it does for a typed login.
     trace.begin("signin_open", signin_url)
     response = page.goto(signin_url)
@@ -483,7 +523,11 @@ def _person_pass(
         raise _Stop("captcha")
     trace.end()
 
-    # The person signs in. Nothing is typed, pressed or read here.
+    # With a login from the person's password file, code types it first. Often that is all.
+    if login is not None and _signed_in_by_code(page, login, domains, site_host, trace):
+        return SIGNED_IN
+
+    # The person signs in, or finishes it. Nothing is typed, pressed or read here.
     trace.begin("signin_by_person")
     try:
         view.open()
@@ -525,15 +569,20 @@ def _person_pass(
 
 
 def user_sign_in(
-    page, signin_url: str, check_url: str, site_host: str, view: ViewDoor, hosts: list[str] | None = None
-) -> SignInResult:
+    page, signin_url: str, check_url: str, site_host: str, view: ViewDoor, hosts: list[str] | None = None,
+    login: Login | None = None, domains: list[str] | None = None,
+) -> SignInResult:  # fmt: skip
     """Let the person sign the page's browser in themselves, on the site's own sign-in
     page: on the host of its address, or on another of the approved hosts. Returns the
-    outcome and the trace rows. Nothing is typed by this function."""
+    outcome and the trace rows. With no login nothing is typed. With one, which the person
+    handed over from their password file, code types it once (step CI), and the person is
+    asked only when the site does not show them signed in after that."""
     trace = _Trace(page)
     error_class = ""
     try:
-        outcome = _person_pass(page, signin_url, check_url, site_host, trace, view, hosts or [])
+        outcome = _person_pass(
+            page, signin_url, check_url, site_host, trace, view, hosts or [], login, domains or []
+        )
     except _Stop as stop:
         outcome = str(stop)
     except Exception as error:
@@ -560,21 +609,10 @@ def sign_in(page, login: Login, site_host: str, code_door: CodeDoor | None = Non
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 
 
-def _one_pass(page, login: Login, site_host: str, trace: _Trace, code_door: CodeDoor | None = None) -> str:
-    # 1 to 3: open the sign-in address. Nothing is typed on another host or on a block.
-    trace.begin("signin_open", login.signin_url)
-    signin_host = host_of(login.signin_url)
-    signin_port = _port_of(login.signin_url)
-    response = page.goto(login.signin_url)
-    _require_host(page, signin_host, signin_port)
-    status = response.status if response is not None else 0
-    if status in (403, 429):
-        raise _Stop(f"http_{status}")
-    if _captcha_visible(page):
-        raise _Stop("captcha")
-    trace.end()
-
-    # 4: find the form. One step: a text field then a password field. Two steps: one text
+def _fill_form(page, login: Login, signin_host: str, signin_port: str, trace: _Trace) -> None:
+    """Type the login into the one sign-in form the page shows, each part once, and wait for
+    the site's answer. It stops where the page leaves a doubt, with nothing more typed."""
+    # Find the form. One step: a text field then a password field. Two steps: one text
     # field, and the password field after Enter.
     trace.begin("signin_fill_username")
     _wait_for(page, SIGNIN_FIELDS)
@@ -589,7 +627,7 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, code_door: Code
     if not clear:
         raise _Stop("signin_form_unclear")
 
-    # 5: type the username, then the password, and press Enter in the password field.
+    # Type the username, then the password, and press Enter in the password field.
     _require_host(page, signin_host, signin_port)
     username_field = _type(page.locator(TEXT_FIELD).first, login.username, signin_host, signin_port)
     if two_steps:
@@ -624,7 +662,24 @@ def _one_pass(page, login: Login, site_host: str, trace: _Trace, code_door: Code
         _settle(page)  # the answer came late: its page is read once it is quiet, as above
     trace.end()
 
-    # 6: read the outcome. A site that asks for a code gets the one the user gives, once.
+
+def _one_pass(page, login: Login, site_host: str, trace: _Trace, code_door: CodeDoor | None = None) -> str:
+    # 1 to 3: open the sign-in address. Nothing is typed on another host or on a block.
+    trace.begin("signin_open", login.signin_url)
+    signin_host = host_of(login.signin_url)
+    signin_port = _port_of(login.signin_url)
+    response = page.goto(login.signin_url)
+    _require_host(page, signin_host, signin_port)
+    status = response.status if response is not None else 0
+    if status in (403, 429):
+        raise _Stop(f"http_{status}")
+    if _captcha_visible(page):
+        raise _Stop("captcha")
+    trace.end()
+
+    _fill_form(page, login, signin_host, signin_port, trace)
+
+    # 4: read the outcome. A site that asks for a code gets the one the user gives, once.
     trace.begin("signin_check", login.check_url)
     code_fields = _code_fields(page)
     if any(code_fields):
