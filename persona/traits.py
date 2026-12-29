@@ -9,7 +9,8 @@ shoes from one site and a fitness watch from another can stand behind one trait.
 answers is a second set of labels, kept beside the first.
 
 Two more kinds of item are labelled the same way (step AV): a note the chat kept of what
-the person said, and an item the person looked at.
+the person said, and an item the person looked at. A film or a series the person watched, from
+a history file they handed over, comes as an item looked at whose words say so.
 """
 
 from __future__ import annotations
@@ -61,6 +62,11 @@ For every line give four things. i: the line's number. subject: what the person 
 
 Use the same subject for lines about the same kind of thing. Do not add lines and do not skip lines."""
 
+# How the words of a title from a history file begin (persona/collectors/history.py). The
+# message below is sent only with such a line, so every other call stays as it was.
+WATCHED = "watched on "
+WATCHED_MESSAGE = f"""A line that starts with "viewed: {WATCHED}" is not about shopping. After the name of the service comes the title of a film or a series the person watched. Its subject is the genre or the field of that title, such as "crime dramas", "baking shows" or "space documentaries", and never the title itself. When you do not know the title and its words do not say, its subject is "films and series". Its brand is null."""
+
 SUBJECTS_MESSAGE = "Subjects already used for this person. Reuse one when it fits: "
 
 SCHEMA_NAME = "shopping_labels"
@@ -109,6 +115,10 @@ def _said(item: object) -> bool:
     return isinstance(item, dict) and item.get("kind") == "said"
 
 
+def _watched(item: object) -> bool:
+    return isinstance(item, dict) and item.get("kind") == "viewed" and _words(item).startswith(WATCHED)
+
+
 def _mark(item: object) -> str:
     """What a line starts with: its kind for a note and for an item looked at, and nothing
     for any other item."""
@@ -118,7 +128,7 @@ def _mark(item: object) -> str:
 
 def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
     """What the trait maker is sent: the system message, the subjects in use when there
-    are any, and one line for each item. The subjects come most used first; each goes
+    are any, what a watched title is when there is one, and one line for each item. The subjects come most used first; each goes
     through clean_label and the first 60 are shown."""
     lines = []
     for i, item in enumerate(items):
@@ -134,6 +144,8 @@ def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
         messages.append(
             {"role": "system", "content": SUBJECTS_MESSAGE + "; ".join(shown[:MAX_SUBJECTS_SHOWN])}
         )
+    if any(_watched(item) for item in items):
+        messages.append({"role": "system", "content": WATCHED_MESSAGE})
     messages.append({"role": "user", "content": "\n".join(lines)})
     return messages
 
@@ -198,6 +210,8 @@ def labels_from_reply(reply: object, items: list) -> Labels:
             continue  # not labelled
         labels.subjects[i] = subject
         brand = clean_label(entry.get("brand"))
+        if _watched(items[i]):
+            brand = None  # the service and a title are no brand the person shops for
         if brand is not None and len(brand) <= MAX_BRAND_CHARS and _brand_in(brand, _words(items[i])):
             labels.brands[i] = brand
     labels.not_labelled = set(range(len(items))) - set(labels.subjects) - labels.sensitive
@@ -259,6 +273,11 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
         sittings = _sittings(items, members)
         if sittings is not None:
             value["sittings"] = sittings
+        titles = [_words(items[i]) for i in members if _watched(items[i])]
+        if titles:
+            # Counted apart and each title once: one watched in three months is three items.
+            value["searches"] -= len(titles)
+            value["watched"] = len(set(titles))
         if value["slots"]:
             # The largest count. On a tie, the name that comes first in the alphabet.
             value["busiest_slot"] = min(value["slots"], key=lambda slot: (-value["slots"][slot], slot))

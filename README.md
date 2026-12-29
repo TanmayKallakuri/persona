@@ -69,6 +69,33 @@ python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
 The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
 It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
 
+## Netflix viewing history
+
+Netflix has no interface for other programs, so the person downloads their own history and hands Persona the file. Persona never signs in to Netflix. `scripts/import_history.py` turns the file into `viewed` events. It uses no model, no browser and no worker.
+
+How to get the file, in a web browser (the Netflix app does not offer it):
+
+1. Sign in at netflix.com and open Account.
+2. Open Profiles and pick your own profile. Each profile has a file of its own, and only your own belongs in your persona.
+3. Open Watch history (older pages call it Viewing activity).
+4. At the bottom of the page choose Download all. The browser saves `NetflixViewingHistory.csv`.
+
+```
+modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv
+modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv --send
+modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles
+```
+
+The first is a dry run that prints counts, the second stores the events, and the third makes the traits (a dream does that too). Where a `.env` holds the keys, `python scripts/import_history.py --source netflix --file <csv> --user <uuid> [--send]` does the same.
+
+The file has two columns, `Title` and `Date`. One event stands for one title in one month, and a season of a series is one title, so a season watched in a week does not outweigh everything else. Titles from the last year are taken, as with the calendar. The order of day and month follows the language of the account: the script reads the whole file in the one order that fits it and stops when none or two do. Importing a newer file later adds only what is new. The event's day is the first of the month, which stands for the month.
+
+The trait maker is told that such a line is something the person watched, and gives the genre or the field as its subject. The words of an event begin with `watched on Netflix:`, so a film named "Drive" is not taken for something in a shop. A title gives no brand, and a trait's value counts titles as `watched`, apart from searches and purchases.
+
+The next service with such a file is one more entry in `SOURCES` in `persona/collectors/history.py`: its columns and what the person did there. A file that is not a CSV (Google Takeout and X's archive are JSON) also needs a few lines that read it into rows. Only Netflix is there today.
+
+The file is personal data: only counts and statuses are printed, and nothing from a real file goes into the repo, a test or a log. Not there yet: handing over the file in the app.
+
 ## The app's door
 
 The phone app holds an account made with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
@@ -405,7 +432,7 @@ python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 ```
 
-Persona asks no user for an export. What it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
+Persona asks a user for a file of their own only where the service has no other door, which today is Netflix. Everything else it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
 
 The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase. From step AV an item is also a note the chat kept of what the person said, or an item the person looked at: each goes to the model as one line that starts with `said:` or `viewed:`, and counts in a trait's value with the searches.
 
