@@ -112,10 +112,14 @@
     and was not declined go to the trait maker (rule 21) and to no other model, as one
     event for a title and a month, and go with the connection. A place goes to no model.
     A read is kept only for the connection it was made with, and only through
-    `google_calendar_replace`. The receipts in the mail are the one thing the pipeline
+    `google_calendar_replace`. The receipts and the job mails are the one thing the pipeline
     reads itself (`persona/mail.py`): with a short-lived access token, only with GET
-    requests to Gmail, only mail Gmail marks as a purchase, and never a mail about signing
-    in. The text goes to the extractor (rule 21) and nowhere else, and nothing of a mail is
+    requests to Gmail, only mail Gmail marks as a purchase or that comes from one of the
+    addresses in `JOB_SENDERS`, and never a mail about signing in. Those addresses are the
+    ones LinkedIn and Indeed confirm an application and send job alerts from: never one
+    that carries messages, invitations or other people's news. Of a job mail are kept the
+    site, whether it was an application or an alert, and the job's title or the words of
+    the search. Never the employer, a place, a pay or a person. The text goes to the extractor (rule 21) and nowhere else, and nothing of a mail is
     printed or logged.
     A mail is shown to the extractor once: the ids of the mails it has dealt with are
     kept (`mail_reads`), an id and nothing else of a mail.

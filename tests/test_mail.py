@@ -90,6 +90,7 @@ class World(unittest.TestCase):
         self.sent: list[dict] = []
         self.shown: list[list] = []
         self.listed = ["m1"]
+        self.job_lists: dict[str, list[str]] = {}  # by the query: applications, alerts
         self.mails = {"m1": message()}
         self.model_reply = reply_with(ITEMS)
         self.token_reply = (200, json.dumps({"access_token": ACCESS, "expires_in": 3599, "scopes": ["openid", MAIL_SCOPE]}))
@@ -98,7 +99,8 @@ class World(unittest.TestCase):
     def get(self, access, path, params):
         self.gets.append((access, path, params))
         if path == "":
-            return 200, {"messages": [{"id": found} for found in self.listed]}
+            listed = self.listed if dict(params)["q"] == mail.PURCHASES else self.job_lists.get(dict(params)["q"], [])
+            return 200, {"messages": [{"id": found} for found in listed]}
         found = self.mails.get(path.lstrip("/"))
         return (200, found) if found is not None else (404, {"error": {"code": 404}})
 
@@ -296,7 +298,7 @@ class SecondRoundTest(unittest.TestCase):
             asked.append(1)
             return 200, {"messages": [{"id": "same"}], "nextPageToken": "again"}
 
-        self.assertEqual(mail.purchase_ids(get, ACCESS, 100), ["same"])
+        self.assertEqual(mail.mail_ids(get, ACCESS, 100), ["same"])
         self.assertEqual(len(asked), 50)
 
 
@@ -370,7 +372,7 @@ class ReviewFixesRunTest(World):
             return (401, {"error": {"code": 401}}) if path == "/m2" else self.get(access, path, params)
 
         run = mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, self.caller, today=TODAY, get=get, post=self.post, send=self.send)
-        self.assertEqual((run.token_ended, run.opened, run.unreadable, calls), (True, 1, 0, ["", "/m1", "/m2"]))
+        self.assertEqual((run.token_ended, run.opened, run.unreadable, calls), (True, 1, 0, ["", "", "", "/m1", "/m2"]))
 
     def test_a_mail_google_cannot_be_reached_for_is_passed_over_and_a_list_that_fails_ends_the_run(self):
         self.listed = ["m1", "m2"]
@@ -552,6 +554,112 @@ class KindsTest(World):
         self.assertNotIn("kind", mail.extract.ORDER_ITEMS_SCHEMA["properties"])
 
 
+APPLIED_MAIL = """<p>Your application was sent to Zorblat Labs</p><p>Senior Data Engineer II, Payments</p>
+<p>Zorblat Labs - Springfield (Remote)</p><p>Applied on December 1, 2026</p>"""
+ALERT_MAIL = """<p>Your job alert for data engineer in Springfield</p><p>30+ new jobs match your search</p>
+<p>Analytics Engineer</p><p>Quibble Inc - Springfield</p>"""
+LINKEDIN = "LinkedIn <jobs-noreply@linkedin.com>"
+LINKEDIN_ALERT = "LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>"
+INDEED = "Indeed Apply <indeedapply@indeed.com>"
+APPLICATIONS, ALERTS = mail.JOB_MAILS
+
+
+class JobMailsTest(World):
+    """A job mail of LinkedIn or Indeed: that the person applied, or an alert they set up."""
+
+    def setUp(self):
+        super().setUp()
+        self.listed, self.job_lists = [], {APPLICATIONS: ["j1"]}
+
+    def read_one(self, html: str, sender: str, kind: object, title: object, **more) -> list[dict]:
+        self.sent.clear()
+        self.mails["j1"] = message("j1", html, "Your application was sent", sender)
+        self.model_reply.choices[0].message.content = json.dumps({"kind": kind, "title": title})
+        self.last = self.run_read(**more)
+        return [event for body in self.sent for event in body["events"]]
+
+    def test_an_application_keeps_the_site_and_the_title_and_nothing_else(self):
+        for sender, site, name in ((LINKEDIN, "linkedin", "LinkedIn"), (INDEED, "indeed", "Indeed")):
+            (event,) = self.read_one(APPLIED_MAIL, sender, "applied", "Senior Data Engineer II, Payments")
+            self.assertEqual(event, {
+                "collector": "email", "type": "viewed", "occurred_at": "2026-12-01T19:30:00Z", "item_ref": "j1:job",
+                "payload": {"name": f"applied for a job on {name}: Senior Data Engineer II, Payments"}, "raw_ref": "gmail:j1",
+            })  # fmt: skip
+            (body,) = self.sent
+            self.assertEqual((body["site"], list(body["site_record"])), (site, ["summary"]))
+            for private in ("Zorblat", "Springfield", "Remote"):
+                self.assertNotIn(private, json.dumps(body))
+            self.assertEqual((self.last.jobs, self.last.job_mails, self.last.with_items, self.last.items_kept), ({"applied": 1}, 1, 0, 0))
+
+    def test_an_alert_is_one_event_for_its_words_and_a_month(self):
+        self.job_lists = {ALERTS: ["a1", "a2"]}
+        self.mails = {found: message(found, ALERT_MAIL, "New jobs for you", LINKEDIN_ALERT) for found in ("a1", "a2")}
+        self.model_reply.choices[0].message.content = json.dumps({"kind": "alert", "title": "data engineer"})
+        run = self.run_read()
+        first, second = (event for body in self.sent for event in body["events"])
+        self.assertEqual(first["payload"], {"name": "job alert on LinkedIn: data engineer"})
+        self.assertEqual((first["occurred_at"], run.jobs), ("2026-12-01T00:00:00Z", {"alert": 2}))
+        self.assertEqual((first["item_ref"], first["occurred_at"]), (second["item_ref"], second["occurred_at"]))
+        self.assertEqual(["site_record" in body for body in self.sent], [True, False])
+
+    def test_what_the_mail_does_not_show_or_the_model_is_not_sure_of_is_not_kept(self):
+        for kind, title, dropped in (("applied", "Head of Zebras", 1), ("alert", None, 1), ("applied", "II", 1), ("other", "Senior Data Engineer II, Payments", 0)):
+            with self.subTest(kind=kind, title=title):
+                marked: list[str] = []
+                self.assertEqual(self.read_one(APPLIED_MAIL, LINKEDIN, kind, title, mark=marked.extend), [])
+                self.assertEqual((marked, self.last.items_dropped), (["j1"], dropped))  # dealt with, and not opened again
+        for kind in ("hired", None, 7):
+            self.assertEqual(self.read_one(APPLIED_MAIL, LINKEDIN, kind, "Senior Data Engineer II, Payments"), [])
+            self.assertEqual(self.last.failed_calls, 1)
+
+    def test_only_the_named_senders_are_asked_for_and_shown(self):
+        for sender in (
+            "Sam <messages-noreply@linkedin.com>", "jobs-noreply@linkedin.com.evil.example", "jobs-noreply@linkedin.com <sam@friends.example>", "Sam <sam@friends.example>",
+        ):  # fmt: skip
+            with self.subTest(sender=sender):
+                marked: list[str] = []
+                self.assertEqual(self.read_one(APPLIED_MAIL, sender, "applied", "Senior Data Engineer II, Payments", mark=marked.extend), [])
+                self.assertEqual((self.shown, marked, self.last.unreadable), ([], [], 1))
+        self.assertEqual({dict(params)["q"] for _, path, params in self.gets if path == ""}, {
+            "category:purchases newer_than:1y -from:chase.com",
+            "from:(jobs-noreply@linkedin.com OR indeedapply@indeed.com) newer_than:1y",
+            "from:(jobalerts-noreply@linkedin.com OR alert@indeed.com OR donotreply@jobalert.indeed.com) newer_than:1m",
+        })  # fmt: skip
+
+    def test_a_job_mail_is_asked_about_as_one_and_a_receipt_as_a_receipt(self):
+        asked = []
+
+        def caller(model_id, messages, schema, schema_name):
+            asked.append((messages[0]["content"], schema))
+            return self.model_reply
+
+        self.listed = ["m1", "j1"]  # Gmail can sort a job mail as a purchase too
+        self.mails["j1"] = message("j1", APPLIED_MAIL, "Your application was sent", LINKEDIN)
+        run = mail.read_purchases(GOOGLE, INGEST, TOKEN, USER, Guard(), MODEL, caller, today=TODAY, get=self.get, post=self.post, send=self.send)
+        self.assertEqual(asked, [(mail.JOB_SYSTEM_MESSAGE, mail.JOB_SCHEMA), (mail.MAIL_SYSTEM_MESSAGE, mail.MAIL_SCHEMA)])
+        self.assertEqual((run.opened, run.known, run.waiting, run.jobs_listed, run.listed), (2, 0, 0, 1, 2))
+
+    def test_job_mails_take_a_part_of_the_limit_and_the_rest_waits(self):
+        jobs = [f"j{number}" for number in range(mail.MOST_JOB_MAILS + 5)]
+        self.job_lists, self.listed = {APPLICATIONS: jobs}, ["m1", "m2", "m3"]
+        self.mails = {found: message(found, APPLIED_MAIL, "Sent", LINKEDIN) for found in jobs} | {found: message(found) for found in self.listed}
+        run = self.run_read(limit=mail.MOST_JOB_MAILS + 2, known={"j0", "m1"})
+        opened = [path.lstrip("/") for _, path, _ in self.gets if path]
+        self.assertEqual(opened, jobs[1 : mail.MOST_JOB_MAILS + 1] + ["m2", "m3"])
+        self.assertEqual((run.known, run.waiting, run.job_mails), (2, 4, mail.MOST_JOB_MAILS))
+        self.assertEqual(len([path for _, path, _ in self.gets if path == ""]), 3)
+        self.gets.clear()
+        self.run_read(limit=1)
+        self.assertEqual([path for _, path, _ in self.gets if path], ["/j0"])
+
+    def test_the_words_of_an_event_are_the_ones_the_trait_maker_knows(self):
+        (event,) = self.read_one(APPLIED_MAIL, LINKEDIN, "applied", "Senior Data Engineer II, Payments")
+        item = {"kind": "viewed", "words": event["payload"]["name"]}
+        self.assertEqual(traits.messages_for([item])[1]["content"], traits.JOBS_MESSAGE)
+        labels = traits.labels_from_reply({"labels": [{"i": 0, "subject": "data jobs", "brand": "data engineer", "sensitive": False}]}, [item])
+        self.assertEqual((labels.subjects, labels.brands), ({0: "job search"}, {0: "data engineer"}))
+
+
 class BacklogTest(World):
     def test_each_run_goes_on_with_the_older_mails(self):
         self.listed = [f"m{number}" for number in range(1, 8)]  # newest first
@@ -597,14 +705,15 @@ class ReadPurchasesTest(World):
         self.assertEqual(second["payload"]["name"], "Almond Croissant")
         self.assertTrue(first["item_ref"].startswith("m1:") and first["item_ref"] != second["item_ref"])
 
-    def test_gmail_is_only_asked_with_get_for_purchases_and_for_each_mail(self):
+    def test_gmail_is_only_asked_with_get_for_purchases_for_job_mails_and_for_each_mail(self):
         self.listed = ["m1", "m2", "m1", "../x", 7]
         self.mails["m2"] = message("m2")
         self.run_read(limit=10)
         self.assertEqual(self.posts, [(GOOGLE, TOKEN, {"op": "access_token", "user_id": USER})])
         self.assertEqual(self.gets[0], (ACCESS, "", [("q", "category:purchases newer_than:1y -from:chase.com"), ("maxResults", "500"), ("fields", "messages(id),nextPageToken")]))
-        self.assertEqual([call[1] for call in self.gets[1:]], ["/m1", "/m2"])
-        for call in self.gets[1:]:
+        self.assertEqual([dict(params)["q"] for _, _, params in self.gets[1:3]], list(mail.JOB_MAILS))
+        self.assertEqual([call[1] for call in self.gets[1:]], ["", "", "/m1", "/m2"])
+        for call in self.gets[3:]:
             self.assertEqual(call[2], [("format", "full"), ("fields", "id,internalDate,payload")])
         self.assertTrue(mail.GMAIL_MESSAGES.startswith("https://gmail.googleapis.com/"))
 
@@ -668,18 +777,18 @@ class ReadPurchasesTest(World):
             asked.append(dict(params))
             return 200, pages[dict(params).get("pageToken", "")]
 
-        self.assertEqual(mail.purchase_ids(get, ACCESS, 3), ["a", "b", "c"])
+        self.assertEqual(mail.mail_ids(get, ACCESS, 3), ["a", "b", "c"])
         self.assertEqual([call["maxResults"] for call in asked], ["3", "1"])
-        self.assertEqual(mail.purchase_ids(get, ACCESS, 50), ["a", "b", "c", "d"])
+        self.assertEqual(mail.mail_ids(get, ACCESS, 50), ["a", "b", "c", "d"])
         with self.assertRaises(MailError):
-            mail.purchase_ids(lambda *a: (403, {"error": "x"}), ACCESS, 5)
+            mail.mail_ids(lambda *a: (403, {"error": "x"}), ACCESS, 5)
 
     def test_the_spend_cap_stops_the_run(self):
         self.listed = ["m1", "m2", "m3"]
         self.mails = {name: message(name) for name in self.listed}
         run = self.run_read(guard=Guard(cap_after=1))
         # The mail the cap refused was not read.
-        self.assertEqual((run.cap_reached, run.opened, run.with_items, len(self.gets)), (True, 1, 1, 3))
+        self.assertEqual((run.cap_reached, run.opened, run.with_items, len(self.gets)), (True, 1, 1, 5))
 
     def test_a_model_call_that_fails_and_a_backend_that_does_not_store_are_counted(self):
         self.model_reply = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=10, completion_tokens=1), choices=[SimpleNamespace(message=SimpleNamespace(content="not json"))])
