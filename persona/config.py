@@ -11,6 +11,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = REPO_ROOT / ".env"
 
 REQUIRED_KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY", "INGEST_URL", "INGEST_TOKEN")
+# The test mailbox. Only a welcome a founder runs with --code-from-test-mailbox uses the two
+# (persona/code_mail.py), and everything else runs without them.
+OPTIONAL_KEYS = ("TEST_MAILBOX_ADDRESS", "TEST_MAILBOX_APP_PASSWORD")
 DEFAULT_DAILY_CAP_USD = 5.0
 
 
@@ -25,11 +28,13 @@ class Config:
     ingest_url: str
     ingest_token: str = field(repr=False)
     daily_cap_usd: float = DEFAULT_DAILY_CAP_USD
+    test_mailbox_address: str = field(default="", repr=False)
+    test_mailbox_app_password: str = field(default="", repr=False)
 
 
 def settings_held(environ) -> list[str]:
-    """The names from REQUIRED_KEYS that are present in the mapping. Names only, never a value."""
-    return [name for name in REQUIRED_KEYS if name in environ]
+    """The names of settings that are present in the mapping. Names only, never a value."""
+    return [name for name in (*REQUIRED_KEYS, *OPTIONAL_KEYS) if name in environ]
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -52,7 +57,7 @@ def read_env_file(path: Path) -> dict[str, str]:
 def load_config(env_path: Path = ENV_PATH) -> Config:
     """Read settings from .env; a variable set in the process environment wins."""
     values = read_env_file(env_path)
-    for name in (*REQUIRED_KEYS, "DAILY_CAP_USD"):
+    for name in (*REQUIRED_KEYS, *OPTIONAL_KEYS, "DAILY_CAP_USD"):
         if os.environ.get(name, "").strip():
             values[name] = os.environ[name].strip()
 
@@ -80,4 +85,6 @@ def load_config(env_path: Path = ENV_PATH) -> Config:
         ingest_url=values["INGEST_URL"],
         ingest_token=values["INGEST_TOKEN"],
         daily_cap_usd=cap,
+        test_mailbox_address=values.get("TEST_MAILBOX_ADDRESS", ""),
+        test_mailbox_app_password=values.get("TEST_MAILBOX_APP_PASSWORD", ""),
     )

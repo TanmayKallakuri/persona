@@ -1142,9 +1142,10 @@ class WelcomeScriptTest(unittest.TestCase):
         self.ran: list[dict] = []
 
     def main(self, *arguments: str, environ=None, keyring="the keyring") -> int:
-        def run_welcome(config, store, logins, user, site, claim=None):
+        def run_welcome(config, store, logins, user, site, claim=None, mail_door=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
+            self.assertIsNone(mail_door)  # no run here asks for the test mailbox
             self.ran.append({
                 "store": store, "logins": logins, "login": login, "user": user, "site": site, "claim": claim,
                 "environment": dict(self.welcome.os.environ),
@@ -1164,9 +1165,17 @@ class WelcomeScriptTest(unittest.TestCase):
             except SystemExit as stop:
                 return stop.code
 
-    def test_its_only_flags_are_the_user_the_site_and_the_claim(self):
+    def test_its_only_flags_are_the_user_the_site_the_claim_and_a_founders_test_mailbox(self):
         source = (SCRIPTS / "welcome.py").read_text(encoding="utf-8")
-        self.assertEqual(sorted(set(part for part in source.split('"') if part.startswith("--"))), ["--claim", "--site", "--user"])
+        self.assertEqual(
+            sorted(set(part for part in source.split('"') if part.startswith("--"))),
+            ["--claim", "--code-from-test-mailbox", "--site", "--user"],
+        )
+        # The test mailbox is a founder's flag. A pickup never passes it, and the
+        # script refuses it beside a claim.
+        self.assertNotIn("test-mailbox", (SCRIPTS.parent / "persona" / "pickup.py").read_text(encoding="utf-8"))
+        self.assertEqual(self.main("--claim", CLAIM, "--code-from-test-mailbox"), 2)
+        self.assertEqual(self.ran, [])
 
     def test_by_hand_it_is_a_founders_pass_with_no_claim_and_reads_the_keyring(self):
         self.assertEqual(self.main(), 0)

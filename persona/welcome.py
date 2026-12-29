@@ -43,7 +43,7 @@ from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
-from persona.mapping import SIGNIN_PAGES, SITES
+from persona.mapping import SIGNIN_PAGES, SITES, TEST_MAILBOX_SITES
 from persona.signin import SIGNED_IN, CodeDoor, ViewDoor, sign_in, user_sign_in, web_page_open
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
@@ -132,13 +132,21 @@ def run_welcome(
     claim: str | None = None,
     read_name: Callable = read_account_name,
     person_signin: Callable = user_sign_in,
+    mail_door: CodeDoor | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
     claim is given by a pickup: the name of the handing-out this welcome is for. The
     backend then lets it start only while that is the current one and no pass was made.
     After a sign-in the site confirmed, the name the site shows for the account is read
-    from the page and stored with the connection. It is never printed."""
+    from the page and stored with the connection. It is never printed.
+    mail_door is given by a founder's run with --code-from-test-mailbox: the
+    code the site mails is then read from the test mailbox, and the app is not asked. It
+    is taken only on a practice site named for it, and never in a pickup's welcome."""
+    if mail_door is not None and (claim is not None or site not in TEST_MAILBOX_SITES or site in SIGNIN_PAGES):
+        out("The test mailbox is read only in a founder's own welcome on a practice site named for it.")
+        out("Stopped. Nothing was opened.")
+        return 1
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -211,7 +219,9 @@ def run_welcome(
                                 signin_page, login, host_of(SITES[site]),
                                 # When the site asks for a code: the app asks the user,
                                 # and this is how the code they type there comes back.
-                                code_door=CodeDoor(
+                                # With the test mailbox the code is read there, and the
+                                # backend is told of no code step.
+                                code_door=mail_door or CodeDoor(
                                     want=lambda: store.signin_code_want(connection_id),
                                     take=lambda: store.signin_code_take(connection_id),
                                     close=lambda: store.signin_code_close(connection_id),

@@ -39,6 +39,11 @@ SIGNIN_PAGES = {
     "target": ("https://www.target.com/orders", "https://www.target.com/orders"),
 }
 
+# The sites whose mailed sign-in code a founder's welcome may read from the test mailbox
+# (persona/code_mail.py). Practice sites only: a site is added here only on a founder's
+# word, and never one in SIGNIN_PAGES.
+TEST_MAILBOX_SITES = ("practicesoftwaretesting",)
+
 ROLE = "site_mapper"
 
 TRACE_FIELDS = (

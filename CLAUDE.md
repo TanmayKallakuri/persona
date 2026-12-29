@@ -30,6 +30,16 @@
     hand, for that one sign-in: nothing is forwarded from a phone, and no message or mail
     is read for a code. A code is never printed, logged, put in an error or passed to a
     model. Any other code form ends the sign-in.
+    One mailbox is read for a code: the test mailbox, one made for practice sites to mail
+    their sign-in codes to, with no person's mail in it (`persona/code_mail.py`). It is read only in a welcome a founder runs by
+    hand with `--code-from-test-mailbox`, never in a pickup's, and only for a practice
+    site named in `TEST_MAILBOX_SITES` in `persona/mapping.py`: a site is added there
+    only on a founder's word, and never one of `SIGNIN_PAGES`. It is read by code in the
+    main process, read-only: only mail that arrived after that sign-in began, only from
+    an address on the site's own host, and of it only the code, which the welcome types
+    once on that host. Nothing of a mail is printed, logged, stored or passed to a model.
+    The mailbox's password is kept like every other key (rule 1). No mail of a user is
+    read for a code: rule 18 stands.
     On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`:
     a real site belongs there) the welcome types nothing, and no login is saved or read
     for the site. It opens the site's own sign-in page in its browser, Kernel gives an
