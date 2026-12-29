@@ -332,8 +332,8 @@ class AllowedHostsTest(unittest.TestCase):
 
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 52)
-        self.assertEqual(len(set(REASON_CODES)), 52)
+        self.assertEqual(len(REASON_CODES), 56)
+        self.assertEqual(len(set(REASON_CODES)), 56)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -388,6 +388,7 @@ class ReasonCodesTest(unittest.TestCase):
             "extract_reply_not_valid", "extract_call_failed", "extract_failed",
             "order_page_not_read", "hosts_not_approved", "browser_not_restricted",
             "page_block_not_set", "page_block_lost", "write_blocked",
+            "page_incomplete", "page_unreadable", "purchases_rejected", "access_blocked",
         }  # fmt: skip
         session_codes = (
             "session_not_signed_in", "no_kept_session", "session_error", "session_not_kept",

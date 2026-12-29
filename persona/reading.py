@@ -41,6 +41,9 @@ from persona.browser import (
 from persona.config import Config
 from persona.extract import ROLE as EXTRACTOR_ROLE
 from persona.extract import (
+    ACCEPTED,
+    EMPTY,
+    INCOMPLETE,
     SAVED_SYSTEM_MESSAGE,
     VIEWED_SYSTEM_MESSAGE,
     PageCollector,
@@ -392,6 +395,12 @@ def run_reading(
         state, code = "failed", "order_page_not_read"
     events: list[dict] = []
     calls = []
+    outcomes: list[str] = []  # what the read of each page with purchases came to
+    # The page block failed a request to a host the job may read, or may have: a page can
+    # say that there are no orders for want of its answer.
+    unanswered = writes_blocked > len(refused) or any(
+        host_of(address) in allowed_hosts for _, address in refused
+    )
     if held:
         extractor = models.model_for(EXTRACTOR_ROLE)
         try:
@@ -417,9 +426,15 @@ def run_reading(
             else:
                 call = extract_page(guard, extractor, caller, address, text, today)
             calls.append(call)
-            worked = call.code is None
+            worked, reason = call.code is None, call.code
             if worked:
                 events.extend(call.extraction.events)
+            if worked and call.extraction.outcome:  # None: a list of saved or viewed items
+                outcome = call.extraction.outcome
+                if outcome == EMPTY and unanswered:
+                    outcome = INCOMPLETE
+                outcomes.append(outcome)
+                reason = None if outcome in (ACCEPTED, EMPTY) else outcome
             # The row holds numbers and the page address: no page text and no item's name.
             trace.append(
                 {
@@ -432,8 +447,8 @@ def run_reading(
                     if worked
                     else {},
                     "url": address,
-                    "allowed": worked,
-                    "reason_code": call.code,
+                    "allowed": reason is None,
+                    "reason_code": reason,
                     "latency_ms": call.latency_ms,
                     "tokens_in": call.tokens_in,
                     "tokens_out": call.tokens_out,
@@ -449,6 +464,11 @@ def run_reading(
     ):
         # The walk opened an order page whose text was never held.
         state, code = "failed", "order_page_not_read"
+    elif state == "done" and ACCEPTED not in outcomes:
+        # Not one purchase was kept. That is an empty history only when each page was
+        # shown to be one: else the job ends with what the first other page came to.
+        code = next((outcome for outcome in outcomes if outcome != EMPTY), None)
+        state = "failed" if code else "done"
 
     worker_counts = result.get("counts") or {}
     counts = _counts(trace, worker_counts.get("page_loads", 0), worker)
