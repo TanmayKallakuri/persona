@@ -24,6 +24,7 @@ from persona.persona_store import PersonaStore, PersonaStoreError
 from persona.spend import SpendGuard
 from persona.traits import (
     CHUNK_ITEMS,
+    JOB_SEARCH,
     JOINED_VERSION,
     LABEL_VERSION,
     MAX_BRAND_CHARS,
@@ -125,7 +126,7 @@ def join(
     published as they are, and an item without one is left out and asked about on the next
     run. With no interest joined before, the first labels are published."""
     call = JoinCall(None)
-    subjects = set(labels.subjects.values()) - {NO_TOPIC}
+    subjects = set(labels.subjects.values()) - {NO_TOPIC, JOB_SEARCH}
     if len(subjects) < 2:
         return labels, LABEL_VERSION, call  # nothing to join
     stored = {item["id"]: stored_label(item) for item in read_items(store, user_id, tz, maker, JOINED_VERSION)}
