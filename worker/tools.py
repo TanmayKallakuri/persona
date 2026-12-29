@@ -45,7 +45,15 @@ from persona.guards import (
     link_address,
     text_for_trace,
 )
-from persona.page_read import MAX_FIELDS, MAX_PAGE_CHARS, MAX_ROWS, READ_PAGE_JS
+from persona.page_read import (
+    MAX_FIELDS,
+    MAX_PAGE_CHARS,
+    MAX_PAGE_LOADS,
+    MAX_ROWS,
+    MIN_SECONDS_BETWEEN_LOADS,
+    PROBE_JS,
+    READ_PAGE_JS,
+)
 from worker.chat_model import strip_code_fence
 
 KEEP_ACTIONS = ("navigate", "scroll", "click", "extract", "wait", "done")
@@ -59,32 +67,7 @@ NavigateOnly = create_model(
 _ACTION_NAME = re.compile(r"[a-z_]{1,40}")
 
 MAX_STEPS = 25
-MAX_PAGE_LOADS = 15
-MIN_SECONDS_BETWEEN_LOADS = 2.0
 MAX_REFUSED_IN_A_ROW = 3
-
-# Read-only look at the page that just loaded: its HTTP status and block markers.
-_PROBE_JS = r"""(() => {
-  const nav = performance.getEntriesByType('navigation')[0];
-  const title = document.title || '';
-  return {
-    status: (nav && nav.responseStatus) || 0,
-    ready: document.readyState,
-    title: title.slice(0, 120),
-    captcha_visible: [...document.querySelectorAll(
-      'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]'
-    )].some((frame) => {
-      const box = frame.getBoundingClientRect();
-      const style = getComputedStyle(frame);
-      return box.width > 1 && box.height > 1 && style.display !== 'none'
-        && style.visibility !== 'hidden' && (!frame.checkVisibility || frame.checkVisibility());
-    }),
-    // Visible text of the page itself; text inside a CAPTCHA frame is not part of it.
-    text_chars: ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim().length,
-    challenge: /just a moment|attention required|verify you are human|checking your browser/i.test(title)
-      || !!document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running'),
-  };
-})()"""
 
 
 def removed_actions() -> list[str]:
@@ -210,7 +193,7 @@ class GuardedTools(Tools):
         try:
             cdp_session = await browser_session.get_or_create_cdp_session()
             result = await cdp_session.cdp_client.send.Runtime.evaluate(
-                params={"expression": _PROBE_JS, "returnByValue": True},
+                params={"expression": PROBE_JS, "returnByValue": True},
                 session_id=cdp_session.session_id,
             )
             value = result.get("result", {}).get("value")

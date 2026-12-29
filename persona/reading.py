@@ -17,6 +17,9 @@ cannot be set ends the job the same way, and the job's detail says which it was:
 tab. While the worker runs, the main process asks the page block whether it is still in
 place. When it is not, the worker is stopped at once and the job ends failed with
 page_block_lost.
+When the model chooses to, the orders that are left are read after the worker has ended, two
+at a time, each in a fresh browser of its own that loads the same kept session. Each is as
+restricted as the first and has its own page block.
 Nothing is kept from a read whose page block was not in place when it ended: no extractor
 call, no page, no event. That holds in every state. A walk that ended blocked stays blocked.
 """
@@ -25,11 +28,13 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
-from typing import Callable
+from typing import Callable, Iterator
 
 from persona.browser import (
     BrowserConnectError,
@@ -65,9 +70,11 @@ from persona.guards import (
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
+from persona.page_read import MAX_PAGE_LOADS, MIN_SECONDS_BETWEEN_LOADS
+from persona.profile_read import ProfileRead, read_kept_session
 from persona.rules import EXTRACT_QUERY, JOB_RULES, WAIT_SECONDS, ReaderPages
 from persona.runner import WorkerRun, run_worker
-from persona.signin import SIGNED_IN, check_session, on_site, web_page_open
+from persona.signin import DANGER_KINDS, SIGNED_IN, check_session, on_site, web_page_open
 from persona.spend import SpendGuard
 
 ROLE = "account_reader"
@@ -122,7 +129,8 @@ def failed_reading(
 
 _READER_TASK = """Direct a read-only shopping browser. Choose exactly one offered action.
 Read the current page when ready. Wait if it is still loading or an index has no links yet.
-Visit the remaining approved pages by their IDs, prioritizing order details. Finish when
+Visit the remaining approved pages by their IDs, prioritizing order details. When parallel
+is offered, prefer it: it reads every remaining order and ends the walk. Finish when
 complete. Stop if the page cannot be read. Reply only with JSON {"choice":"action_id"}."""
 
 
@@ -138,6 +146,7 @@ class ModelReader(ReaderPages):
         self.waits = 0
         self.expected = addresses[0]
         self.pending_read = False
+        self.parallel_orders: list[str] = []  # the orders left to read once the worker has ended
 
     def _kind(self, address: str) -> str:
         if saved_page(address, self._addresses):
@@ -161,6 +170,8 @@ class ModelReader(ReaderPages):
             f"page{i}": url for i, url in enumerate(self._queue)
             if approved_address(url, self._addresses) and check_navigate(url, host_of(current)).allowed
         }
+        if self.parallel_orders:
+            raise ValueError("The walk was already ended")
         choices = {"stop": "fail this walk"}
         if current not in held and self.waits < 2:
             choices["wait"] = "observe again after loading"
@@ -168,6 +179,10 @@ class ModelReader(ReaderPages):
             choices["read"] = "collect this page"
         else:
             choices.update({key: self._kind(url) for key, url in targets.items()})
+            if len(targets) >= 2 and len(targets) == len(self._queue) and all(
+                approved_address(url, self._patterns) for url in targets.values()
+            ):
+                choices["parallel"] = "read all remaining orders, two at a time, and end walk"
             if held and not targets:
                 choices["finish"] = "end walk"
 
@@ -202,6 +217,10 @@ class ModelReader(ReaderPages):
             choice = None
         if not isinstance(choice, str) or choice not in choices:
             choice = "stop"
+        if choice == "parallel":
+            # The worker ends its walk first. The addresses are the code's, never the model's.
+            self.parallel_orders = list(targets.values())
+            choice = "finish"
         action = self._action(choice, targets)
         message = SimpleNamespace(content=self._reply(action))
         return SimpleNamespace(usage=response.usage, choices=[SimpleNamespace(message=message)])
@@ -224,6 +243,40 @@ class ModelReader(ReaderPages):
         return action
 
 
+def _in_pairs(read: Callable[[str], ProfileRead], addresses: list[str]) -> Iterator[tuple[str, ProfileRead]]:
+    """Read the addresses two at a time. The second of a pair starts after the pause every
+    page load keeps, and nothing more is started once a read has failed."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for start in range(0, len(addresses), 2):
+            pair = addresses[start : start + 2]
+            reads = [pool.submit(read, pair[0])]
+            if len(pair) == 2:
+                time.sleep(MIN_SECONDS_BETWEEN_LOADS)
+                if not reads[0].done() or reads[0].result().outcome == SIGNED_IN:
+                    reads.append(pool.submit(read, pair[1]))
+            done = [(address, future.result()) for address, future in zip(pair, reads)]
+            yield from done
+            if any(item.outcome != SIGNED_IN for _, item in done):
+                return
+
+
+def _refused_rows(refused: list[tuple[str, str]], first: int) -> list[dict]:
+    """One trace row for each request the page block failed, numbered from first."""
+    return [
+        {
+            **{name: None for name in TRACE_FIELDS},
+            "step": number,
+            "tool": PAGE_REQUEST,
+            "args_redacted": {"method": method},
+            "url": address,
+            "allowed": False,
+            "reason_code": "write_blocked",
+            "model": None,
+        }
+        for number, (method, address) in enumerate(refused, start=first)
+    ]
+
+
 def run_reading(
     config: Config,
     guard: SpendGuard,
@@ -239,6 +292,7 @@ def run_reading(
     block: Callable = page_guard,
     make_caller: Callable[..., ModelCaller] = caller_for,
     today: date | None = None,
+    read_order: Callable[..., ProfileRead] = read_kept_session,
 ) -> ReadingResult:
     """Check the kept session, walk the approved addresses and extract the order pages
     that were read. Returns the job's end state and the parts to store. profile_name is
@@ -345,19 +399,7 @@ def run_reading(
             {**{name: row.get(name) for name in TRACE_FIELDS}, "step": number, "model": model.id}
         )
     # One row for each request the page block failed, after the worker's rows.
-    for number, (method, address) in enumerate(refused, start=len(trace) + 1):
-        trace.append(
-            {
-                **{name: None for name in TRACE_FIELDS},
-                "step": number,
-                "tool": PAGE_REQUEST,
-                "args_redacted": {"method": method},
-                "url": address,
-                "allowed": False,
-                "reason_code": "write_blocked",
-                "model": None,
-            }
-        )
+    trace += _refused_rows(refused, len(trace) + 1)
     danger = [
         {"kind": row.get("kind"), "detail": row.get("detail") or {}}
         for row in result.get("danger") or []
@@ -383,11 +425,54 @@ def run_reading(
         # The page block was not in place when the read ended: a write may have left.
         state, code = "failed", "page_block_lost"
 
-    # The worker has ended and the browser is deleted. One extractor call for each page
-    # that was held, in the order the pages were taken, whatever state the walk ended in.
-    # A read whose page block was not in place at the end is the one exception, in every
-    # state: its pages are dropped, no extractor call is made and it returns no events.
-    # A walk that ended blocked keeps its state and code. The trace rows stay.
+    # The orders the model left for after the walk. The worker's browser is deleted, and a
+    # walk that did not end well is not gone on with.
+    page_loads = (result.get("counts") or {}).get("page_loads", 0)
+    left = reader.parallel_orders if rule is None and state == "done" else []
+    if left and page_loads + len(left) > MAX_PAGE_LOADS:
+        state, code, left = "failed", "limit_page_loads", []
+
+    def read_one(address: str) -> ProfileRead:
+        return read_order(
+            config, allowed_hosts, profile_name, host_of(SITES[site]), address, orders=read_addresses
+        )
+
+    for address, item in _in_pairs(read_one, left):
+        page_loads += int(item.loaded)
+        order_pages_opened += int(item.loaded)
+        reason = None if item.outcome == SIGNED_IN else item.outcome
+        if reason is None and not collector.take(address, item.text):
+            reason = "order_page_not_read"
+        trace.append(
+            {
+                "step": len(trace) + 1,
+                "tool": "parallel_read",
+                "args_redacted": {"chars": len(item.text)},
+                "url": address,
+                "allowed": reason is None,
+                "reason_code": reason,
+                "latency_ms": item.latency_ms,
+                "tokens_in": 0,
+                "tokens_out": 0,
+                "model": None,
+            }
+        )
+        trace += _refused_rows(item.refused, len(trace) + 1)
+        refused += item.refused
+        writes_blocked += item.refused_count
+        if reason in DANGER_KINDS or reason == "challenge":
+            state, code = "blocked", reason
+            danger.append({"kind": reason, "detail": {"url": address}})
+        elif reason is not None and state != "blocked" and code != "page_block_lost":
+            state, code = "failed", reason
+        if reason == "page_block_lost":
+            block_held = False
+
+    # The browsers are deleted. One extractor call for each page that was held, in the order
+    # the pages were taken, whatever state the walk ended in. A read whose page block was
+    # not in place at the end is the one exception, in every state: its pages are dropped,
+    # no extractor call is made and it returns no events. A walk that ended blocked keeps
+    # its state and code. The trace rows stay.
     if not block_held or code == "page_block_lost":
         collector.drop()
     held = collector.pages()
@@ -470,8 +555,7 @@ def run_reading(
         code = next((outcome for outcome in outcomes if outcome != EMPTY), None)
         state = "failed" if code else "done"
 
-    worker_counts = result.get("counts") or {}
-    counts = _counts(trace, worker_counts.get("page_loads", 0), worker)
+    counts = _counts(trace, page_loads, worker)
     counts["model_calls"] += sum(1 for call in calls if call.answered)
     counts["model_timeouts"] += sum(1 for call in calls if call.timed_out)
     counts["tokens_in"] += sum(call.tokens_in for call in calls)

@@ -9,12 +9,14 @@ login store. The whole file is skipped when no local Chrome is found.
 """
 
 import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
-from persona import signin
+from persona import profile_read, signin
 from persona.login_store import Login
 from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
 from persona.welcome import tab_gone
@@ -541,6 +543,31 @@ REPORTS = ORDERS + "<script>navigator.sendBeacon('/track', 'seen');</script>"
 
 class SessionCheckBrowserTest(BrowserCase):
     """Step L: the check of a kept session in a real browser."""
+
+    def test_an_order_read_with_the_kept_session_gives_text_only_from_its_own_page(self):
+        order = ORDERS_URL + "/42"
+        for body, healthy, outcome in (
+            ("<h1>Test item</h1>", True, SIGNED_IN),
+            ("<h1>Test item</h1>", False, "page_block_lost"),
+            ("<title>Checking your browser</title><p>Test item</p>", True, "challenge"),
+            (MOVES_TO_SIGN_IN, True, NOT_SIGNED_IN),
+        ):
+            with self.subTest(outcome=outcome):
+                tab = self.open({order: body, SIGNIN_URL: ONE_STEP})
+                blocked = SimpleNamespace(healthy=lambda: healthy, refused=[], refused_count=0)
+                with (
+                    mock.patch.object(profile_read, "kernel_browser", return_value=nullcontext("made-up")),
+                    mock.patch.object(profile_read, "page_guard", return_value=nullcontext(blocked)),
+                    mock.patch.object(profile_read, "open_page", return_value=nullcontext(tab)),
+                    mock.patch.object(signin, "SETTLE_PAUSE_MS", 500),
+                ):
+                    read = profile_read.read_kept_session(
+                        SimpleNamespace(kernel_api_key=None), [HOST], "made-up", HOST, order,
+                        orders=[ORDERS_URL, ORDERS_URL + "/*"],
+                    )  # fmt: skip
+                self.assertEqual(read.outcome, outcome)
+                self.assertEqual("Test item" in read.text, outcome == SIGNED_IN)
+                self.assertNotIn("Test item", repr(read))
 
     def check(self, pages: dict[str, str], statuses: dict[str, int] | None = None):
         self.statuses = statuses or {}
