@@ -31,9 +31,9 @@
     is read for a code. A code is never printed, logged, put in an error or passed to a
     model. Any other code form ends the sign-in.
     One mailbox is read for a code: the test mailbox, one made for practice sites to mail
-    their sign-in codes to, with no person's mail in it (`persona/code_mail.py`). It is read only in a welcome a founder runs by
-    hand with `--code-from-test-mailbox`, never in a pickup's, and only for a practice
-    site named in `TEST_MAILBOX_SITES` in `persona/mapping.py`: a site is added there
+    their sign-in codes to, with no person's mail in it (`persona/code_mail.py`). It is
+    read only in a welcome a founder runs by hand with `--code-from-test-mailbox`, never
+    in a pickup's, and only for a practice site named in `TEST_MAILBOX_SITES` in `persona/mapping.py`: a site is added there
     only on a founder's word, and never one of `SIGNIN_PAGES`. It is read by code in the
     main process, read-only: only mail that arrived after that sign-in began, only from
     an address on the site's own host, and of it only the code, which the welcome types

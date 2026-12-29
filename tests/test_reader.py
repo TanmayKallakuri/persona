@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -25,6 +26,7 @@ from persona.guards import REASON_CODES, approved_address
 from persona import rules as rules_module
 from persona.models import ModelsError, build_models, load_models
 from persona.page_guard import PageGuardError
+from persona.profile_read import ProfileRead
 from persona.reading import run_reading
 from persona.rules import JOB_RULES, MAX_PATTERN_PAGES, RULES, ReaderWalk
 from persona.runner import WorkerRun, worker_environment
@@ -539,6 +541,9 @@ class ReadingCase(unittest.TestCase):
 
         return caller
 
+    def read_order(self, *arguments, **keywords):
+        raise AssertionError("an order was read outside the walk")
+
     def read(self, guard=None, addresses=None):
         with contextlib.redirect_stdout(self.printed), contextlib.redirect_stderr(self.printed):
             job = run_reading(
@@ -546,6 +551,7 @@ class ReadingCase(unittest.TestCase):
                 list(READ) if addresses is None else addresses, self.hosts, self.profile,
                 run=self.run_worker, browser=self.browser, page=self.page, check=self.check,
                 block=self.block, make_caller=self.make_caller, today=date(2026, 12, 10),
+                read_order=self.read_order,
             )  # fmt: skip
         # The worker's log tail holds a marker: it is nowhere in the result or in anything printed.
         self.assertNotIn(MARKER, repr(job))
@@ -932,7 +938,81 @@ class ModelReadingTest(ReadingCase):
         views = [json.loads(t[1][1]["content"]) for t in self.turns]
         self.assertTrue(views[1]["loading"])
         self.assertTrue(views[2]["prices"])
-        self.assertEqual(set(views[0]["choices"]), {"page0", "page1", "wait", "stop"})
+        self.assertEqual(set(views[0]["choices"]), {"page0", "page1", "parallel", "wait", "stop"})
+
+    def in_pairs(self, links, found) -> object:
+        """A walk whose model leaves the orders for after it. found is what the read of each
+        address comes to."""
+        self.decisions = ['{"choice":"parallel"}']
+        self.walk = lambda step, _: step(READ[0], links)["done"]["success"]
+        self.opened: list[str] = []
+
+        def read_order(config, hosts, profile, site_host, address, orders):
+            self.assertEqual((config, hosts, profile, site_host, orders), (CONFIG, HOSTS, PROFILE, SITE_HOST, READ))
+            self.assertEqual(self.events[-1], "browser deleted")  # the worker's browser is gone
+            self.opened.append(address)
+            return found(address)
+
+        self.read_order = read_order
+        with mock.patch("persona.reading.MIN_SECONDS_BETWEEN_LOADS", 0.05):
+            return self.read()
+
+    def test_the_model_can_leave_the_orders_to_be_read_two_at_a_time(self):
+        together = threading.Barrier(2, timeout=4)
+        texts = {ORDER_1: ORDER_TEXT_1, ORDER_2: ORDER_TEXT_2}
+
+        def found(address):
+            together.wait()  # passes only when both are being read at once
+            return ProfileRead(SIGNED_IN, texts[address], loaded=True)
+
+        self.answers = [REPLY_1, REPLY_2]
+        job = self.in_pairs([ORDER_1, ORDER_2, ORDER_1], found)
+        self.assertCountEqual(self.opened, [ORDER_1, ORDER_2])
+        # One call to choose and one to read each order: none for opening or taking a page.
+        self.assertEqual((job.state, job.counts["pages_read"], job.counts["model_calls"]), ("done", 2, 3))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_1 + KEYS_2)
+        rows = [row for row in job.trace_steps if row["tool"] == "parallel_read"]
+        self.assertEqual([(row["url"], row["allowed"]) for row in rows], [(ORDER_1, True), (ORDER_2, True)])
+        self.assertAlmostEqual(self.guard.total_today(), job.counts["cost_usd"])
+        self.assertNotIn(SITE_HOST, json.dumps(self.turns))
+
+    def test_a_failed_read_starts_no_other_and_keeps_the_pages_that_were_read(self):
+        links = [ORDER_1, ORDER_2, ORDER_1 + "x", ORDER_2 + "x"]
+        for code, state in ((NOT_SIGNED_IN, "failed"), ("session_error", "failed"), ("http_403", "blocked")):
+            with self.subTest(code=code):
+                self.setUp()
+                self.answers = [REPLY_1]
+                job = self.in_pairs(
+                    links,
+                    lambda address: ProfileRead(SIGNED_IN, ORDER_TEXT_1) if address == ORDER_1 else ProfileRead(code),
+                )
+                self.assertCountEqual(self.opened, [ORDER_1, ORDER_2])
+                self.assertEqual((job.state, job.reason_code), (state, code))
+                self.assertEqual([event["item_ref"] for event in job.events], KEYS_1)
+                self.assertEqual([row["kind"] for row in job.danger], [code] if state == "blocked" else [])
+
+    def test_a_read_that_lost_its_page_block_drops_every_page(self):
+        job = self.in_pairs(
+            [ORDER_1, ORDER_2],
+            lambda address: ProfileRead(SIGNED_IN, ORDER_TEXT_1) if address == ORDER_1 else ProfileRead("page_block_lost"),
+        )
+        self.assertEqual((job.state, job.reason_code), ("failed", "page_block_lost"))
+        self.assertEqual((job.events, job.counts["pages_read"], self.asked), ([], 0, []))
+
+    def test_what_the_page_block_failed_in_a_later_read_has_its_rows(self):
+        self.answers = [REPLY_1, REPLY_2]
+        texts = {ORDER_1: ORDER_TEXT_1, ORDER_2: ORDER_TEXT_2}
+        refused = [("POST", f"https://{SITE_HOST}/events")]
+        job = self.in_pairs(
+            [ORDER_1, ORDER_2], lambda address: ProfileRead(SIGNED_IN, texts[address], list(refused), 1, True)
+        )
+        rows = [row for row in job.trace_steps if row["tool"] == "page_request"]
+        self.assertEqual([(row["args_redacted"], row["url"]) for row in rows], [({"method": "POST"}, refused[0][1])] * 2)
+        self.assertEqual((job.state, job.counts["writes_blocked"]), ("done", 2))
+
+    def test_reading_in_pairs_is_offered_only_for_two_orders_or_more(self):
+        job = self.in_pairs([ORDER_1, ORDER_1, "https://elsewhere.invalid/a"], self.fail)
+        self.assertEqual((job.state, self.opened), ("failed", []))
 
     def test_unsafe_or_early_finish_fails_closed_and_usage_is_counted(self):
         self.walk = lambda step, pages: step(READ[0], [ORDER_1])["done"]["success"]

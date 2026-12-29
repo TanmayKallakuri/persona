@@ -44,7 +44,17 @@ from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import SIGNIN_PAGES, SITES, TEST_MAILBOX_SITES
-from persona.signin import SIGNED_IN, CodeDoor, ViewDoor, sign_in, user_sign_in, web_page_open
+from persona.profile_read import check_kept_session
+from persona.signin import (
+    DANGER_KINDS,
+    NOT_SIGNED_IN,
+    SIGNED_IN,
+    CodeDoor,
+    ViewDoor,
+    sign_in,
+    user_sign_in,
+    web_page_open,
+)
 
 _CODE = re.compile(r"[a-z0-9_]{1,40}")
 
@@ -58,6 +68,8 @@ RESTORE_LOOK_SECONDS = 1.0
 # For a site the person signs in to themselves: how long the address of the browser works.
 # A minute more than the welcome waits for them, and Kernel ends it then by itself.
 SHOWN_SECONDS = 480
+# What the look at a session that was just kept can find that makes it no use to a dream.
+KEPT_IS_NO_USE = (NOT_SIGNED_IN, "no_kept_session", "page_block_not_set")
 
 
 def _code(value: object) -> str:
@@ -228,6 +240,11 @@ def run_welcome(
                                 ),
                             )  # fmt: skip
                         outcome, steps = signed.outcome, signed.steps
+                        if by_person and outcome == "user_signin_not_confirmed" and steps:
+                            # One of the fixed words user_sign_in writes, or nothing.
+                            reason = steps[-1].get("args_redacted", {}).get("check")
+                            if reason:
+                                out(f"Sign-in check: {_code(reason)}")
                         if outcome == SIGNED_IN:
                             # While the page is still the site's. A name that cannot be
                             # read changes nothing about the sign-in.
@@ -283,6 +300,22 @@ def run_welcome(
             out(f"The dream endpoint replied {refused.status}: {refused.text}")
         out("Stopped. Nothing was typed.")
         return 1
+
+    # The blank tab only shows that no page was kept open. Whether the kept session is
+    # signed in is asked of the site once, in a fresh browser, as a dream will ask it.
+    if by_person and outcome == SIGNED_IN and stopped is None:
+        found = "session_error"
+        try:
+            found = check_kept_session(config, hosts, profile_name, host_of(SITES[site]), by_person[1])
+        except BaseException as error:
+            stopped = error  # an interrupt: the sign-in is recorded first, then it goes on
+        out(f"Kept session check: {_code(found)}")
+        if found in DANGER_KINDS:
+            outcome = found
+        elif found in KEPT_IS_NO_USE:
+            outcome = "session_not_kept"
+        # Anything else is a browser that could not look. It says nothing about the
+        # session, and the person is not asked to sign in again for it.
 
     try:
         recorded = store.connection_signin(connection_id, new_run_id(), outcome, steps)

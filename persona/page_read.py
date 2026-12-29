@@ -1,4 +1,4 @@
-"""The script that reads a page's text, for the signed-in reader.
+"""The scripts that read a page for the signed-in reader, and how fast pages may be opened.
 
 READ_PAGE_JS is read-only. It returns an object with three parts:
 
@@ -8,8 +8,10 @@ READ_PAGE_JS is read-only. It returns an object with three parts:
   document.body.innerText.
 - fields and rows: how many lines the first two blocks hold.
 
-An editable field, a password field and a hidden field are never read. This module imports
-nothing from Browser Use, so the worker and tests_browser use the same text.
+An editable field, a password field and a hidden field are never read.
+
+PROBE_JS is read-only too: whether the page that loaded is a block. This module imports
+nothing from Browser Use, so the worker, the main process and tests_browser use the same text.
 """
 
 from __future__ import annotations
@@ -46,3 +48,29 @@ READ_PAGE_JS = r"""(() => {
   return {text, fields: fields.length, rows: rows.length};
 })()
 """
+
+MAX_PAGE_LOADS = 15
+MIN_SECONDS_BETWEEN_LOADS = 2.0
+
+# Read-only look at the page that just loaded: its HTTP status and block markers.
+PROBE_JS = r"""(() => {
+  const nav = performance.getEntriesByType('navigation')[0];
+  const title = document.title || '';
+  return {
+    status: (nav && nav.responseStatus) || 0,
+    ready: document.readyState,
+    title: title.slice(0, 120),
+    captcha_visible: [...document.querySelectorAll(
+      'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"]'
+    )].some((frame) => {
+      const box = frame.getBoundingClientRect();
+      const style = getComputedStyle(frame);
+      return box.width > 1 && box.height > 1 && style.display !== 'none'
+        && style.visibility !== 'hidden' && (!frame.checkVisibility || frame.checkVisibility());
+    }),
+    // Visible text of the page itself; text inside a CAPTCHA frame is not part of it.
+    text_chars: ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim().length,
+    challenge: /just a moment|attention required|verify you are human|checking your browser/i.test(title)
+      || !!document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running'),
+  };
+})()"""

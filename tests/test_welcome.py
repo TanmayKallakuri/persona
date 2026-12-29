@@ -870,8 +870,10 @@ class WelcomeTest(WelcomeCase):
             def get(self, site):
                 raise AssertionError("a login was read for a site the person signs in to")
 
-        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
+        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}), self.fresh_browser():
             self.assertEqual(self.welcome(NoLogins()), 0)
+        self.assertLess(self.events.index("browser deleted"), self.events.index("kept session looked at"))
+        self.assertLess(self.events.index("kept session looked at"), self.events.index("result recorded"))
         self.assertEqual(self.browser_asked, {"shown": True})
         self.assertNotIn("sign-in", self.events)  # the sign-in that types was not run
         self.assertIn("person's sign-in", self.events)
@@ -889,6 +891,66 @@ class WelcomeTest(WelcomeCase):
         self.assertNotIn("FAKE-VIEW-TOKEN", "\n".join(self.printed))
         others = [body for body in self.calls if body["op"] != "signin_view_put"]
         self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
+
+    @contextlib.contextmanager
+    def fresh_browser(self, found=SIGNED_IN, healthy=True, blank=True, error=None):
+        """The browser that looks at the session that was just kept, and what it finds."""
+        tab = SimpleNamespace(url="about:blank" if blank else PERSON_PAGES[1])
+        blocked = SimpleNamespace(healthy=lambda: healthy, refused=[], refused_count=0)
+
+        def look(page, address, host):
+            self.events.append("kept session looked at")
+            if error is not None:
+                raise error
+            return SignInResult(found)
+
+        with (
+            mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext("fresh")) as browser,
+            mock.patch("persona.profile_read.page_guard", return_value=contextlib.nullcontext(blocked)) as block,
+            mock.patch("persona.profile_read.open_page", return_value=contextlib.nullcontext(tab)),
+            mock.patch("persona.profile_read.check_session", side_effect=look) as check,
+        ):
+            yield
+        # As restricted as a dream's browser, with the page block on and one look.
+        browser.assert_called_once_with(CONFIG.kernel_api_key, list(HOSTS), PROFILE)
+        block.assert_called_once_with("fresh")
+        self.assertEqual(check.call_args_list, [mock.call(tab, PERSON_PAGES[1], SITE_HOST)] if blank else [])
+
+    def person_welcome(self, **found) -> int:
+        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}), self.fresh_browser(**found):
+            return self.welcome()
+
+    def test_a_kept_session_that_does_not_work_is_found_before_it_is_called_signed_in(self):
+        for found, expected in (
+            ({"found": "session_not_signed_in"}, "session_not_kept"),
+            ({"blank": False}, "session_not_kept"),
+            ({"found": "http_403"}, "http_403"),
+            ({"found": "captcha", "healthy": False}, "captcha"),
+        ):
+            with self.subTest(**found):
+                self.setUp()
+                self.assertEqual(self.person_welcome(**found), 1)
+                self.assertEqual([body["outcome"] for body in self.recorded()], [expected])
+                self.assertEqual(self.events.count("person's sign-in"), 1)  # never a second pass
+                self.assertNotIn("name stored", self.events)
+
+    def test_a_browser_that_could_not_look_does_not_undo_the_persons_sign_in(self):
+        for found, said in (
+            ({"found": "session_error"}, "session_error"),
+            ({"healthy": False}, "page_block_lost"),
+            ({"error": RuntimeError(MARKER)}, "session_error"),
+        ):
+            with self.subTest(said=said):
+                self.setUp()
+                self.assertEqual(self.person_welcome(**found), 0)
+                self.assertEqual([body["outcome"] for body in self.recorded()], [SIGNED_IN])
+                self.assertIn(f"Kept session check: {said}", self.printed)
+                self.assertNotIn(MARKER, "\n".join(self.printed))
+
+    def test_a_welcome_stopped_while_it_looks_records_the_sign_in_first(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.person_welcome(error=KeyboardInterrupt())
+        self.assertEqual([body["outcome"] for body in self.recorded()], [SIGNED_IN])
 
     def test_a_persons_sign_in_that_did_not_end_signed_in_keeps_nothing_and_is_recorded(self):
         for outcome in ("user_signin_not_finished", "user_signin_not_confirmed", "signin_view_failed", "user_signin_error"):
