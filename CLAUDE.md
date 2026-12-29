@@ -50,8 +50,13 @@
 11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
     founder approved for that site, and only after Kernel's reply confirms the list, no
     proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
-    Rule 3 stands. A browser a person is let into (rule 10) is as restricted and is
-    confirmed the same way. It has a screen, because Kernel shows no other.
+    Rule 3 stands. The one browser without a list is the one a person is let into to sign
+    in themselves (rule 10): a sign-in page loads parts of itself, its own bot check among
+    them, from hosts nobody can list beforehand. Kernel's reply has to confirm everything
+    else for it, and that Chrome refuses Google's sign-in page there (rule 18). It has a
+    screen, because Kernel shows no other. No kept session is loaded into it and no dream
+    reads in it. Before its session is kept, the cookies of every host that is not approved
+    are deleted.
 12. While a signed-in page is read, the page block is on: a second connection from the main
     process fails every request that is not GET, HEAD or OPTIONS. In a reading job it is
     set before any page is opened. If it cannot be set, or is not in place when the read

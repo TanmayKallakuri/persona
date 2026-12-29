@@ -77,16 +77,48 @@ def _code(value: object) -> str:
     return value if isinstance(value, str) and _CODE.fullmatch(value) else "unknown"
 
 
+def _of_site(domain: str, hosts: list[str]) -> bool:
+    """Whether a browser would send a cookie of this domain to one of the approved hosts."""
+    domain = domain.lstrip(".").lower()
+    for host in hosts:
+        name = host.removeprefix("*.")
+        if name == domain or name.endswith(f".{domain}"):
+            return True
+        if host != name and domain.endswith(f".{name}"):
+            return True
+    return False
+
+
+def only_the_sites_cookies(page, hosts: list[str]) -> bool:
+    """Delete every cookie that belongs to no approved host, and say whether only the
+    site's are left. The browser a person signs in with has no host list, so other hosts
+    left theirs. A dream reaches the approved hosts alone and has no use for them."""
+    try:
+        # Each one is deleted by its name, host, path and partition.
+        browser = page.context.new_cdp_session(page)
+        for cookie in browser.send("Storage.getCookies")["cookies"]:
+            if not _of_site(cookie["domain"], hosts):
+                named = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
+                browser.send("Network.deleteCookies", named)
+        left = browser.send("Storage.getCookies")["cookies"]
+        return all(_of_site(cookie["domain"], hosts) for cookie in left)
+    except Exception:
+        return False
+
+
 def left_the_site(
-    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS
+    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS, hosts: list[str] | None = None
 ) -> bool:
     """Move the tab to a blank page, give the browser time to write that down, and say
     whether no tab shows a web page any more. The kept session is saved with no page open,
     so a browser that loads it starts on a blank tab and opens the site only after the page
-    block is set. scripts/kept_tab_check.py passes another wait to compare."""
+    block is set. scripts/kept_tab_check.py passes another wait to compare. With hosts, the
+    cookies of every other host are deleted once no page is open to set them again."""
     try:
         page.goto(BLANK_PAGE)
         if web_page_open(page):
+            return False
+        if hosts is not None and not only_the_sites_cookies(page, hosts):
             return False
         wait(settle_seconds)
         return not web_page_open(page)
@@ -192,7 +224,8 @@ def run_welcome(
     refused: DreamStoreError | None = None  # the backend did not take the start mark
     stopped: BaseException | None = None  # the welcome is being stopped from outside
     try:
-        # A browser the person is let into has a screen. Any other has none.
+        # A browser the person is let into has a screen and no host list. Any other has no
+        # screen and reaches the approved hosts alone.
         made = browser(config.kernel_api_key, hosts, shown=True) if by_person else browser(config.kernel_api_key, hosts)
         with made as restricted:
             left = False
@@ -248,7 +281,9 @@ def run_welcome(
                                 login.username.casefold(), login.password.casefold()
                             ):  # fmt: skip
                                 name = None
-                        left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
+                        left = outcome == SIGNED_IN and left_the_site(
+                            signin_page, wait, hosts=hosts if by_person else None
+                        )
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.
                 if started and outcome is None:
