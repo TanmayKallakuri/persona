@@ -42,17 +42,17 @@
     for it. The digits count only when the mail shows them, are typed once, are stored
     nowhere, and are passed to no other model. A code sent to a phone number is the user's
     to type: no phone, no message and no mail that forwards one is read for it.
-    On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`:
-    a real site belongs there) the welcome types nothing but a mailed code, and no login
-    is saved or read for the site. It opens the site's own sign-in page in its browser, Kernel gives an
-    address at which that browser can be used for a few minutes, and the app opens that
-    address for the signed-in user whose connection it is. The person signs in there by
+    On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`: a
+    real site belongs there) the welcome types nothing but a mailed code, and no login is
+    saved or read for the site. It opens the site's own sign-in page in its browser, Kernel
+    gives an address at which that browser can be used for a few minutes, and the app opens
+    that address for the signed-in user whose connection it is. The person signs in there by
     their own hand, and what the site asks of them is theirs to answer. The welcome waits,
-    and then opens the check address. Meanwhile it looks only for one plain, empty field
-    for a code, on an approved host. It puts a mailed code into it, once, and presses
-    nothing: the person sends it. The address is a key
-    to that browser while it lasts: it is never printed, logged or put in an error, it
-    goes to that one user, and the backend wipes it when the wait ends.
+    and then opens the check address. Meanwhile it looks only for one plain, empty field for
+    a code, on an approved host. It puts a mailed code into it, once, and presses nothing:
+    the person sends it. The address is a key to that browser while it lasts: it is never
+    printed, logged or put in an error, it goes to that one user, and the backend wipes it
+    when the wait ends.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
@@ -178,15 +178,15 @@
     It is never sent to the app, stored again, printed, logged
     or put in an error, and nothing of it becomes a note. The person hears of a trait
     only in an answer of the chat.
-21. One model does every model job: the one `model` names in `models.toml`, Kimi K3.1 Pro
-    on Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the
-    extractor, the trait maker and the chat's model. There is no router and no fallback to
-    another model. It has to be on a private provider. Rule 5 stands: no password is among
-    what it is given, and no verification code but a mailed sign-in code. It picks among eligible Dream jobs and directs
-    the signed-in Kernel reader using page signals and approved action IDs. The navigation
-    prompt never includes raw browser state. Code enforces the read-only limits. The key is
-    `TINFOIL_API_KEY`, kept like every other key (rule 1).
-22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
+21. One model does every model job: the one `model` names in `models.toml`, Kimi K3.1 Pro on
+    Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the extractor,
+    the trait maker and the chat's model. There is no router and no fallback to another
+    model. It has to be on a private provider. Rule 5 stands: no password is among what it
+    is given, and no verification code but a mailed sign-in code. It picks among eligible
+    Dream jobs and directs the signed-in Kernel reader using page signals and approved
+    action IDs. The navigation prompt never includes raw browser state. Code enforces the
+    read-only limits. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1). 22.
+    GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
     GitHub password, and no browser of the pipeline signs in to GitHub. No scope is asked
     for, which lets a token read what is public and nothing else, and a token that comes
     with a scope is given back and not used. The code is traded for the token in the
@@ -196,5 +196,5 @@
     An account is connected only when the app, signed in as the user who began the sign-in,
     hands back the link code. Persona reads the public projects the person made or starred:
     the name, the language, the topics and the description. No code, commit, issue or
-    message is read. They go to the trait maker (rule 21) and to no other model, and go
-    with the connection. The pipeline is told counts and never a project.
+    message is read. They go to the trait maker (rule 21) and to no other model, and go with
+    the connection. The pipeline is told counts and never a project.
