@@ -15,9 +15,11 @@ Without a code door, or with any other code form, the pass ends `unexpected_mfa`
 
 Step BS: user_sign_in is for a site the person signs in to themselves. The site's own
 sign-in page is opened, the browser is shown to the person for a few minutes, and when
-they come back the check address says whether they are signed in. Nothing is typed, no
-field is looked for and no login is held: what a site asks after a password is different
-on every site, and only the person can answer it.
+they come back the check address says whether they are signed in. No login is held and
+nothing is pressed: what a site asks after a password is different on every site, and only
+the person can answer it. One thing is typed for them: when the page asks for a code and
+the site mailed it to their connected mail, that code is put into the empty field, once
+(rule 10). A code sent to a phone they type themselves.
 
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
@@ -319,7 +321,8 @@ def _code_fields(page) -> list[int]:
 class CodeDoor(NamedTuple):
     """How the welcome gets the code a site sent the user (step BR). `want` tells the
     backend that the site asked, so the app shows its box. `take` gives the code the user
-    typed there, or None while none has come. `close` says the code step is over."""
+    typed there or the site mailed them, or None while none has come. `close` says the code
+    step is over."""
 
     want: Callable[[], object]
     take: Callable[[], str | None]
@@ -444,16 +447,55 @@ def check_session(page, address: str, site_host: str) -> SignInResult:
 class ViewDoor(NamedTuple):
     """How the welcome lets the person sign in themselves (step BS). `open` has the browser
     shown and hands its address to the backend, so the app can open it for that person.
-    `done` says whether they came back from it. `close` says the wait is over."""
+    `done` says whether they came back from it. `close` says the wait is over. `code`, when
+    given, looks for a code the site mailed: it is called with the page's host, and gives
+    the code once, or None."""
 
     open: Callable[[], object]
     done: Callable[[], bool]
     close: Callable[[], object]
+    code: Callable[[str], str | None] | None = None
 
 
-def _person_done(page, view: ViewDoor) -> bool:
+# Whether a field is still empty. What stands in it is not handed over. A field that is
+# gone by then is not waited for: the person is on another page.
+_EMPTY_JS = "field => field.value === ''"
+FIELD_LOOK_MS = 1_000
+
+
+def _mailed_code_typed(page, code: Callable[[str], str | None], hosts: list[str]) -> bool:
+    """When the page the person is on asks for a code, look for it in their mail and put it
+    into the field. Returns whether it was typed. Only on an approved host, only into the
+    one plain code field of a page with no password field, and only while that field is
+    empty: a person who has begun to type goes on by themselves. The page is looked at
+    again before the code is typed. Nothing is pressed: the person sends it."""
+
+    def empty_code_field():
+        host = host_of(page.url)
+        fields = _code_fields(page)
+        if not covered(host, hosts) or [flag for flag in fields if flag] != [CODE_FIELD]:
+            return None
+        if page.locator(PASSWORD_FIELD).count() > 0:
+            return None
+        field = page.locator(VISIBLE_INPUTS).nth(fields.index(CODE_FIELD))
+        return (host, _port_of(page.url), field) if field.evaluate(_EMPTY_JS, timeout=FIELD_LOOK_MS) is True else None
+
+    asks = empty_code_field()
+    found = code(asks[0]) if asks else None
+    if not isinstance(found, str) or not _CODE.fullmatch(found):
+        return False
+    still = empty_code_field()
+    if still is None or still[:2] != asks[:2]:
+        return False
+    _type(still[2], found, still[0], still[1])
+    return True
+
+
+def _person_done(page, view: ViewDoor, hosts: list[str], trace: _Trace) -> bool:
     """Wait until the person says they are done on the site's page, or the time is up. An
-    ask that fails counts as not yet. The page is not looked at meanwhile: it is theirs."""
+    ask that fails counts as not yet. The page is theirs: it is only looked at for a field
+    that waits for a code, and only when their mail can be looked in for one."""
+    code = view.code
     ends = time.monotonic() + VIEW_WAIT_SECONDS
     waited_ms = 0
     while waited_ms < VIEW_WAIT_SECONDS * 1000 and time.monotonic() < ends:
@@ -462,6 +504,13 @@ def _person_done(page, view: ViewDoor) -> bool:
                 return True
         except Exception:
             pass
+        if code is not None:
+            try:
+                if _mailed_code_typed(page, code, hosts):
+                    code = None  # one code a sign-in
+                    trace.note("code", "from_mail")
+            except Exception:
+                pass  # the page moved on, or its error quotes the code: nothing is kept
         page.wait_for_timeout(VIEW_ASK_MS)
         waited_ms += VIEW_ASK_MS
     return False
@@ -483,14 +532,14 @@ def _person_pass(
         raise _Stop("captcha")
     trace.end()
 
-    # The person signs in. Nothing is typed, pressed or read here.
+    # The person signs in. Nothing is pressed here, and nothing typed but a mailed code.
     trace.begin("signin_by_person")
     try:
         view.open()
     except Exception:
         raise _Stop("signin_view_failed") from None
     try:
-        done = _person_done(page, view)
+        done = _person_done(page, view, [*hosts, site_host], trace)
     finally:
         try:
             view.close()
@@ -529,7 +578,8 @@ def user_sign_in(
 ) -> SignInResult:
     """Let the person sign the page's browser in themselves, on the site's own sign-in
     page: on the host of its address, or on another of the approved hosts. Returns the
-    outcome and the trace rows. Nothing is typed by this function."""
+    outcome and the trace rows. Nothing is typed by this function but a code the site
+    mailed, when `view` can look for one."""
     trace = _Trace(page)
     error_class = ""
     try:

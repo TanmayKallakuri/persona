@@ -9,7 +9,9 @@
    run stops.
 4. Every model call goes through the spend guard. The chat's calls go through a guard
    and a daily cap of their own.
-5. The model never sees passwords or verification codes.
+5. The model never sees a password, and of verification codes only the sign-in code a site
+   sent the user by mail, during that sign-in (rule 10; a founder's word of 29 December
+   2026). It never sees a code that was sent to a phone number.
 6. Implement only the current step's task. No extra features.
 7. `supabase/` and `docs/` are maintained from the planning chat. Do not edit them.
 8. One branch per step, a pull request, and no direct pushes to main.
@@ -19,7 +21,8 @@
    Never turn off TLS verification and never add a certificate to a trust store. If a
    connection fails with a certificate or proxy error, stop and report it.
 10. Sign-in is done only by the welcome (`scripts/welcome.py`), by code in the main
-    process, with no worker, no gateway and no model. A dream never signs in. A password
+    process, with no worker and no gateway, and no model but for the mailed code below. A
+    dream never signs in. A password
     is typed only on the host of the sign-in address saved with the login. It is never
     printed, logged, stored, put in an error or passed to a model. Coding agents never run
     `scripts/set_login.py` or `deploy/logins_from_csv.py`, never pipe input into them, never
@@ -27,16 +30,24 @@
     When the site answers the password with one field for a one-time code, the welcome
     tells the backend, the app asks the user for the code they were sent, and the welcome
     types that code, once, by code, on that same host. The user gives it by their own
-    hand, for that one sign-in: nothing is forwarded from a phone, and no message or mail
-    is read for a code. A code is never printed, logged, put in an error or passed to a
-    model. Any other code form ends the sign-in.
+    hand, for that one sign-in, or the site mailed it. A code is never printed, logged or
+    put in an error. Any other code form ends the sign-in.
+    A code the site sent by mail may be read by the model in the user's connected mail
+    (`persona/code_mail.py`; a founder's word of 29 December 2026), only by the welcome and
+    only while the site's page waits for a code. Only a mail that came after that sign-in
+    began, from the site itself, and with that sender confirmed by Gmail (DMARC) is opened
+    for it. The digits count only when the mail shows them, are typed once, are stored
+    nowhere, and are passed to no other model. A code sent to a phone number is the user's
+    to type: no phone, no message and no mail that forwards one is read for it.
     On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`:
-    a real site belongs there) the welcome types nothing, and no login is saved or read
-    for the site. It opens the site's own sign-in page in its browser, Kernel gives an
+    a real site belongs there) the welcome types nothing but a mailed code, and no login
+    is saved or read for the site. It opens the site's own sign-in page in its browser, Kernel gives an
     address at which that browser can be used for a few minutes, and the app opens that
     address for the signed-in user whose connection it is. The person signs in there by
     their own hand, and what the site asks of them is theirs to answer. The welcome waits,
-    looks at no field meanwhile, and then opens the check address. The address is a key
+    and then opens the check address. Meanwhile it looks only for one plain, empty field
+    for a code, on an approved host. It puts a mailed code into it, once, and presses
+    nothing: the person sends it. The address is a key
     to that browser while it lasts: it is never printed, logged or put in an error, it
     goes to that one user, and the backend wipes it when the wait ends.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
@@ -121,7 +132,8 @@
     reads itself (`persona/mail.py`): with a short-lived access token, only with GET
     requests to Gmail, only mail Gmail marks as a purchase, and never a mail about signing
     in. The text goes to the extractor (rule 21) and nowhere else, and nothing of a mail is
-    printed or logged.
+    printed or logged. The one other read of the mail is for a sign-in code, by the welcome,
+    as rule 10 says: with the same token, only with GET requests, and nothing of it is kept.
     A mail is shown to the extractor once: the ids of the mails it has dealt with are
     kept (`mail_reads`), an id and nothing else of a mail.
 19. A bank is connected only on Plaid's own page. Persona never sees, asks for or types
@@ -166,8 +178,8 @@
 21. One model does every model job: the one `model` names in `models.toml`, Kimi K3.1 Pro
     on Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the
     extractor, the trait maker and the chat's model. There is no router and no fallback to
-    another model. It has to be on a private provider. Rule 5 stands: no password and no
-    verification code is among what it is given. It picks among eligible Dream jobs and directs
+    another model. It has to be on a private provider. Rule 5 stands: no password is among
+    what it is given, and no verification code but a mailed sign-in code. It picks among eligible Dream jobs and directs
     the signed-in Kernel reader using page signals and approved action IDs. The navigation
     prompt never includes raw browser state. Code enforces the read-only limits. The key is
     `TINFOIL_API_KEY`, kept like every other key (rule 1).

@@ -116,7 +116,7 @@ test('a site whose own sign-in page waits says so, and says what Persona does no
   expect(statusLine(waiting)).toBe('Waiting for you to sign in to Best Buy. Use the button above.');
   expect(pageLines(waiting)).toEqual({
     title: 'Sign in to Best Buy',
-    detail: "Best Buy's own sign-in page waits for you for seven minutes. If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost. You can also close it to get a code. When Best Buy shows you signed in, close it and tap \"I'm signed in\". Persona types nothing there and keeps no password.",
+    detail: "Best Buy's own sign-in page waits for you for seven minutes. If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost. You can also close it to get a code. When Best Buy shows you signed in, close it and tap \"I'm signed in\". If Best Buy mails you a code, Persona fills it in from your connected Google mail and you send it. A code sent to your phone is yours to type. Persona types nothing else there and keeps no password.",
     button: 'Open Best Buy',
   });
   const sites: Site[] = [waiting, { ...waiting, site: 'ebay', paused: true }, { ...waiting, site: 'target', status: 'signed_in' }, site('new')];

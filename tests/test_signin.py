@@ -1129,6 +1129,24 @@ class PersonSignInTest(unittest.TestCase):
         self.assertEqual(result.steps[1]["args_redacted"], {})
         self.assertEqual(result.steps[2]["args_redacted"], {"url": CHECK_URL})
 
+    def test_a_code_page_on_a_host_that_is_not_approved_gets_no_code(self):
+        look = mock.Mock(return_value=CODE_MARKER)
+        for address in (f"{OTHER}/code", SIGNIN_URL.replace("https", "http")):
+            page, view = waiting(), View(False, False, True)
+            page.late = [(1, screen(address, CODE))]
+            result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door._replace(code=look))
+            self.assertEqual((page.typed, page.pressed), ([], []), address)
+            self.assertNotIn(CODE_MARKER, repr(result))
+        self.assertNotIn(mock.call(OTHER.removeprefix("https://")), look.mock_calls)
+
+    def test_a_look_that_fails_changes_nothing(self):
+        page, view = waiting(), View(False, False, True)
+        page.late = [(1, screen(CODE_URL, CODE))]
+        look = mock.Mock(side_effect=RuntimeError(CODE_MARKER))
+        result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door._replace(code=look))
+        self.assertEqual((result.outcome, page.typed), (SIGNED_IN, []))
+        self.assertNotIn(CODE_MARKER, repr(result))
+
     def test_a_person_who_does_not_come_back_in_seven_minutes_ends_the_pass_and_it_may_be_asked_again(self):
         page, view = waiting(), View()
         result = self.person(page, view)

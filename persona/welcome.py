@@ -2,9 +2,10 @@
 
 On a founder's laptop it stands in for the screen in the app where the user signs in. The
 login comes from the laptop's login store. It is typed once, by code, in a restricted
-browser, with no worker, no gateway and no model. When the site shows the user signed in,
-the browser's session is kept in the connection's Kernel profile, and dreams read with
-that kept session from then on. A dream never signs in.
+browser, with no worker and no gateway, and no model but for a code the site mailed (rule
+10). When the site shows the user signed in, the browser's session is kept in the
+connection's Kernel profile, and dreams read with that kept session from then on. A dream
+never signs in.
 
 A session is kept with no page of the site open. The tab is moved to a blank page, the
 browser is given a few seconds to write that into its profile, the profile is saved, and
@@ -178,13 +179,16 @@ def run_welcome(
     claim: str | None = None,
     read_name: Callable = read_account_name,
     person_signin: Callable = user_sign_in,
+    mail_code: Callable[[str], str | None] | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
     claim is given by a pickup: the name of the handing-out this welcome is for. The
     backend then lets it start only while that is the current one and no pass was made.
     After a sign-in the site confirmed, the name the site shows for the account is read
-    from the page and stored with the connection. It is never printed."""
+    from the page and stored with the connection. It is never printed.
+    mail_code, when given, looks for a code the site mailed the user (persona/code_mail.py).
+    It is asked only while the site's page waits for a code."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -251,6 +255,7 @@ def run_welcome(
                                     open=lambda: store.signin_view_put(connection_id, restricted.show(SHOWN_SECONDS)),
                                     done=lambda: store.signin_view_done(connection_id),
                                     close=lambda: store.signin_view_close(connection_id),
+                                    code=mail_code,
                                 ),
                                 hosts,
                             )  # fmt: skip
@@ -258,10 +263,12 @@ def run_welcome(
                             signed = signin(
                                 signin_page, login, host_of(SITES[site]),
                                 # When the site asks for a code: the app asks the user,
-                                # and this is how the code they type there comes back.
+                                # and this is how the code they type there comes back,
+                                # or the one the site mailed, whichever is there first.
                                 code_door=CodeDoor(
                                     want=lambda: store.signin_code_want(connection_id),
-                                    take=lambda: store.signin_code_take(connection_id),
+                                    take=lambda: store.signin_code_take(connection_id)
+                                    or (mail_code(host_of(SITES[site])) if mail_code else None),
                                     close=lambda: store.signin_code_close(connection_id),
                                 ),
                             )  # fmt: skip
