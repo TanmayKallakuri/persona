@@ -5,6 +5,9 @@ It runs in the main process, on a thread of its own, apart from the worker. It j
 request by its method alone: GET, HEAD and OPTIONS pass, everything else is failed. It does
 not see WebSocket messages or requests made from a shared worker.
 
+A read that goes to one of Amazon's hosts gets Persona's name in its user agent, because
+Amazon asks software to name itself (NAMED_TO in persona/guards.py).
+
 The connection URL carries a credential: it is never printed, logged or put in an error.
 """
 
@@ -19,6 +22,8 @@ from typing import Iterator
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
+
+from persona.guards import NAMED_TO, covered, with_agent_name
 
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # The methods written to a trace row as they are. A page can spell a method as it likes,
@@ -62,6 +67,15 @@ def address_for_trace(url: str) -> str:
     return f"{parts.scheme}://{host}{port}{path}"[:300]
 
 
+def _changes(request) -> dict:
+    """What is changed of a read before it is passed on: Persona's name goes into its user
+    agent when its host asks for that, and nothing otherwise."""
+    if not covered(urlsplit(request.url).hostname or "", list(NAMED_TO)):
+        return {}
+    named = with_agent_name(request.headers.get("user-agent", ""))
+    return {"headers": {**request.headers, "user-agent": named}}
+
+
 class PageGuard:
     """What the page block refused, and whether it is still in place."""
 
@@ -88,7 +102,7 @@ class PageGuard:
             method = ""  # a request that cannot be judged is treated as a write
         if method in READ_METHODS:
             try:
-                await route.continue_()
+                await route.continue_(**_changes(route.request))
             except Exception:
                 pass  # the page went away before the read was passed on
             return

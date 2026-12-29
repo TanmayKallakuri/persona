@@ -6,7 +6,10 @@
    five minutes after the site asked.
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
-   run stops.
+   run stops. Persona does not pass itself off as a person: a dream waits 7 seconds between
+   the pages it opens, always the same (a founder's word of 29 December 2026 asks for 5 to
+   10), and on Amazon's hosts, Prime Video's among them, each request of a signed-in browser
+   carries `Agent/Persona` in its user agent (`NAMED_TO` in `persona/guards.py`).
 4. Every model call goes through the spend guard. The chat's calls go through a guard
    and a daily cap of their own.
 5. The model never sees passwords or verification codes.

@@ -50,7 +50,7 @@ READ_PAGE_JS = r"""(() => {
 """
 
 MAX_PAGE_LOADS = 15
-MIN_SECONDS_BETWEEN_LOADS = 2.0
+MIN_SECONDS_BETWEEN_LOADS = 7.0
 
 # Read-only look at the page that just loaded: its HTTP status and block markers.
 PROBE_JS = r"""(() => {
