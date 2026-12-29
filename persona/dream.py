@@ -42,7 +42,7 @@ NO_GUARD_CODES = frozenset({"page_block_lost", "page_block_not_set"})
 MAX_READ_ADDRESSES = 20
 STOP = "stop"
 
-SLOT_SYSTEM_MESSAGE = """You plan a dreaming phase. You are given the jobs that can run next and the jobs that have run. Pick one job to run next, or stop.
+SLOT_SYSTEM_MESSAGE = """You plan a dreaming phase. You are given the jobs that can run next and the jobs that have run. Pick one eligible job to run next. Prefer untried accounts before retries. Cover all eligible accounts before stopping.
 
 Reply with JSON only: {"choice": "<the id of one candidate>"} or {"choice": "stop"}."""
 

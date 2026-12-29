@@ -6,12 +6,6 @@ model = "kimi-k3-1-pro"
 # one, and the chat is on it too.
 private_only_roles = ["account_reader", "extractor", "trait_maker"]
 
-# Jobs that code does and no model. A role may name a rule from persona/rules.py in place
-# of the model: "rule:<name>".
-[roles]
-main = "rule:first_job"
-account_reader = "rule:reader_walk"
-
 # Prices are US dollars per million tokens. The providers are listed in code, in PROVIDERS
 # in persona/models.py.
 [models."kimi-k3-1-pro"]

@@ -532,7 +532,7 @@ class MainSlotTest(DreamCase):
         self.assertEqual(
             SLOT_SYSTEM_MESSAGE,
             "You plan a dreaming phase. You are given the jobs that can run next and the jobs "
-            "that have run. Pick one job to run next, or stop.\n\n"
+            "that have run. Pick one eligible job to run next. Prefer untried accounts before retries. Cover all eligible accounts before stopping.\n\n"
             'Reply with JSON only: {"choice": "<the id of one candidate>"} or {"choice": "stop"}.',
         )
         job = {"seq": 1, "job_id": "made-up-job-id", "counts": {"steps": 1, "note": MARKER}}
@@ -990,6 +990,7 @@ class DreamScriptTest(DreamCase):
         super().setUp()
         for patch in (
             mock.patch.object(dream_script, "load_config", lambda: CONFIG),
+            mock.patch.object(dream_script, "caller_for", return_value=self.pick),
             mock.patch.object(dream_script, "SpendGuard", lambda cap_usd: self.guard),
             mock.patch.object(dream_script, "DreamStore", self.make_store),
             mock.patch.object(
@@ -1005,6 +1006,21 @@ class DreamScriptTest(DreamCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def pick(self, model_id, messages, schema, schema_name):
+        self.assertEqual(model_id, "kimi-k3-1-pro")
+        candidates = json.loads(messages[-1]["content"])["candidates"]
+        selected = next((c for c in candidates if c["role"] == "account_reader"), candidates[0])
+        reply = json.dumps({"choice": selected["id"]})
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=reply))],
+                               usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
+
+    def test_model_can_pick_an_eligible_reader_ahead_of_the_first_site(self):
+        self.backend.reader_sites = [SITE_B]
+        code, printed = self.main("--sites", f"{SITE_A},{SITE_B}", "--stop-after", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
+        self.assertIn("chosen by kimi-k3-1-pro, fallback no", printed)
 
     def make_store(self, url: str, token: str) -> DreamStore:
         self.assertEqual(url, "https://backend.invalid/functions/v1/dream")
@@ -1025,7 +1041,7 @@ class DreamScriptTest(DreamCase):
         self.assertEqual(self.mapped_sites, [SITE_A])
         self.assertEqual(self.backend.dreams[dream_id]["status"], "open")
         self.assertIn(
-            f"Job 1: site_mapper {SITE_A}, attempt 1, chosen by rule:first_job, fallback no, done",
+            f"Job 1: site_mapper {SITE_A}, attempt 1, chosen by kimi-k3-1-pro, fallback no, done",
             printed,
         )
         self.assertIn("Dream status: open", printed)

@@ -737,14 +737,14 @@ class ReaderAgentTest(unittest.TestCase):
         collector = PageCollector(list(READ))
         guard = SpendGuard(cap_usd=1.0, path=self.folder / "spend.json")
         models = load_models(environ={})
-        with Gateway(guard, models, "account_reader", {"rule": no_model}, pages=collector) as gateway:
+        with Gateway(guard, models, "account_reader", {"tinfoil": no_model}, pages=collector) as gateway:
             llm = GatewayChat(gateway.address, gateway.token)
             self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 200)
             self.assertEqual(asyncio.run(llm.post_page(INVOICES, PAGE_TEXT)), 409)  # the list page
             self.assertEqual(asyncio.run(llm.post_page(INVOICE, "")), 409)
             wrong = GatewayChat(gateway.address, "wrong-token")
             self.assertEqual(asyncio.run(wrong.post_page(INVOICE, PAGE_TEXT)), 401)
-        with Gateway(guard, models, "account_reader", {"rule": no_model}) as gateway:
+        with Gateway(guard, models, "account_reader", {"tinfoil": no_model}) as gateway:
             llm = GatewayChat(gateway.address, gateway.token)
             self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 404)  # no collector
         self.assertEqual(asyncio.run(llm.post_page(INVOICE, PAGE_TEXT)), 0)  # the gateway is gone

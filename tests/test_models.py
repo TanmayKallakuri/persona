@@ -52,8 +52,8 @@ class ModelsTest(unittest.TestCase):
         for role in ROLES:
             self.assertIn(models.model_for(role).id, models.models)
 
-    def test_the_committed_file_puts_a_rule_in_the_main_slot_at_price_zero(self):
-        models = load_models(environ={})
+    def test_an_explicit_rule_in_the_main_slot_has_price_zero(self):
+        models = load_models(environ={"PERSONA_MODEL_MAIN": "rule:first_job"})
         main = models.model_for("main")
         self.assertEqual(main.id, "rule:first_job")
         self.assertEqual(main.provider, "rule")
@@ -64,11 +64,10 @@ class ModelsTest(unittest.TestCase):
 
     def test_the_committed_file_names_one_private_model_for_every_model_job_and_the_chat(self):
         models = load_models(environ={})
-        jobs = ("site_mapper", "extractor", "trait_maker")
+        jobs = ROLES
         self.assertEqual({models.model_for(role).id for role in jobs}, {"kimi-k3-1-pro"})
         self.assertEqual(models.chat_models, ("kimi-k3-1-pro",))
-        # Nothing else is listed but the two rules, so no other model can be named.
-        self.assertEqual(set(models.models), {"kimi-k3-1-pro", "rule:first_job", "rule:reader_walk"})
+        self.assertEqual(set(models.models), {"kimi-k3-1-pro"})
         model, provider = models.model_for("extractor"), models.provider_for("extractor")
         self.assertEqual((model.input_usd_per_million, model.output_usd_per_million), (4.00, 20.00))
         self.assertEqual((provider.name, provider.private, provider.api_key_setting), ("tinfoil", True, "tinfoil_api_key"))
@@ -212,7 +211,7 @@ class RuleCallerTest(unittest.TestCase):
         self.assertEqual((response.usage.prompt_tokens, response.usage.completion_tokens), (0, 0))
 
     def test_a_rule_goes_through_the_spend_guard_and_costs_nothing(self):
-        models = load_models(environ={})
+        models = load_models(environ={"PERSONA_MODEL_MAIN": "rule:first_job"})
         with tempfile.TemporaryDirectory() as folder:
             guard = SpendGuard(cap_usd=1.0, path=Path(folder) / "spend.json")
             priced = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=1000))
