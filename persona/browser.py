@@ -411,7 +411,10 @@ def name_itself(page, hosts: list[str]) -> None:
     Persona from here on. Call it before the site is opened."""
     if any(covered(host, list(NAMED_TO)) for host in hosts):
         named = with_agent_name(page.evaluate("navigator.userAgent"))
+        # The header goes with frames, workers and new tabs, and is lost when the page itself
+        # is moved on by the site. The tab's own user agent is not.
         page.context.set_extra_http_headers({"User-Agent": named})
+        page.context.new_cdp_session(page).send("Network.setUserAgentOverride", {"userAgent": named})
 
 
 @contextmanager
