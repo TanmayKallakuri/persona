@@ -73,7 +73,7 @@ It reads 18 columns by exact header name and nothing else, so the IP address, th
 
 Netflix has no interface for other programs, so the person downloads their own history and hands Persona the file. Persona never signs in to Netflix. `scripts/import_history.py` turns the file into `viewed` events. It uses no model, no browser and no worker.
 
-How to get the file, in a web browser (the Netflix app does not offer it):
+How to get the file, in a web browser ([Netflix's own page on it](https://help.netflix.com/en/node/101917)):
 
 1. Sign in at netflix.com and open Account.
 2. Open Profiles and pick your own profile. Each profile has a file of its own, and only your own belongs in your persona.
