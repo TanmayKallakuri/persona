@@ -125,7 +125,7 @@ def build_models(data: Mapping, environ: Mapping[str, str] | None = None) -> Mod
             _price(entry, model_id, "output_usd_per_million"),
         )
 
-    file_roles = _table(data, "roles")
+    file_roles = _table(data, "roles") if "roles" in data else {}
     unknown = sorted(set(file_roles) - set(ROLES))
     if unknown:
         raise ModelsError(f"models.toml has an unknown role: {', '.join(unknown)}.")

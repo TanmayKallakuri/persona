@@ -14,7 +14,7 @@ import re
 from typing import Callable
 from urllib.parse import urljoin
 
-from persona.guards import approved_address, read_page
+from persona.guards import approved_address, check_navigate, host_of, read_page
 
 
 def first_job(messages: list) -> str:
@@ -71,13 +71,8 @@ def _current_address(state: str) -> str:
     return tab.group(1) if tab else ""
 
 
-class ReaderWalk:
-    """The reader slot's first rule: open each approved page once, wait on it, read it
-    when it is an order page, and finish.
-
-    It reads the current address and the href values from <browser_state>, and nothing
-    else. It never reads the task or the history, and it keeps no page text.
-    """
+class ReaderPages:
+    """Job-local approved addresses and the worker's single-action reply format."""
 
     def __init__(self, read_addresses: list[str]) -> None:
         self._addresses = list(read_addresses)
@@ -88,7 +83,11 @@ class ReaderWalk:
         self._seen = set(exact)
         self._pattern_pages = 0
         self._opened: set[str] = set()
-        self._turn = _AFTER_OPEN
+
+    @staticmethod
+    def _state(messages: list) -> tuple[str, str]:
+        state = _browser_state(_first_user_text(messages))
+        return state, _current_address(state)
 
     def _reply(self, action: dict) -> str:
         return json.dumps(
@@ -112,17 +111,31 @@ class ReaderWalk:
                 continue
             if address in self._seen or not approved_address(address, self._patterns):
                 continue
+            if not check_navigate(address, host_of(current)).allowed:
+                continue
             self._seen.add(address)
             self._queue.append(address)
             self._pattern_pages += 1
+
+
+class ReaderWalk(ReaderPages):
+    """The reader slot's first rule: open each approved page once, wait on it, read it
+    when it is an order page, and finish.
+
+    It reads the current address and the href values from <browser_state>, and nothing
+    else. It never reads the task or the history, and it keeps no page text.
+    """
+
+    def __init__(self, read_addresses: list[str]) -> None:
+        super().__init__(read_addresses)
+        self._turn = _AFTER_OPEN
 
     def __call__(self, messages: list) -> str:
         if self._turn == _AFTER_OPEN:
             # The turn after a page was opened: let the page load its data.
             self._turn = _AFTER_WAIT
             return self._reply({"wait": {"seconds": WAIT_SECONDS}})
-        state = _browser_state(_first_user_text(messages))
-        current = _current_address(state)
+        state, current = self._state(messages)
         if self._turn == _AFTER_WAIT and read_page(current, self._addresses):
             # An order page, a saved-items page or a recently viewed page is read before
             # the next page is opened.

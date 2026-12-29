@@ -23,9 +23,12 @@ call, no page, no event. That holds in every state. A walk that ended blocked st
 
 from __future__ import annotations
 
+import json
+import re
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from typing import Callable
 
 from persona.browser import (
@@ -48,19 +51,21 @@ from persona.extract import (
     saved_from_reply,
     viewed_from_reply,
 )
-from persona.gateway import ModelCaller, caller_for, job_rule_caller
+from persona.gateway import ModelCaller, ModelCallTimeout, caller_for, job_rule_caller
 from persona.guards import (
     allowed_hosts_ok,
     approved_address,
+    check_navigate,
     host_of,
     order_page,
+    read_page,
     saved_page,
     viewed_page,
 )
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
 from persona.page_guard import PageGuardError, page_guard
-from persona.rules import JOB_RULES
+from persona.rules import EXTRACT_QUERY, JOB_RULES, WAIT_SECONDS, ReaderPages
 from persona.runner import WorkerRun, run_worker
 from persona.signin import SIGNED_IN, check_session, on_site, web_page_open
 from persona.spend import SpendGuard
@@ -115,6 +120,110 @@ def failed_reading(
     return ReadingResult("failed", reason_code, _counts(trace), trace, detail=detail)
 
 
+_READER_TASK = """Direct a read-only shopping browser. Choose exactly one offered action.
+Read the current page when ready. Wait if it is still loading or an index has no links yet.
+Visit the remaining approved pages by their IDs, prioritizing order details. Finish when
+complete. Stop if the page cannot be read. Reply only with JSON {"choice":"action_id"}."""
+
+
+class ModelReader(ReaderPages):
+    """One signed-in walk. Only fixed signals and action IDs cross the model boundary.
+    Gateway calls this inside the spend guard. The worker checks the chosen action again.
+    """
+
+    def __init__(self, addresses: list[str], collector: PageCollector, caller: ModelCaller) -> None:
+        super().__init__(addresses)
+        self.collector = collector
+        self.caller = caller
+        self.waits = 0
+        self.expected = addresses[0]
+        self.pending_read = False
+
+    def _kind(self, address: str) -> str:
+        if saved_page(address, self._addresses):
+            return "saved"
+        if viewed_page(address, self._addresses):
+            return "viewed"
+        if order_page(address, self._addresses):
+            return "order" if self._patterns else "history"
+        return "index"
+
+    def __call__(self, model_id, messages, schema, schema_name):
+        state, current = self._state(messages)
+        held = {url for url, _ in self.collector.pages()}
+        if current != self.expected or not approved_address(current, self._addresses):
+            raise ValueError("Unexpected reader page")
+        if self.pending_read and current not in held:
+            raise ValueError("Reader page was not collected")
+        self._opened.add(current)
+        self._queue_links(state, current)
+        targets = {
+            f"page{i}": url for i, url in enumerate(self._queue)
+            if approved_address(url, self._addresses) and check_navigate(url, host_of(current)).allowed
+        }
+        choices = {"stop": "fail this walk"}
+        if current not in held and self.waits < 2:
+            choices["wait"] = "observe again after loading"
+        if current not in held and read_page(current, self._addresses):
+            choices["read"] = "collect this page"
+        else:
+            choices.update({key: self._kind(url) for key, url in targets.items()})
+            if held and not targets:
+                choices["finish"] = "end walk"
+
+        body = state.partition("Interactive elements:")[2]
+        observation = {
+            "page": self._kind(current), "collected": current in held, "waits": self.waits,
+            "loading": bool(re.search(r"\bloading\b|aria-busy=true", body, re.I)),
+            "prices": bool(re.search(r"[$£€]\s*\d", body)),
+            "rows": body.count("<tr "), "choices": choices,
+        }
+        prompt = [
+            {"role": "system", "content": _READER_TASK},
+            {"role": "user", "content": json.dumps(observation)},
+        ]
+        selection = {
+            "type": "object", "required": ["choice"], "additionalProperties": False,
+            "properties": {"choice": {"type": "string", "enum": list(choices)}},
+        }
+        try:
+            response = self.caller(model_id, prompt, selection, "reader_choice")
+        except ModelCallTimeout:
+            raise
+        except Exception:
+            raise RuntimeError("Reader model call failed") from None
+
+        # Return the actual usage even on malformed answers. Never replay model output
+        # as tool arguments, URLs, or browser memory.
+        try:
+            answer = json.loads(response.choices[0].message.content)
+            choice = answer["choice"] if isinstance(answer, dict) and set(answer) == {"choice"} else None
+        except (ValueError, TypeError, AttributeError, IndexError):
+            choice = None
+        if not isinstance(choice, str) or choice not in choices:
+            choice = "stop"
+        action = self._action(choice, targets)
+        message = SimpleNamespace(content=self._reply(action))
+        return SimpleNamespace(usage=response.usage, choices=[SimpleNamespace(message=message)])
+
+    def _action(self, choice: str, targets: dict[str, str]) -> dict:
+        if choice == "wait":
+            self.waits += 1
+            action = {"wait": {"seconds": WAIT_SECONDS}}
+        elif choice == "read":
+            self.pending_read = True
+            action = {"extract": {"query": EXTRACT_QUERY}}
+        elif choice in targets:
+            self.expected = targets[choice]
+            self._queue.remove(self.expected)
+            self.waits = 0
+            self.pending_read = False
+            action = {"navigate": {"url": self.expected}}
+        else:
+            action = {"done": {"data": {"pages_opened": len(self._opened)}, "success": choice == "finish"}}
+        return action
+
+
 def run_reading(
     config: Config,
     guard: SpendGuard,
@@ -138,9 +247,9 @@ def run_reading(
     rule = None
     if model.id.startswith(RULE_PREFIX):
         rule = JOB_RULES.get(model.id.removeprefix(RULE_PREFIX))
-    if rule is None:
-        # No model works signed in until the network layer exists. When that changes, this
-        # refusal is the one thing to remove.
+        if rule is None:
+            return failed_reading("reader_model_not_allowed")
+    elif not models.provider_for(ROLE).private:
         return failed_reading("reader_model_not_allowed")
 
     if not allowed_hosts_ok(allowed_hosts):
@@ -201,6 +310,15 @@ def run_reading(
             ended.counts["writes_blocked"] = blocked.refused_count
             return ended
 
+        if rule is not None:
+            reader = job_rule_caller(rule(read_addresses))
+        else:
+            try:
+                caller = make_caller(models.provider_for(ROLE), config)
+            except Exception:
+                code = "reader_not_finished" if blocked.healthy() else "page_block_lost"
+                return failed_reading(code, trace)
+            reader = ModelReader(read_addresses, collector, caller)
         worker = run(
             config,
             guard,
@@ -209,7 +327,7 @@ def run_reading(
             site,
             read_addresses[0],
             cdp_url=cdp_url,
-            role_caller=job_rule_caller(rule(read_addresses)),
+            role_caller=reader,
             read_addresses=read_addresses,
             pages=collector,
             healthy=blocked.healthy,
@@ -273,6 +391,8 @@ def run_reading(
     if not block_held or code == "page_block_lost":
         collector.drop()
     held = collector.pages()
+    if rule is None and state == "done" and not held:
+        state, code = "failed", "order_page_not_read"
     events: list[dict] = []
     calls = []
     outcomes: list[str] = []  # what the read of each page with purchases came to

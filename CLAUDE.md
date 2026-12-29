@@ -159,6 +159,7 @@
     on Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the
     extractor, the trait maker and the chat's model. There is no router and no fallback to
     another model. It has to be on a private provider. Rule 5 stands: no password and no
-    verification code is among what it is given. The signed-in reader and the choice of a
-    dream's next job stay rules, code that sends nothing anywhere. The key is
+    verification code is among what it is given. It picks among eligible Dream jobs and directs
+    the signed-in Kernel reader using page signals and approved action IDs. The navigation
+    prompt never includes raw browser state. Code enforces the read-only limits. The key is
     `TINFOIL_API_KEY`, kept like every other key (rule 1).

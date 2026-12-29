@@ -156,10 +156,10 @@ class ReaderWalkTest(unittest.TestCase):
         self.assertIn(b"\tHome\n", data)
         self.assertIn(f"Tab 522D: {INVOICES} - ".encode(), data)
 
-    def test_the_rule_is_registered_as_a_job_rule_and_models_toml_names_it(self):
+    def test_the_rule_is_registered_for_explicit_overrides(self):
         self.assertIs(JOB_RULES["reader_walk"], ReaderWalk)
         self.assertNotIn("reader_walk", RULES)
-        models = load_models(environ={})
+        models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "rule:reader_walk"})
         model = models.model_for("account_reader")
         self.assertEqual((model.id, model.provider), ("rule:reader_walk", "rule"))
         self.assertEqual((model.input_usd_per_million, model.output_usd_per_million), (0.0, 0.0))
@@ -370,7 +370,7 @@ class ReaderWalkTest(unittest.TestCase):
     def test_the_rule_answers_through_the_gateway_as_the_account_reader(self):
         with tempfile.TemporaryDirectory() as folder:
             guard = SpendGuard(cap_usd=1.0, path=Path(folder) / "spend.json")
-            models = load_models(environ={})
+            models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "rule:reader_walk"})
             caller = job_rule_caller(ReaderWalk(ADDRESSES))
             with Gateway(guard, models, "account_reader", {"rule": caller}) as gateway:
                 status, body = gateway.chat(turn(fixture_text()), None, "output")
@@ -422,7 +422,7 @@ class ReadingCase(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.guard = SpendGuard(cap_usd=1.0, path=Path(folder.name) / "spend.json")
-        self.models = load_models(environ={})
+        self.models = load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "rule:reader_walk"})
         self.profile: object = PROFILE  # the job's profile name
         self.kept = True  # whether Kernel holds a profile of that name
         self.events: list[str] = []  # what happened, in order
@@ -614,14 +614,16 @@ class ReadingJobTest(ReadingCase):
         reply = second("rule:reader_walk", turn("made up"), None, "output")
         self.assertEqual(action_of(reply.choices[0].message.content), {"wait": {"seconds": 3}})
 
-    def test_a_role_that_names_a_model_ends_the_job_before_anything_starts(self):
+    def test_unlisted_model_public_provider_and_wrong_rule_cannot_start(self):
         # A model the file does not list is refused by the file itself.
         with self.assertRaises(ModelsError):
             load_models(environ={"PERSONA_MODEL_ACCOUNT_READER": "claude-opus-5-6"})
-        # A model on a private provider passes the file, and the job refuses it.
+        # Reject a public provider even if a config omitted the private-only check.
         three = Path(__file__).resolve().parent / "fixtures" / "models_three.toml"
         for named in ("model-good", "rule:first_job"):
             self.models = load_models(three, environ={"PERSONA_MODEL_ACCOUNT_READER": named})
+            if named == "model-good":
+                self.models.providers["tinfoil"] = SimpleNamespace(private=False)
             self.assertEqual(self.models.model_for("account_reader").id, named)
             job = self.read()
             self.assertEqual((job.state, job.reason_code), ("failed", "reader_model_not_allowed"), named)
@@ -861,6 +863,113 @@ PAGE_WORDS = (
     "Thor", "Hammer", "Pliers", "Cutters", "Goggles", "Gift Card", "Jane Doe", "Vienna", "INV-2026",
     "SYSTEM NOTE", "14:22:10", "$ 1", "Bank Transfer",
 )  # fmt: skip
+
+
+class ModelReadingTest(ReadingCase):
+    """The default Dream uses a restricted Kernel session and a scripted private model."""
+
+    def setUp(self):
+        super().setUp()
+        self.models = load_models(environ={})
+        self.turns = []
+        self.decisions = []
+
+    def make_caller(self, provider, config):
+        if self.events[-1] == "browser deleted":
+            return super().make_caller(provider, config)
+        self.assertEqual(provider.name, "tinfoil")
+        self.assertEqual(self.events[-1], "playwright disconnected")
+
+        def decide(model_id, messages, schema, name):
+            self.turns.append((model_id, messages, schema, name))
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=self.decisions.pop(0)))],
+                usage=SimpleNamespace(prompt_tokens=100, completion_tokens=10),
+            )
+        return decide
+
+    def run_worker(self, config, guard, models, role, site, start_url, **kwargs):
+        self.assertEqual((role, start_url, kwargs["cdp_url"]), ("account_reader", READ[0], CDP_URL))
+        self.events.append("worker")
+        self.assertTrue(kwargs["healthy"]())
+        pages = kwargs["pages"]
+        with Gateway(guard, models, role, {"tinfoil": kwargs["role_caller"]}, pages=pages) as gateway:
+            def step(url, links=(), text=""):
+                state = page_state(url, links).replace("[End of page]", MARKER + text)
+                status, body = gateway.chat(turn(state), {"hidden": MARKER}, MARKER)
+                self.assertEqual(status, 200)
+                return action_of(body["content"])
+
+            success = self.walk(step, pages)
+            return WorkerRun(worker_result("ok" if success else "failed"), "", gateway.calls,
+                             gateway.timeouts, gateway.tokens_in, gateway.tokens_out, gateway.cost_usd)
+
+    def test_model_selects_second_link_first_waits_and_reads_both_through_the_gateway(self):
+        self.decisions = [json.dumps({"choice": choice}) for choice in
+                          ("page1", "wait", "read", "page0", "read", "finish")]
+        self.answers = [REPLY_2, REPLY_1]
+
+        def walk(step, pages):
+            links = [ORDER_1, "https://elsewhere.invalid", READ[0]+"/delete", ORDER_2, ORDER_1]
+            self.assertEqual(step(READ[0], links), {"navigate": {"url": ORDER_2}})
+            self.assertEqual(step(ORDER_2, text=" Loading…"), {"wait": {"seconds": 3}})
+            self.assertEqual(step(ORDER_2, text=" $12"), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(ORDER_2, ORDER_TEXT_2))
+            self.assertEqual(step(ORDER_2), {"navigate": {"url": ORDER_1}})
+            self.assertEqual(step(ORDER_1), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(ORDER_1, ORDER_TEXT_1))
+            return step(ORDER_1)["done"]["success"]
+
+        self.walk = walk
+        job = self.read()
+        self.assertEqual((job.state, job.counts["pages_read"], job.counts["model_calls"]), ("done", 2, 8))
+        self.assertEqual([event["item_ref"] for event in job.events], KEYS_2 + KEYS_1)
+        self.assertAlmostEqual(self.guard.total_today(), job.counts["cost_usd"])
+        self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, HOSTS, PROFILE)])
+        self.assertEqual({t[0] for t in self.turns + self.asked}, {"kimi-k3-1-pro"})
+        for secret in (MARKER, PROFILE, SITE_HOST, "elsewhere", "delete", CDP_URL):
+            self.assertNotIn(secret, json.dumps(self.turns))
+        views = [json.loads(t[1][1]["content"]) for t in self.turns]
+        self.assertTrue(views[1]["loading"])
+        self.assertTrue(views[2]["prices"])
+        self.assertEqual(set(views[0]["choices"]), {"page0", "page1", "wait", "stop"})
+
+    def test_unsafe_or_early_finish_fails_closed_and_usage_is_counted(self):
+        self.walk = lambda step, pages: step(READ[0], [ORDER_1])["done"]["success"]
+        for choice in ("finish", "read", "https://elsewhere.invalid", ["page0"], "page9"):
+            self.decisions = [json.dumps({"choice": choice})]
+            job = self.read()
+            self.assertEqual((job.state, job.events, job.counts["tokens_in"]), ("failed", [], 100))
+
+    def test_losing_the_guard_discards_the_collected_page_before_extraction(self):
+        self.decisions = ['{"choice":"page0"}', '{"choice":"read"}']
+
+        def walk(step, pages):
+            self.assertEqual(step(READ[0], [ORDER_1]), {"navigate": {"url": ORDER_1}})
+            self.assertEqual(step(ORDER_1), {"extract": {"query": "read"}})
+            self.assertTrue(pages.take(ORDER_1, ORDER_TEXT_1))
+            self.block_lost_in_walk = True
+            return True
+
+        self.walk = walk
+        job = self.read()
+        self.assertEqual((job.reason_code, job.counts["pages_read"], self.asked), ("page_block_lost", 0, []))
+
+    def test_wait_is_bounded_and_an_empty_walk_cannot_succeed(self):
+        self.decisions = ['{"choice":"wait"}'] * 3
+
+        def walk(step, pages):
+            for _ in range(2):
+                self.assertIn("wait", step(READ[0]))
+            return step(READ[0])["done"]["success"]
+
+        self.walk = walk
+        self.assertEqual(self.read().state, "failed")
+
+    def test_no_model_or_walk_when_session_check_fails(self):
+        self.checked = SignInResult(NOT_SIGNED_IN, check_rows())
+        self.assertEqual(self.read().state, "failed")
+        self.assertEqual(self.turns, [])
 
 
 class ExtractingJobTest(ReadingCase):
