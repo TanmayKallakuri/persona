@@ -25,9 +25,9 @@
    connection fails with a certificate or proxy error, stop and report it.
 10. Sign-in is done only by the welcome (`scripts/welcome.py`), by code in the main
     process, with no worker and no gateway, and no model but for the mailed code below. A
-    dream never signs in. A password
-    is typed only on the host of the sign-in address saved with the login. It is never
-    printed, logged, stored, put in an error or passed to a model. Coding agents never run
+    dream never signs in. A password is typed only on the host of the sign-in address saved
+    with the login. It is never printed, logged, stored, put in an error or passed to a
+    model. Coding agents never run
     `scripts/set_login.py` or `deploy/logins_from_csv.py`, never pipe input into them, never
     open a file of saved passwords, and never read a password from the login store.
     When the site answers the password with one field for a one-time code, the welcome
@@ -94,7 +94,7 @@
     does not take is not followed by a second. The user asks for a new sign-in from the
     app, with a tap on that site: that is one new pass, by the welcome, into the same
     profile. A sign-in the person was to do themselves and that did not end signed in may
-    be asked for again by that person from the app: Persona typed nothing in it.
+    be asked for again by that person from the app: Persona typed no login in it.
 16. The phone app reaches the backend only as the signed-in user, through the fourteen `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app
@@ -185,8 +185,8 @@
     is given, and no verification code but a mailed sign-in code. It picks among eligible
     Dream jobs and directs the signed-in Kernel reader using page signals and approved
     action IDs. The navigation prompt never includes raw browser state. Code enforces the
-    read-only limits. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1). 22.
-    GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
+    read-only limits. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1).
+22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
     GitHub password, and no browser of the pipeline signs in to GitHub. No scope is asked
     for, which lets a token read what is public and nothing else, and a token that comes
     with a scope is given back and not used. The code is traded for the token in the
@@ -196,5 +196,5 @@
     An account is connected only when the app, signed in as the user who began the sign-in,
     hands back the link code. Persona reads the public projects the person made or starred:
     the name, the language, the topics and the description. No code, commit, issue or
-    message is read. They go to the trait maker (rule 21) and to no other model, and go with
-    the connection. The pipeline is told counts and never a project.
+    message is read. They go to the trait maker (rule 21) and to no other model, and go
+    with the connection. The pipeline is told counts and never a project.
