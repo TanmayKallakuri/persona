@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from persona.collectors.history import SOURCES
 from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
@@ -24,6 +25,8 @@ from persona.traits import (
     SUBJECTS_MESSAGE,
     SYSTEM_MESSAGE,
     SLOTS,
+    WATCHED,
+    WATCHED_MESSAGE,
     Labels,
     clean_label,
     interests_from_reply,
@@ -577,6 +580,48 @@ class PurchasesTest(unittest.TestCase):
         items = [{"id": f"id-{n}", "words": "w", "month": "2026-01", "kind": kind} for n, kind in enumerate([None, "viewed", 7])]
         (trait,) = traits_from_labels(items, labelled({0: "a", 1: "a", 2: "a"}))
         self.assertEqual((trait["value"]["searches"], trait["value"]["purchases"]), (3, 0))
+
+
+def watched(number: int, title: str, month: str = "2026-01") -> dict:
+    """A title from a history file, as its event names it."""
+    return viewed(number, f"watched on Netflix: {title}", month)
+
+
+class WatchedTest(unittest.TestCase):
+    """A film or a series from a history file is an item looked at whose words say so."""
+
+    def test_the_rule_for_a_watched_title_is_sent_only_with_one(self):
+        messages = messages_for([bought(0, "Kettle"), watched(1, "Drive")], ["kettles"])
+        self.assertEqual([m["content"] for m in messages], [
+            SYSTEM_MESSAGE, SUBJECTS_MESSAGE + "kettles", WATCHED_MESSAGE, "0: Kettle\n1: viewed: watched on Netflix: Drive",
+        ])  # fmt: skip
+        # A search or a note with the same words is not one.
+        for item in (viewed(0, "Zorblat lamp"), search(0, "watched on Netflix: x"), said(0, "watched on Netflix: x")):
+            self.assertNotIn(WATCHED_MESSAGE, [m["content"] for m in messages_for([item])])
+        self.assertIsNotNone(clean_label("films and series"), "the subject of a title the model does not know")
+
+    def test_every_source_names_its_events_the_way_the_rule_expects(self):
+        for source in SOURCES.values():
+            self.assertTrue(source.did.startswith(WATCHED))
+
+    def test_titles_are_counted_once_and_apart_from_searches_and_purchases(self):
+        items = [
+            watched(0, "Made Up: Season 1", "2026-01"), watched(1, "Made Up: Season 1", "2026-02"),
+            watched(2, "Another"), bought(3), search(4), viewed(5),
+        ]  # fmt: skip
+        (trait,) = traits_from_labels(items, labelled(dict.fromkeys(range(6), "cooking")))
+        self.assertEqual({key: trait["value"][key] for key in ("watched", "purchases", "searches", "months")},
+                         {"watched": 2, "purchases": 1, "searches": 2, "months": 2})  # fmt: skip
+        self.assertEqual(len(trait["evidence"]), 6)
+        (without,) = traits_from_labels([bought(n) for n in range(3)], labelled(dict.fromkeys(range(3), "cooking")))
+        self.assertNotIn("watched", without["value"])
+
+    def test_a_title_gives_no_brand_and_a_sensitive_one_is_left_out(self):
+        items = [watched(0, "Lego Something"), bought(1, "Lego set"), watched(2, "Private")]
+        reply = {"labels": [entry(0, "animated films", "lego"), entry(1, "toys", "lego"), entry(2, "health", None, True)]}
+        labels = labels_from_reply(reply, items)
+        self.assertEqual((labels.subjects, labels.brands, labels.sensitive),
+                         ({0: "animated films", 1: "toys"}, {1: "lego"}, {2}))  # fmt: skip
 
 
 class NotesAndViewedItemsTest(unittest.TestCase):
