@@ -119,13 +119,24 @@ class ModalAppTest(unittest.TestCase):
         self.assertIn('[sys.executable, f"{HOME}/scripts/read_google_calendar.py", "--user", user_id]', SOURCE)
         self.assertNotIn("shell=True", SOURCE)
         self.assertTrue((APP.parent.parent / "scripts" / "read_google_calendar.py").is_file())
-        # Seven functions and no other: the pickup on its schedule, this one, the mail, the banks, the traits,
-        # the test ground and the chat.
+        # Eight functions, one that runs where it is started, and no other: the pickup on its schedule, this
+        # one, the mail, the banks, the import of a history with its start, the traits, the test ground and the chat.
         decorated = [node.name for node in TREE.body if isinstance(node, ast.FunctionDef) and node.decorator_list]
         self.assertEqual(
             decorated,
-            ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "make_traits", "compare_models", "chat"],
-        )
+            ["pickup", "read_google_calendar", "read_mail", "sync_plaid", "store_history", "import_history",
+             "make_traits", "compare_models", "chat"],
+        )  # fmt: skip
+
+    def test_a_history_file_goes_to_the_script_alone_and_is_stored_only_when_asked(self):
+        keywords = function_keywords("store_history")
+        self.assertEqual(sorted(keywords), ["image", "retries", "secrets", "timeout"])
+        self.assertEqual(ast.unparse(keywords["retries"]), "0")
+        self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET)]")
+        self.assertIn('"--source", source, "--user", user_id, "--file", "-"]', SOURCE)
+        self.assertIn('asked + (["--send"] if send else []), cwd=HOME, input=data)', SOURCE)
+        self.assertIn('source: str = "netflix", send: bool = False) -> None:', SOURCE)
+        self.assertTrue((APP.parent.parent / "scripts" / "import_history.py").is_file())
 
     def test_a_real_sites_addresses_are_on_its_own_host_and_its_login_is_in_no_line(self):
         from persona.guards import host_of

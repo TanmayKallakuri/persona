@@ -8,11 +8,13 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from persona.collectors.history import SOURCES
 from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
 from persona.traits import (
     CALENDAR_MESSAGE,
+    GITHUB_MESSAGE,
     INTERESTS_MESSAGE,
     JOIN_MESSAGE,
     JOIN_SCHEMA,
@@ -24,6 +26,8 @@ from persona.traits import (
     SUBJECTS_MESSAGE,
     SYSTEM_MESSAGE,
     SLOTS,
+    WATCHED,
+    WATCHED_MESSAGE,
     Labels,
     clean_label,
     interests_from_reply,
@@ -66,6 +70,12 @@ def viewed(number: int, name: str = "", month: str = "2026-01") -> dict:
 def did(number: int, title: str = "", month: str = "2026-01") -> dict:
     """Something the person did, by its title in their calendar."""
     return {"id": f"id-{number}", "kind": "calendar", "words": title or f"title {number}", "month": month,
+            "slot": None, "sitting": None}  # fmt: skip
+
+
+def starred(number: int, words: str = "", month: str = "2026-01") -> dict:
+    """A project the person starred on GitHub."""
+    return {"id": f"id-{number}", "kind": "github", "words": words or f"starred project-{number}", "month": month,
             "slot": None, "sitting": None}  # fmt: skip
 
 
@@ -579,6 +589,48 @@ class PurchasesTest(unittest.TestCase):
         self.assertEqual((trait["value"]["searches"], trait["value"]["purchases"]), (3, 0))
 
 
+def watched(number: int, title: str, month: str = "2026-01") -> dict:
+    """A title from a history file, as its event names it."""
+    return viewed(number, f"watched on Netflix: {title}", month)
+
+
+class WatchedTest(unittest.TestCase):
+    """A film or a series from a history file is an item looked at whose words say so."""
+
+    def test_the_rule_for_a_watched_title_is_sent_only_with_one(self):
+        messages = messages_for([bought(0, "Kettle"), watched(1, "Drive")], ["kettles"])
+        self.assertEqual([m["content"] for m in messages], [
+            SYSTEM_MESSAGE, SUBJECTS_MESSAGE + "kettles", WATCHED_MESSAGE, "0: Kettle\n1: viewed: watched on Netflix: Drive",
+        ])  # fmt: skip
+        # A search or a note with the same words is not one.
+        for item in (viewed(0, "Zorblat lamp"), search(0, "watched on Netflix: x"), said(0, "watched on Netflix: x")):
+            self.assertNotIn(WATCHED_MESSAGE, [m["content"] for m in messages_for([item])])
+        self.assertIsNotNone(clean_label("films and series"), "the subject of a title the model does not know")
+
+    def test_every_source_names_its_events_the_way_the_rule_expects(self):
+        for source in SOURCES.values():
+            self.assertTrue(source.did.startswith(WATCHED))
+
+    def test_titles_are_counted_once_and_apart_from_searches_and_purchases(self):
+        items = [
+            watched(0, "Made Up: Season 1", "2026-01"), watched(1, "Made Up: Season 1", "2026-02"),
+            watched(2, "Another"), bought(3), search(4), viewed(5),
+        ]  # fmt: skip
+        (trait,) = traits_from_labels(items, labelled(dict.fromkeys(range(6), "cooking")))
+        self.assertEqual({key: trait["value"][key] for key in ("watched", "purchases", "searches", "months")},
+                         {"watched": 2, "purchases": 1, "searches": 2, "months": 2})  # fmt: skip
+        self.assertEqual(len(trait["evidence"]), 6)
+        (without,) = traits_from_labels([bought(n) for n in range(3)], labelled(dict.fromkeys(range(3), "cooking")))
+        self.assertNotIn("watched", without["value"])
+
+    def test_a_title_gives_no_brand_and_a_sensitive_one_is_left_out(self):
+        items = [watched(0, "Lego Something"), bought(1, "Lego set"), watched(2, "Private")]
+        reply = {"labels": [entry(0, "animated films", "lego"), entry(1, "toys", "lego"), entry(2, "health", None, True)]}
+        labels = labels_from_reply(reply, items)
+        self.assertEqual((labels.subjects, labels.brands, labels.sensitive),
+                         ({0: "animated films", 1: "toys"}, {1: "lego"}, {2}))  # fmt: skip
+
+
 class NotesAndViewedItemsTest(unittest.TestCase):
     """Step AV: what a person said in the chat, and an item they looked at, are labelled
     like a search and a purchase, and a note can stand behind a trait."""
@@ -892,6 +944,22 @@ class CalendarTest(unittest.TestCase):
         labels = labelled({**dict.fromkeys(range(5), NO_TOPIC), **dict.fromkeys(range(5, 9), "live music")})
         (trait,) = traits_from_labels(items, labels)
         self.assertEqual((trait["name"], trait["value"]["share"]), ("interest:live music", 1.0))
+
+    def test_a_github_project_has_a_rule_of_its_own_and_is_counted_apart(self):
+        """Step GH: a project the person made or starred is an item too."""
+        line = "starred zorblat-arm (Python; robotics): Moves a robot arm"
+        messages = messages_for([starred(0, line), did(1, "Evening yoga")])
+        self.assertEqual([m["content"] for m in messages], [
+            SYSTEM_MESSAGE, CALENDAR_MESSAGE, GITHUB_MESSAGE, f"0: github: {line}\n1: calendar: Evening yoga",
+        ])  # fmt: skip
+        self.assertEqual([m["content"] for m in messages_for([starred(0, line)])], [SYSTEM_MESSAGE, GITHUB_MESSAGE, f"0: github: {line}"])
+        found = labels_from_reply({"labels": [entry(0, "robotics", "zorblat-arm")]}, [starred(0, line)])
+        self.assertEqual((found.subjects, found.brands), ({0: "robotics"}, {}))
+        items = [bought(0), did(1, month="2026-02"), starred(2, month="2026-03"), starred(3, month="2026-03"), viewed(4)]
+        (trait,) = traits_from_labels(items, labelled(dict.fromkeys(range(5), "robotics")))
+        self.assertEqual({key: trait["value"][key] for key in ("purchases", "calendar", "github", "searches", "share")},
+                         {"purchases": 1, "calendar": 1, "github": 2, "searches": 1, "share": 1.0})  # fmt: skip
+        self.assertEqual((trait["confidence"], len(trait["evidence"])), (0.5, 5))
 
     def test_no_topic_is_not_sent_to_the_joining_call(self):
         with tempfile.TemporaryDirectory() as folder:

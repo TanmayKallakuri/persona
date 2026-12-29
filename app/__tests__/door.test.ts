@@ -561,3 +561,58 @@ describe('the chat', () => {
     expect(await codeFrom(makeDoor(async () => ({ data: null, error: null })).chat('hi', []))).toBe('chat_failed');
   });
 });
+
+describe('GitHub', () => {
+  const STATE = 'e'.repeat(64);
+  const BACK = 'exp://127.0.0.1:8081/--/github';
+
+  test('is read by its status and its name and nothing else, and is missing when the backend does not tell it', () => {
+    const github = (value: unknown) => parseState({ sites: [], github: value }).github;
+    expect(github({ status: 'connected', login: 'made-up-login', access_token: 'x' })).toEqual({ status: 'connected', login: 'made-up-login' });
+    expect(github({ status: 'needs_sign_in', login: 'made_up' })).toEqual({ status: 'needs_sign_in', login: 'made_up' });
+    for (const login of [undefined, 7, '', '-x', 'a b', 'x'.repeat(40), 'a/b']) {
+      expect(github({ status: 'not_connected', login })).toEqual({ status: 'not_connected', login: null });
+    }
+    expect(github({ status: 'paused' })).toEqual({ status: 'unknown', login: null });
+    for (const value of [undefined, null, 'connected']) expect(parseState({ sites: [], github: value })).not.toHaveProperty('github');
+  });
+
+  test('its read and its count are told, and the count is missing when the backend does not send it', () => {
+    const dreamOf = (kept: Record<string, unknown>) =>
+      parseState({ sites: [], dream: { status: 'open', reads: [{ name: 'github', state: 'done' }], kept } }).dream!;
+    expect(dreamOf({ github_items: 46 }).reads).toEqual([{ name: 'github', state: 'done' }]);
+    expect(dreamOf({ github_items: 46 }).kept?.githubItems).toBe(46);
+    expect(dreamOf({ github_items: '46' }).kept?.githubItems).toBe(0);
+    expect(dreamOf({}).kept).not.toHaveProperty('githubItems');
+  });
+
+  test('begins at the backend with the app\u2019s own return address and gives the state of the sign-in', async () => {
+    for (const back of ['persona://github', 'exp://localhost:19000/--/github', BACK]) {
+      const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+      await expect(makeDoor(rpc).githubBegin(back)).resolves.toBe(STATE);
+      expect(rpc).toHaveBeenCalledWith('app_github_begin', { p_return_to: back });
+    }
+    const rpc = jest.fn(async () => ({ data: { state: STATE }, error: null }));
+    for (const back of ['https://evil.test/', `${BACK}?x=1`, '', 'persona://google', 'persona://github/more', 'xpersona://github', 'exp://evil.test:8081/--/github', 'exp://192.168.1.20:8081/--/github']) {
+      await expect(makeDoor(rpc).githubBegin(back)).rejects.toMatchObject({ code: 'github_failed' });
+    }
+    expect(rpc).not.toHaveBeenCalled();
+    for (const data of [null, {}, { state: 'short' }, { state: STATE.toUpperCase() }, 'text']) {
+      await expect(makeDoor(jest.fn(async () => ({ data, error: null }))).githubBegin(BACK)).rejects.toMatchObject({ code: 'github_failed' });
+    }
+  });
+
+  test('finishing sends a good link code once and says whether the account is connected', async () => {
+    const yes = jest.fn(async () => ({ data: { connected: true }, error: null }));
+    await expect(makeDoor(yes).githubFinish(STATE)).resolves.toBe(true);
+    expect(yes).toHaveBeenCalledWith('app_github_finish', { p_code: STATE });
+    for (const data of [{ connected: false }, { connected: 'true' }, null, {}]) {
+      await expect(makeDoor(jest.fn(async () => ({ data, error: null }))).githubFinish(STATE)).resolves.toBe(false);
+    }
+    for (const code of ['', 'short', STATE.toUpperCase(), `${STATE}0`]) await expect(makeDoor(yes).githubFinish(code)).resolves.toBe(false);
+    expect(yes).toHaveBeenCalledTimes(1);
+    const refused = jest.fn(async () => ({ data: null, error: { message: 'sign in first' } }));
+    await expect(makeDoor(refused).githubBegin(BACK)).rejects.toMatchObject({ code: 'sign_in_first' });
+    await expect(makeDoor(refused).githubFinish(STATE)).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+});

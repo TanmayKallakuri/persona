@@ -69,6 +69,33 @@ python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
 The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
 It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
 
+## Netflix viewing history
+
+Netflix has no interface for other programs, so the person downloads their own history and hands Persona the file. Persona never signs in to Netflix. `scripts/import_history.py` turns the file into `viewed` events. It uses no model, no browser and no worker.
+
+How to get the file, in a web browser ([Netflix's own page on it](https://help.netflix.com/en/node/101917)):
+
+1. Sign in at netflix.com and open Account.
+2. Open Profiles and pick your own profile. Each profile has a file of its own, and only your own belongs in your persona.
+3. Open Watch history (older pages call it Viewing activity).
+4. At the bottom of the page choose Download all. The browser saves `NetflixViewingHistory.csv`.
+
+```
+modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv
+modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv --send
+modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles
+```
+
+The first is a dry run that prints counts, the second stores the events, and the third makes the traits (a dream does that too). Where a `.env` holds the keys, `python scripts/import_history.py --source netflix --file <csv> --user <uuid> [--send]` does the same.
+
+The file has two columns, `Title` and `Date`. One event stands for one title in one month, and a season of a series is one title, so a season watched in a week does not outweigh everything else. Titles from the last year are taken, as with the calendar. The order of day and month follows the language of the account: the script reads the whole file in the one order that fits it and stops when none or two do. Importing a newer file later adds only what is new. The event's day is the first of the month, which stands for the month.
+
+The trait maker is told that such a line is something the person watched, and gives the genre or the field as its subject. The words of an event begin with `watched on Netflix:`, so a film named "Drive" is not taken for something in a shop. A title gives no brand, and a trait's value counts titles as `watched`, apart from searches and purchases.
+
+The next service with such a file is one more entry in `SOURCES` in `persona/collectors/history.py`: its columns and what the person did there. A file that is not a CSV (Google Takeout and X's archive are JSON) also needs a few lines that read it into rows. Only Netflix is there today.
+
+The file is personal data: only counts and statuses are printed, and nothing from a real file goes into the repo, a test or a log. Not there yet: handing over the file in the app.
+
 ## The app's door
 
 The phone app holds an account made with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
@@ -100,7 +127,7 @@ A pickup asks the `dream` endpoint for one piece of work at a time (the op `clai
 - **Ending the pickup.** Ctrl+C, a closed terminal and a request to end (SIGTERM, SIGHUP) all interrupt the pickup once. While a script runs the signal is only noted: the pickup looks for it every half second, stops the script the same way as at a deadline, and ends after. A second signal does nothing, so an impatient Ctrl+C does not cut the stop short. A pickup that is killed outright cannot do this: its script runs on to its own end with no deadline. If a script cannot be stopped at all, the pickup ends with an error and takes no more work.
 - **Lost work.** A sign-in that was taken or started and has no outcome after 15 minutes is closed with the code `process_ended`. A dream that was taken, is still open and has had no job start or end for an hour is stopped, and its running job is marked abandoned. Both happen at the next claim. Nothing is run again by code.
 - **Asking again.** The app shows a connection as signing in until the sign-in is recorded or closed. Only a sign-in that was closed with no welcome ever started can be asked for again, with a new tap: nothing was typed. A sign-in that started stays as it ended, also when its end was never recorded, because the site's answer may have been a block or a rejection that was lost on the way. The app shows it as failed and cannot ask again: a founder runs the welcome by hand. The same holds when the start was marked and its reply was lost: the welcome types nothing, the app shows the sign-in as on its way for 15 minutes and then as failed, and only a founder moves it on.
-- **The reads of a dream (step BJ).** After a dream's sites the pickup runs the four reads for its user: the calendar, the receipts in the mail, the banks, the traits. Each has a row in `dream_reads`, made when the pickup is handed the dream. The pickup marks a read's start and its end through the `dream` endpoint (`read_start`, `read_end`), so the app and the chat can say how far a dream is. To both, a dream is open until its reads have ended. The answer to a start says whether to run the read: not once the person skipped the dream. While a read runs the pickup asks every 10 seconds whether it is still wanted (`read_wanted`) and stops it, with everything it started, when it is not. A start that cannot be marked does not hold a read back: it runs unmarked, as before this step, and a skip cannot stop it.
+- **The reads of a dream (step BJ).** After a dream's sites the pickup runs the five reads for its user: the calendar, the receipts in the mail, the banks, the GitHub account, the traits. Each has a row in `dream_reads`, made when the pickup is handed the dream. The pickup marks a read's start and its end through the `dream` endpoint (`read_start`, `read_end`), so the app and the chat can say how far a dream is. To both, a dream is open until its reads have ended. The answer to a start says whether to run the read: not once the person skipped the dream. While a read runs the pickup asks every 10 seconds whether it is still wanted (`read_wanted`) and stops it, with everything it started, when it is not. A start that cannot be marked does not hold a read back: it runs unmarked, as before this step, and a skip cannot stop it.
 - **What is printed.** The pickup's own lines name the kind of each piece and how its script ended, and no user. The scripts print below them what they print for a founder, so a dream's id is in the log.
 
 On a host with no credential store the welcome takes the login from the host's secret store. `PERSONA_LOGINS_FROM=environment` switches it on, and the login of a site is four variables: `PERSONA_LOGIN_<SITE>_USERNAME`, `_PASSWORD`, `_SIGNIN_URL` and `_CHECK_URL`, with the site key in capitals and every other character as `_`. A person puts them there. The same checks apply as in `scripts/set_login.py`: every field is set, both addresses are https, and the check address is on the site's own host. The pickup hands these variables to the welcome of that site only, and the welcome takes every login variable out of its own environment before it starts a browser, whichever store it reads. A dream's process is started without any of them, and the worker's environment never held them.
@@ -218,7 +245,7 @@ The home screen does one thing the user asked for at a time: while a site is bei
 
 ## Receipts in the mail
 
-`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model. From the rest are taken out: links, mail addresses, a line that speaks of a code or a password together with the line after it, a line that is only four to eight digits, and text the mail hides from its reader. An item is kept when one line of the mail shows its name as whole words, no more often than the mail shows it, and its key is made from that line, so that a second read gives the same key. Events stored before 16 December carry keys made from the model's wording: clear them before the same mails are read again. A mail is shown to the extractor once (step BN): the backend keeps the ids of the mails dealt with, whichever model read them, an id and nothing else of a mail, and a run opens only the others. When that list cannot be had, is malformed, or does not say that it holds the ids of every model, no mail is opened and the script ends with exit code 1. It also ends with exit code 1 when the ids of the mails it dealt with could not be saved, not even on a last try at its end. The items already stored stay, and the traits are made from them. A mail whose model call failed, or whose items were not stored, is opened again next time. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
+`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of the last year's that were not read before, `--limit` of them at most, and the next run goes on with the older ones. The extractor model reads each one and says what was bought, and whether the mail is about a ride, a meal or a ticket: code puts that word before the item's name (`ticket: <title>`, `meal from <restaurant>: <dish>`), because the name alone does not say it. Of a ride only `ride with <service>` and the price are kept: no address, no place and no driver. The service's name has to be in the sender's domain. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model. From the rest are taken out: links, mail addresses, a line that speaks of a code or a password together with the line after it, a line that is only four to eight digits, and text the mail hides from its reader. An item is kept when one line of the mail shows its name as whole words, no more often than the mail shows it, and its key is made from that line, so that a second read gives the same key. Events stored before 16 December carry keys made from the model's wording: clear them before the same mails are read again. A mail is shown to the extractor once (step BN): the backend keeps the ids of the mails dealt with, whichever model read them, an id and nothing else of a mail, and a run opens only the others. When that list cannot be had, is malformed, or does not say that it holds the ids of every model, no mail is opened and the script ends with exit code 1. It also ends with exit code 1 when the ids of the mails it dealt with could not be saved, not even on a last try at its end. The items already stored stay, and the traits are made from them. A mail whose model call failed, or whose items were not stored, is opened again next time. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
 
 ## The traits, on Modal
 
@@ -233,6 +260,22 @@ python scripts/sync_plaid.py --user <uuid>
 ```
 
 On Modal: `modal run deploy/modal_app.py::sync_plaid --user-id <uuid>`. It prints counts. The function needs `PLAID_CLIENT_ID`, `PLAID_SECRET` and `PLAID_ENV` (`sandbox` or `production`) among its secrets. In the app the Bank card on the home screen starts it, and Plaid's page comes back to the app when it ends.
+
+## GitHub
+
+The `github` function has three doors (step GH). The app, signed in as the user, begins with `app_github_begin` and opens the function's `start` address in the system browser, which leads to GitHub's own sign-in page. GitHub sends the browser to the function's `callback` address, the function trades the code for a token and puts it into the Vault, and the browser comes back to the app with a link code. The account is attached only when the app, signed in as the user who began, hands the code back with `app_github_finish`. `read` is for the pipeline.
+
+Persona asks GitHub for no scope, which gives [read-only access to public information](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps). A token that comes with any scope is given back and not used. So private projects are out of reach: an OAuth app has no permission that only reads them.
+
+`scripts/read_github.py` asks for one read: the newest 100 projects the person starred and the newest 100 public ones of their own that are not forks. Each becomes one event (site `github`, type `saved`) with the project's name, language, topics and description. No code, commit or issue is read, and no name of a person is kept. The script is told counts only.
+
+```
+python scripts/read_github.py --user <uuid>
+```
+
+It ends with 1, and nothing is changed, when no account is connected, GitHub no longer takes the connection, or GitHub did not answer. The function needs `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` among its secrets. A dream runs the read by itself.
+
+A project goes to the trait maker, on the private provider, as one line that starts with `github:`. Its subject is the field or the technology it is about. It gives no brand, and a trait's value counts it as `github`, apart from searches and purchases.
 
 ## Google calendar
 
@@ -407,7 +450,7 @@ python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 ```
 
-Persona asks no user for an export. What it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
+Persona asks a user for a file of their own only where the service has no other door, which today is Netflix. Everything else it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
 
 The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase. From step AV an item is also a note the chat kept of what the person said, or an item the person looked at: each goes to the model as one line that starts with `said:` or `viewed:`, and counts in a trait's value with the searches. From step CB an item is also something the person did, by its title in their Google calendar: one item for each title and month, sent as a line that starts with `calendar:` and counted apart, as `calendar` in the trait's value. A title that does not say what it was about ("Meeting") is labelled `no topic`: it is not asked about again and no trait is made of it. A calendar title gives no brand.
 
@@ -419,7 +462,7 @@ The first script makes a user's traits from their stored searches and purchases.
 5. Otherwise the same model is asked one more question, in one call: which of the person's subjects does one broader interest explain? Running shoes bought on one site, a running vest searched for on another and a fitness watch looked at on a third have three subjects, and none of them reaches three items alone. The model is sent the subjects with their counts and never an item's words. Its answer is a second set of labels, stored beside the first ones under a label version of its own (103 next to 3), so what an item was first labelled with is never changed. Code decides what counts: an interest is joined only when the model named at least two of the subjects it was sent and at least three items carry them. The interest's own name is no support for it. An interest the model marks sensitive is not joined. No call is made when no item is new. When the call fails (`Joining failed: <code>`), no joined label is written: the interests found before are published from the items behind them, and the new items are left out and asked about on the next run. If that leaves out more than 20% of the items, nothing is published and the persona stays as it is. With no interest found before, the first labels are published. One purchase that a shop's site and its receipt both show counts twice, as it does for a subject or a brand: the items the backend hands out do not say which site each is from, on which day it was bought or at what price. In the persona a joined interest stands in place of its subjects, which stay in the first labels.
 6. Then code makes the subject and brand traits, and one `publish` call has the database count the behaviour traits and the buying traits and store them all together, with the ids of the events behind them. A search or a purchase is left out of every trait when its label is `sensitive` or `unknown`, or when it has no label. A purchase with no name cannot be labelled, so it is left out too. A subject or a brand says how many searches and how many purchases stand behind it. If anything is refused, nothing changes. Each subject and brand also says in how many sittings it came up, where a sitting is a run of searches with no gap longer than 30 minutes; the database counts the sittings and sends each search its number.
 
-A run that publishes prints these seven lines, the fourth only when there are two subjects or more. With items from the calendar it prints two more: how many there are, and how many interests they stand behind, alone or with something else:
+A run that publishes prints these seven lines, the fourth only when there are two subjects or more. With items from the calendar it prints two more: how many there are, and how many interests they stand behind, alone or with something else. With GitHub projects it prints the same two for them:
 
 ```
 Notes: <n> kept, <n> made events now
