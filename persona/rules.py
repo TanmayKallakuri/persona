@@ -75,7 +75,7 @@ class ReaderPages:
     """Job-local approved addresses and the worker's single-action reply format."""
 
     def __init__(self, read_addresses: list[str]) -> None:
-        self._addresses = list(read_addresses)
+        self._addresses = read_addresses  # as given: a list with kinds keeps them
         self._patterns = [address for address in self._addresses if address.endswith("/*")]
         exact = [address for address in self._addresses if not address.endswith("/*")]
         # The worker's first action opens the first address.

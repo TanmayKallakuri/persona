@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from functools import partial
 from types import SimpleNamespace
 from typing import Callable, Iterator
 
@@ -63,6 +64,8 @@ from persona.guards import (
     allowed_hosts_ok,
     approved_address,
     check_navigate,
+    covered,
+    history_page,
     host_of,
     order_page,
     read_page,
@@ -316,10 +319,13 @@ def run_reading(
     # The check opens the first address, so it has to be an address and not a pattern,
     # and it has to be on the site's own host. If it is not, the site is set up wrong: no
     # browser is started and the connection is not sent back to the user.
-    if (
-        not read_addresses
-        or not approved_address(read_addresses[0], read_addresses)
-        or not on_site(read_addresses[0], host_of(SITES[site]))
+    if not read_addresses or not approved_address(read_addresses[0], read_addresses):
+        return failed_reading("address_not_approved")
+    # A site from the person's own file is named by its domain, and its pages were found on
+    # that domain or on a host under it.
+    site_host = host_of(SITES[site]) if site in SITES else host_of(read_addresses[0])
+    if not on_site(read_addresses[0], site_host) or (
+        site not in SITES and not covered(site_host, [site, f"*.{site}"])
     ):
         return failed_reading("address_not_approved")
 
@@ -349,7 +355,7 @@ def run_reading(
                     # A tab was already showing a web page: it loaded with the kept session
                     # and before the page block was set. Nothing is read.
                     return failed_reading("page_block_not_set", detail=TAB_OPEN)
-                checked = check(check_page, read_addresses[0], host_of(SITES[site]))
+                checked = check(check_page, read_addresses[0], site_host)
         except BrowserConnectError:
             return failed_reading("session_error")
         # Playwright has disconnected. The tab stays open.
@@ -438,7 +444,7 @@ def run_reading(
 
     def read_one(address: str) -> ProfileRead:
         return read_order(
-            config, allowed_hosts, profile_name, host_of(SITES[site]), address, orders=read_addresses
+            config, allowed_hosts, profile_name, site_host, address, orders=read_addresses
         )
 
     for address, item in _in_pairs(read_one, left):
@@ -510,7 +516,8 @@ def run_reading(
                 # So has a watch history: films and series, not products.
                 call = extract_page(
                     guard, extractor, caller, address, text, today,
-                    system=WATCHED_SYSTEM_MESSAGE, check=watched_from_reply,
+                    system=WATCHED_SYSTEM_MESSAGE,
+                    check=partial(watched_from_reply, domain="" if site in SITES else site),
                 )  # fmt: skip
             elif viewed_page(address, read_addresses):
                 # So has a list of items the person looked at.
@@ -519,7 +526,10 @@ def run_reading(
                     system=VIEWED_SYSTEM_MESSAGE, check=viewed_from_reply,
                 )  # fmt: skip
             else:
-                call = extract_page(guard, extractor, caller, address, text, today)
+                call = extract_page(
+                    guard, extractor, caller, address, text, today,
+                    history=history_page(address, read_addresses),
+                )  # fmt: skip
             calls.append(call)
             worked, reason = call.code is None, call.code
             if worked:

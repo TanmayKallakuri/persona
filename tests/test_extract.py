@@ -735,6 +735,18 @@ class CallTest(unittest.TestCase):
         self.assertEqual(one["required"], ["order_date", "name", "quantity", "price"])
         self.assertEqual(one["properties"]["quantity"], {"type": ["integer", "null"]})
 
+    def test_a_history_is_what_the_caller_says_it_is_whatever_its_address(self):
+        """For a site whose pages were found after a sign-in the kind is known (step CI)."""
+        page = "November 3, 2026\nThor Hammer\n$11.14\n"
+        answer = json.dumps({"items": [bought("November 3, 2026", "Thor Hammer", None, "$11.14")]})
+        address = "https://shop.example/my/stuff"
+        call = extract_page(self.guard, self.model, self.caller(answer), address, page, TODAY, history=True)
+        self.assertEqual((call.code, call.extraction.items_kept), (None, 1))
+        self.assertEqual(call.extraction.events[0]["raw_ref"], f"{address}#2026-11-03")
+        self.assertEqual(self.asked[0][1], messages_for(page, HISTORY_SYSTEM_MESSAGE))
+        extract_page(self.guard, self.model, self.caller(answer), HISTORY, page, TODAY, history=False)
+        self.assertEqual(self.asked[-1][1], messages_for(page, SYSTEM_MESSAGE))
+
     def test_the_schema(self):
         self.assertEqual(ORDER_ITEMS_SCHEMA["required"], ["order_date", "items"])
         self.assertIs(ORDER_ITEMS_SCHEMA["additionalProperties"], False)

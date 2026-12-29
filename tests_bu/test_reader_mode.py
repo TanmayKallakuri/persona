@@ -37,6 +37,7 @@ from test_guarded_tools import (  # noqa: E402
     link,
 )
 
+from persona.guards import read_page  # noqa: E402
 from persona.rules import ReaderWalk  # noqa: E402
 from worker import run as worker_run  # noqa: E402
 from worker import tools as worker_tools  # noqa: E402
@@ -789,6 +790,15 @@ class ReaderAgentTest(unittest.TestCase):
         for value in ("", "not json", "[]", "{}", '"https://x"', "[1]", '["https://x", null]'):
             with self.assertRaises(ValueError, msg=value):
                 read_addresses_from({"PERSONA_READ_ADDRESSES": value})
+
+    def test_the_kinds_of_the_pages_come_with_the_addresses(self):
+        stuff = f"https://{HOST}/my/stuff"
+        environ = {"PERSONA_READ_ADDRESSES": json.dumps([stuff]), "PERSONA_READ_KINDS": json.dumps({stuff: "watched"})}
+        self.assertTrue(read_page(stuff, read_addresses_from(environ)))
+        self.assertFalse(read_page(stuff, read_addresses_from({"PERSONA_READ_ADDRESSES": json.dumps([stuff])})))
+        for value in ("", "[]", "{}", json.dumps({stuff: "bank"}), json.dumps({f"{stuff}/*": "orders"})):
+            with self.assertRaises(ValueError, msg=value):
+                read_addresses_from({**environ, "PERSONA_READ_KINDS": value})
 
     def test_a_list_that_cannot_be_used_opens_nothing_and_gives_the_six_parts(self):
         environ = {

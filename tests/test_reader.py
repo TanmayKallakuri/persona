@@ -22,7 +22,7 @@ from persona.browser import BrowserConnectError, BrowserNotRestricted, NoKeptSes
 from persona.config import Config
 from persona.extract import PageCollector
 from persona.gateway import Gateway, ModelCallTimeout, job_rule_caller
-from persona.guards import REASON_CODES, approved_address
+from persona.guards import REASON_CODES, ReadAddresses, approved_address
 from persona import rules as rules_module
 from persona.models import ModelsError, build_models, load_models
 from persona.page_guard import PageGuardError
@@ -1406,6 +1406,85 @@ LAMP = {"order_date": "December 1, 2026", "name": "Desk Lamp", "quantity": None,
 CASE = {"order_date": "November 12, 2026", "name": "Phone Case", "quantity": None, "price": "$12.50"}
 
 
+class FoundSiteTest(ReadingCase):
+    """Step CI: a site from the person's own file, named by its domain and in no list. Its
+    pages were found after the sign-in, and the job is told what each of them holds."""
+
+    DOMAIN = "shop.example"
+    LIST = "https://my.shop.example/my/stuff"
+    TEXT = "Purchased November 3, 2026\nThor Hammer\n$11.14\nQty: 2\n"
+
+    def setUp(self):
+        super().setUp()
+        self.hosts = [self.DOMAIN, f"*.{self.DOMAIN}"]
+        self.checks: list[tuple] = []
+        self.check = lambda page, address, site_host: (
+            self.checks.append((address, site_host)) or self.events.append("session check") or self.checked
+        )
+
+    def read_site(self, kinds: dict, site=DOMAIN):
+        return run_reading(
+            CONFIG, self.guard, self.models, site, ReadAddresses(list(kinds), kinds), self.hosts, self.profile,
+            run=self.run_worker, browser=self.browser, page=self.page, check=self.check, block=self.block,
+            make_caller=self.make_caller, today=date(2026, 12, 10), read_order=self.read_order,
+        )  # fmt: skip
+
+    def test_a_list_of_orders_is_read_as_a_history(self):
+        from persona.extract import HISTORY_SYSTEM_MESSAGE
+
+        self.pages_given = [(self.LIST, self.TEXT)]
+        self.answers = [json.dumps({"items": [
+            {"order_date": "November 3, 2026", "name": "Thor Hammer", "quantity": 2, "price": "$11.14"}
+        ]})]  # fmt: skip
+        self.worker_result = worker_result("ok", 1, order_pages_opened=1)
+        job = self.read_site({self.LIST: "orders"})
+        self.assertEqual((job.state, job.reason_code, job.counts["items_kept"]), ("done", None, 1))
+        self.assertEqual(self.asked[0][1][0]["content"], HISTORY_SYSTEM_MESSAGE)
+        self.assertEqual(self.checks, [(self.LIST, "my.shop.example")])
+        self.assertEqual(self.run_arguments["read_addresses"].kinds, {self.LIST: "orders"})
+        self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, self.hosts, PROFILE)])
+
+    def test_each_kind_has_its_own_question(self):
+        from persona.extract import SAVED_SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE, WATCHED_SYSTEM_MESSAGE
+
+        for kind, question, stored in (
+            ("saved", SAVED_SYSTEM_MESSAGE, ("saved", "Thor Hammer")),
+            ("viewed", VIEWED_SYSTEM_MESSAGE, ("viewed", "Thor Hammer")),
+            ("watched", WATCHED_SYSTEM_MESSAGE, ("viewed", "watched on shop: Thor Hammer")),
+        ):
+            self.setUp()
+            self.pages_given = [(self.LIST, self.TEXT)]
+            self.answers = [json.dumps({"items": [{"name": "Thor Hammer"}]})]
+            self.worker_result = worker_result("ok", 1)
+            job = self.read_site({self.LIST: kind})
+            self.assertEqual((job.state, job.reason_code), ("done", None), kind)
+            self.assertEqual(self.asked[0][1][0]["content"], question)
+            self.assertEqual([(event["type"], event["payload"]["name"]) for event in job.events], [stored])
+
+    def test_orders_one_by_one_are_read_as_orders(self):
+        kinds = {self.LIST: "orders", f"{self.LIST}/*": "orders"}
+        # The walk follows the links of the list, and reads only what they lead to.
+        walk = ReaderWalk(ReadAddresses(list(kinds), kinds))
+        links = [f"{self.LIST}/A1", "https://my.shop.example/kettles/k9"]
+        done = [action_of(walk(turn(page_state(self.LIST, links)))) for _ in range(2)]
+        self.assertEqual(done, [{"wait": {"seconds": 3}}, {"navigate": {"url": f"{self.LIST}/A1"}}])
+        self.assertEqual([next(iter(action_of(walk(turn(page_state(f"{self.LIST}/A1")))))) for _ in range(2)], ["wait", "extract"])
+        self.pages_given = [(self.LIST, self.TEXT), (f"{self.LIST}/A1", ORDER_TEXT_1)]
+        self.answers = [REPLY_1]
+        self.worker_result = worker_result("ok", 2, order_pages_opened=1)
+        job = self.read_site(kinds)
+        self.assertEqual((job.state, job.counts["pages_read"], len(self.asked)), ("done", 1, 1))
+
+    def test_a_host_that_is_not_the_sites_starts_no_browser(self):
+        for address, site in (
+            (self.LIST, "other.example"), ("https://notshop.example/my/stuff", self.DOMAIN),
+            (f"{self.LIST}/*", self.DOMAIN), ("https://www.shop.example/my/stuff", SITE),
+        ):  # fmt: skip
+            job = self.read_site({address: "orders"}, site)
+            self.assertEqual((job.state, job.reason_code), ("failed", "address_not_approved"), (address, site))
+        self.assertEqual(self.browser_calls, [])
+
+
 class PageOutcomeTest(ReadingCase):
     """What the read of a purchase history came to. The texts are those of the offline
     experiment of 28 December 2026: six made-up pages, as the page-read script gave them."""
@@ -1984,6 +2063,11 @@ class RunWorkerReaderTest(unittest.TestCase):
             {name: value for name, value in reader.items() if name != "PERSONA_READ_ADDRESSES"},
             as_today,
         )
+        # The kinds go along only for a site whose pages were found after a sign-in.
+        kinds = dict.fromkeys(READ, "orders")
+        found = worker_environment(CDP_URL, gateway, SITE, READ[0], Path("workdir"), ReadAddresses(READ, kinds))
+        self.assertEqual(json.loads(found.pop("PERSONA_READ_KINDS")), kinds)
+        self.assertEqual(found, reader)
 
     def test_run_worker_takes_an_open_browser_a_caller_and_the_addresses(self):
         from persona import runner

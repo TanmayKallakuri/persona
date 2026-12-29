@@ -17,6 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import partial
 from typing import Any
 
 from persona.gateway import ModelCallTimeout, ModelCaller
@@ -151,7 +152,7 @@ class PageCollector:
     2 recently viewed pages, each 1 to 30,000 characters."""
 
     def __init__(self, read_addresses: list[str]) -> None:
-        self._addresses = list(read_addresses)
+        self._addresses = read_addresses  # as given: a list with kinds keeps them
         self._pages: dict[str, str] = {}
         self._lock = threading.Lock()
 
@@ -515,8 +516,11 @@ def _outcome(data: dict, kept: int, lines: list[list[str]], days: list[set[date]
     return INCOMPLETE if page == "loading" else UNREADABLE
 
 
-def events_from_reply(reply: object, page_text: str, address: str, today: date) -> Extraction:
-    """Turn one extractor reply into events. today is the date in UTC.
+def events_from_reply(
+    reply: object, page_text: str, address: str, today: date, history: bool | None = None
+) -> Extraction:
+    """Turn one extractor reply into events. today is the date in UTC. history says whether
+    the page lists many orders. When it is not given, the address's last word says it.
 
     Nothing the model wrote is stored except a quantity: the name and the price are the
     page's own cells, the date is read by code, and the key is built by code. A line of
@@ -535,7 +539,7 @@ def events_from_reply(reply: object, page_text: str, address: str, today: date) 
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
         return Extraction(usable=False)
 
-    lines, history = _lines_of(page_text), names_history(address)
+    lines, history = _lines_of(page_text), names_history(address) if history is None else history
     days = [_days(cells, today) for cells in lines] if history else []
     names = {_clean(str(item.get("name"))).casefold() for item in items if isinstance(item, dict)}
     in_lines = not history and all(len(cells) == 1 for cells in lines)  # one order, with no table
@@ -671,11 +675,12 @@ def viewed_from_reply(reply: object, page_text: str, address: str, today: date) 
     return _listed_from_reply(reply, page_text, address, today, "viewed")
 
 
-def watched_from_reply(reply: object, page_text: str, address: str, today: date) -> Extraction:
+def watched_from_reply(reply: object, page_text: str, address: str, today: date, domain: str = "") -> Extraction:
     """Turn one extractor reply for a watch history into events of type viewed. The trait
     maker sees the words "watched on" and the service, so that a film called "Drive" is not
-    taken for something in a shop."""
-    service = host_of(address).removeprefix("www.").split(".")[0]
+    taken for something in a shop. The service is the first word of the site's domain, or of
+    the address's host when no domain is given."""
+    service = (domain or host_of(address).removeprefix("www.")).split(".")[0]
     return _listed_from_reply(reply, page_text, address, today, "viewed", f"watched on {service}: ")
 
 
@@ -697,12 +702,15 @@ class PageCall:
 
 def extract_page(
     guard: SpendGuard, model: Model, caller: ModelCaller, address: str, page_text: str, today: date,
-    system: str = SYSTEM_MESSAGE, check=None, schema: dict = ORDER_ITEMS_SCHEMA,
+    system: str = SYSTEM_MESSAGE, check=None, schema: dict = ORDER_ITEMS_SCHEMA, history: bool | None = None,
 ) -> PageCall:  # fmt: skip
     """One extractor call for one page, through the spend guard. It never raises: a call
-    that fails comes back with its reason code."""
-    if check is None and names_history(address):
-        system, schema = HISTORY_SYSTEM_MESSAGE, HISTORY_ITEMS_SCHEMA
+    that fails comes back with its reason code. history is events_from_reply's."""
+    if check is None:
+        history = names_history(address) if history is None else history
+        check = partial(events_from_reply, history=history)
+        if history:
+            system, schema = HISTORY_SYSTEM_MESSAGE, HISTORY_ITEMS_SCHEMA
     started = time.monotonic()
     call = PageCall(address, None)
     try:
@@ -715,9 +723,7 @@ def extract_page(
         call.tokens_out = response.usage.completion_tokens
         call.cost_usd = model.cost_usd(call.tokens_in, call.tokens_out)
         # A source that is not a shop's page (a mail) brings its own shape and check of the reply.
-        call.extraction = (check or events_from_reply)(
-            response.choices[0].message.content, page_text, address, today
-        )
+        call.extraction = check(response.choices[0].message.content, page_text, address, today)
         if not call.extraction.usable:
             call.code = "extract_reply_not_valid"
     except ModelCallTimeout:
