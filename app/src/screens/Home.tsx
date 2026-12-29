@@ -7,7 +7,7 @@ import { Orb } from '../Orb';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import {
-  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, pageLines, pagesWaiting, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
@@ -40,7 +40,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // What the user has typed into a site's code box. It is on the screen and nowhere else.
   const [typed, setTyped] = useState<Record<string, string>>({});
   // The site whose sign-in the user asked for on this screen: its page opens by itself.
-  const asked = useRef<string | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
   // The site whose page was opened and closed: the user can say that they are signed in.
   const [opened, setOpened] = useState<string | null>(null);
   const screen = useRef<ScrollViewInstance>(null);
@@ -128,7 +128,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const connect = (site: Site) =>
     void run(site.site, async () => {
       await door.connect(site.site);
-      asked.current = site.site;
+      setAsked(site.site);
       setOpened(null);
       return door.state();
     });
@@ -165,9 +165,9 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // the user happens to see the card. Once: after that the card's button opens it.
   useEffect(() => {
     if (state === null || busy !== null || dreaming) return;
-    const ready = pagesWaiting(state.sites).find((site) => site.site === asked.current);
+    const ready = pagesWaiting(state.sites).find((site) => site.site === asked);
     if (!ready) return;
-    asked.current = null;
+    setAsked(null);
     openPage(ready);
   });
   // A start or a skip can go through and its answer still be lost on the way back. So
@@ -398,6 +398,11 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
         </Group>
 
         <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
+        {signInOnSite
+          ? state.sites.filter((site) => site.site === asked && signingIn([site])).map((site) => (
+              <Text key={site.site} style={styles.dim}>{pageComingLine(site)}</Text>
+            ))
+          : null}
         {state.sites.length === 0 ? (
           <Text style={styles.dim}>No sites are available yet.</Text>
         ) : (

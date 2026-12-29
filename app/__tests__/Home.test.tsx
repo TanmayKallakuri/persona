@@ -649,12 +649,15 @@ test('the page of a sign-in the user has just asked for opens by itself once it 
   door.state.mockResolvedValue(asked);
   await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
   expect(signIn).not.toHaveBeenCalled(); // not ready yet
+  // How to type there is said before the page opens: it covers the screen then.
+  expect(screen.getByText(/^If eBay's own sign-in page opens, sign in there\. To type there, tap a field/)).toBeOnTheScreen();
   door.state.mockResolvedValue(ready);
   await act(async () => {
     await jest.advanceTimersByTimeAsync(5_000);
   });
   expect(signIn).toHaveBeenCalledTimes(1);
   expect(signIn).toHaveBeenCalledWith('ebay');
+  expect(screen.queryByText(/^If eBay's own sign-in page opens/)).toBeNull();
   // Closed again: it stays closed until the user taps.
   await act(async () => {
     await jest.advanceTimersByTimeAsync(15_000);
