@@ -15,6 +15,7 @@ import httpx
 from persona.browser import BrowserConnectError, BrowserNotRestricted, SessionNotKept
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
+from persona.find_pages import FoundPages
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
 from persona.mapping import SITES
 from persona.signin import SIGNED_IN, SignInResult
@@ -38,10 +39,15 @@ CONNECTION = "77777777-2222-4333-8444-555555555555"
 PROFILE = "persona-" + "6a7b" * 8
 RUN = "99999999-2222-4333-8444-555555555555"
 GIVEN = "482913"  # a sign-in code the user typed into the app
-# For a site the person signs in to themselves: the address Kernel gives for the browser,
-# and the site's two addresses.
+# For a site out of the person's password file: its domain, the address Kernel gives for the
+# browser, and what the look for the history pages finds.
+OWN = "shop.example"
 VIEW_URL = "https://made-up.invalid/live/view?token=FAKE-VIEW-TOKEN"
-PERSON_PAGES = ("https://practicesoftwaretesting.com/auth/login", "https://practicesoftwaretesting.com/account")
+OWN_PAGES = [
+    {"address": "https://www.shop.example/orders", "kind": "orders"},
+    {"address": "https://www.shop.example/order/*", "kind": "orders"},
+]
+OWN_HOSTS = [OWN, f"*.{OWN}", "static.example"]
 LOGIN = Login(
     username=USERNAME,
     password=MARKER,
@@ -68,6 +74,11 @@ def rows(count: int = 5, failed_with: str | None = None) -> list[dict]:
             "tokens_in": 0, "tokens_out": 0,
         })  # fmt: skip
     return made
+
+
+def find_rows() -> list[dict]:
+    row = {"allowed": True, "reason_code": None, "latency_ms": 3, "tokens_in": 9, "tokens_out": 1, "args_redacted": {}}
+    return [{**row, "step": n, "tool": tool, "url": OWN_PAGES[0]["address"]} for n, tool in enumerate(("find_open", "find_pick"), 1)]
 
 
 class FakeTab:
@@ -170,7 +181,10 @@ class WelcomeCase(unittest.TestCase):
         self.browser_calls: list[tuple] = []
         # The login the person handed over in the app for this sign-in, as the backend gives it.
         self.handed: tuple[int, dict] = (200, {"login": None})
-        self.started_with = None  # the login the person's sign-in was started with
+        self.started_with = None  # where the person's sign-in began, and the login it was given
+        # What the look for the history pages gives back, and what the backend says to them.
+        self.found = FoundPages([dict(page) for page in OWN_PAGES], list(OWN_HOSTS), None, find_rows())
+        self.pages_status = 200
         self.store = DreamStore(dream_url(CONFIG.ingest_url), TOKEN, post=self.post)
         self.addCleanup(self.assert_nothing_leaked)
 
@@ -208,6 +222,16 @@ class WelcomeCase(unittest.TestCase):
             self.assertEqual(body, {"op": "signin_login_take", "connection_id": CONNECTION})
             self.assertEqual(self.events[-1], "start marked")
             return self.handed[0], json.dumps(self.handed[1])
+        if body["op"] == "connection_pages_put":
+            # Once, before the session is saved and the sign-in is recorded.
+            self.assertEqual(self.events[-1], "pages looked for")
+            self.assertEqual(
+                body, {"op": "connection_pages_put", "connection_id": CONNECTION, "pages": self.found.pages, "hosts": self.found.hosts}
+            )
+            self.events.append("pages stored" if self.pages_status == 200 else "pages refused")
+            if self.pages_status != 200:
+                return self.pages_status, json.dumps({"error": f"made-up refusal with {TOKEN}"})
+            return 200, json.dumps({"pages": len(self.found.pages)})
         if body["op"] in ("signin_view_put", "signin_view_done", "signin_view_close"):
             # Asked by the person's sign-in, for the welcome's own connection. The address
             # goes with the put and with nothing else.
@@ -327,24 +351,29 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
-    def person_signin(self, page, signin_url, check_url, site_host, view, hosts, login, domains):
+    def person_signin(self, page, start, domain, view, hosts, login):
         """The made-up sign-in by the person: it uses the door the way the real one does."""
         self.assertIs(page, self.tab)
-        self.started_with = (login, domains)
-        self.assertEqual(hosts, HOSTS)
-        self.assertEqual((signin_url, check_url, site_host), (*PERSON_PAGES, SITE_HOST))
+        self.started_with = (start, login)
+        self.assertEqual((domain, hosts), (OWN, [OWN, f"*.{OWN}"]))
         self.events.append("person's sign-in")
         view.open()
         self.person_done = view.done()
         view.close()
         return self.signed
 
-    def welcome(self, logins=None) -> int:
+    def find(self, page, cdp_url, domain):
+        self.assertIs(page, self.tab)
+        self.assertEqual((cdp_url, domain), (CDP_URL, OWN))
+        self.events.append("pages looked for")
+        return self.found
+
+    def welcome(self, logins=None, site=SITE) -> int:
         return run_welcome(
-            CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
+            CONFIG, self.store, self.logins if logins is None else logins, USER, site,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
             out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
-            person_signin=self.person_signin, mail_code=self.mail_code,
+            person_signin=self.person_signin, mail_code=self.mail_code, find=self.find,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -884,183 +913,6 @@ class WelcomeTest(WelcomeCase):
         self.assertNotIn("person's sign-in", self.events)
         self.assertEqual([body for body in self.calls if body["op"].startswith("signin_view_")], [])
 
-    def test_on_a_site_the_person_signs_in_to_nothing_is_typed_and_no_login_is_read(self):
-        """Step BS. The browser has a screen, its address goes from Kernel to the backend
-        for that one connection, and the session is kept as after any sign-in."""
-
-        class NoLogins:
-            def get(self, site):
-                raise AssertionError("a login was read for a site the person signs in to")
-
-        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}), self.fresh_browser():
-            self.assertEqual(self.welcome(NoLogins()), 0)
-        self.assertLess(self.events.index("browser deleted"), self.events.index("kept session looked at"))
-        self.assertLess(self.events.index("kept session looked at"), self.events.index("result recorded"))
-        self.assertEqual(self.browser_asked, {"shown": True})
-        self.assertNotIn("sign-in", self.events)  # the sign-in that types was not run
-        self.assertIn("person's sign-in", self.events)
-        self.assertLess(self.events.index("start marked"), self.events.index("person's sign-in"))
-        self.assertIn("browser shown for 480 seconds", self.events)
-        self.assertIs(self.person_done, True)
-        self.assertEqual(
-            [body["op"] for body in self.calls if body["op"].startswith("signin_view_")],
-            ["signin_view_put", "signin_view_done", "signin_view_close"],
-        )
-        # Kept and recorded like any sign-in the site confirmed.
-        self.assertEqual(self.kept, [PROFILE])
-        self.assertEqual([body["outcome"] for body in self.recorded()], ["signed_in"])
-        # The address is in nothing the welcome prints, and in nothing it sends but the put.
-        self.assertNotIn("FAKE-VIEW-TOKEN", "\n".join(self.printed))
-        others = [body for body in self.calls if body["op"] != "signin_view_put"]
-        self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
-
-    def test_a_login_the_person_handed_over_goes_to_their_sign_in_and_nowhere_else(self):
-        """Step CI. It comes from the backend once the sign-in has started, never from this
-        machine's login store, and goes on with the domains the site's list names for it."""
-        own = {SITE: {"logins": ["example.com"]}}
-        self.handed = (200, {"login": {"username": USERNAME, "password": MARKER}})
-        with mock.patch.dict("persona.mapping.OWN_SITES", own):
-            self.assertEqual(self.person_welcome(), 0)
-        self.assertEqual(self.started_with, (Login(USERNAME, MARKER, *PERSON_PAGES), ["example.com"]))
-        self.assertEqual([body["op"] for body in self.calls].count("signin_login_take"), 1)
-        self.assertNotIn("sign-in", self.events)
-
-        # None handed over, a backend that cannot be asked, or a reply that is no login: the
-        # person signs in themselves, as before.
-        for reply in (
-            (200, {"login": None}),
-            (400, {"error": "unknown op"}),
-            (200, {"login": {"username": USERNAME}}),
-            (200, {"login": MARKER}),
-            (200, {}),
-        ):
-            with self.subTest(reply=reply):
-                self.setUp()
-                self.handed = reply
-                self.assertEqual(self.person_welcome(), 0)
-                self.assertEqual(self.started_with, (None, []))
-
-    def test_only_the_sites_cookies_are_kept_of_a_persons_sign_in(self):
-        """The person's browser has no host list, so other hosts leave cookies in it."""
-        site = [
-            {"name": "s", "domain": f".{SITE_HOST}"},
-            {"name": "s", "domain": SITE_HOST},
-            {"name": "s", "domain": f"api.{SITE_HOST}"},
-        ]
-        others = [
-            {"name": "s", "domain": ".ads.example"},
-            {"name": "s", "domain": ".ads.example", "partitionKey": {"topLevelSite": "made-up"}},
-            {"name": "s", "domain": f"other.{SITE_HOST}"},  # a host nobody approved
-            {"name": "s", "domain": f"not{SITE_HOST}"},
-        ]
-        self.tab.cookies, self.tab.late = [*others, *site], [{"name": "late", "domain": ".ads.example"}]
-        self.assertEqual(self.person_welcome(), 0)
-        self.assertEqual(self.tab.cookies, site)
-        self.assertLess(self.events.index("tab sent to about:blank"), self.events.index("cookie deleted"))
-        self.assertLess(self.events.index("cookie deleted"), self.events.index("session kept"))
-
-        # A browser that keeps such a cookie all the same has its session thrown away.
-        self.setUp()
-        self.tab.cookies, self.tab.deletes = [*others, *site], False
-        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
-            self.assertEqual(self.welcome(), 1)
-        self.assertEqual(self.kept, [])
-        self.assertEqual([body["outcome"] for body in self.recorded()], ["session_not_kept"])
-
-    def test_a_cookie_is_the_sites_when_an_approved_host_would_be_sent_it(self):
-        for domain, hosts, expected in (
-            ("www.shop.example", ["www.shop.example"], True),
-            (".shop.example", ["www.shop.example"], True),
-            ("api.shop.example", ["www.shop.example"], False),
-            ("api.shop.example", ["*.shop.example"], True),
-            (".shop.example", ["*.shop.example"], True),
-            ("workshop.example", ["*.shop.example"], False),
-            ("hop.example", ["www.shop.example"], False),
-        ):
-            self.assertIs(_of_site(domain, hosts), expected, (domain, hosts))
-
-    @contextlib.contextmanager
-    def fresh_browser(self, found=SIGNED_IN, healthy=True, blank=True, error=None):
-        """The browser that looks at the session that was just kept, and what it finds."""
-        tab = SimpleNamespace(url="about:blank" if blank else PERSON_PAGES[1])
-        blocked = SimpleNamespace(healthy=lambda: healthy, refused=[], refused_count=0)
-
-        def look(page, address, host):
-            self.events.append("kept session looked at")
-            if error is not None:
-                raise error
-            return SignInResult(found)
-
-        with (
-            mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext("fresh")) as browser,
-            mock.patch("persona.profile_read.page_guard", return_value=contextlib.nullcontext(blocked)) as block,
-            mock.patch("persona.profile_read.open_page", return_value=contextlib.nullcontext(tab)),
-            mock.patch("persona.profile_read.check_session", side_effect=look) as check,
-        ):
-            yield
-        # As restricted as a dream's browser, with the page block on and one look.
-        browser.assert_called_once_with(CONFIG.kernel_api_key, list(HOSTS), PROFILE)
-        block.assert_called_once_with("fresh")
-        self.assertEqual(check.call_args_list, [mock.call(tab, PERSON_PAGES[1], SITE_HOST)] if blank else [])
-
-    def person_welcome(self, **found) -> int:
-        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}), self.fresh_browser(**found):
-            return self.welcome()
-
-    def test_a_kept_session_that_does_not_work_is_found_before_it_is_called_signed_in(self):
-        for found, expected in (
-            ({"found": "session_not_signed_in"}, "session_not_kept"),
-            ({"blank": False}, "session_not_kept"),
-            ({"found": "http_403"}, "http_403"),
-            ({"found": "captcha", "healthy": False}, "captcha"),
-        ):
-            with self.subTest(**found):
-                self.setUp()
-                self.assertEqual(self.person_welcome(**found), 1)
-                self.assertEqual([body["outcome"] for body in self.recorded()], [expected])
-                self.assertEqual(self.events.count("person's sign-in"), 1)  # never a second pass
-                self.assertNotIn("name stored", self.events)
-
-    def test_a_browser_that_could_not_look_does_not_undo_the_persons_sign_in(self):
-        for found, said in (
-            ({"found": "session_error"}, "session_error"),
-            ({"healthy": False}, "page_block_lost"),
-            ({"error": RuntimeError(MARKER)}, "session_error"),
-        ):
-            with self.subTest(said=said):
-                self.setUp()
-                self.assertEqual(self.person_welcome(**found), 0)
-                self.assertEqual([body["outcome"] for body in self.recorded()], [SIGNED_IN])
-                self.assertIn(f"Kept session check: {said}", self.printed)
-                self.assertNotIn(MARKER, "\n".join(self.printed))
-
-    def test_a_welcome_stopped_while_it_looks_records_the_sign_in_first(self):
-        with self.assertRaises(KeyboardInterrupt):
-            self.person_welcome(error=KeyboardInterrupt())
-        self.assertEqual([body["outcome"] for body in self.recorded()], [SIGNED_IN])
-
-    def test_a_persons_sign_in_that_did_not_end_signed_in_keeps_nothing_and_is_recorded(self):
-        for outcome in ("user_signin_not_finished", "user_signin_not_confirmed", "signin_view_failed", "user_signin_error"):
-            self.setUp()
-            self.signed = SimpleNamespace(outcome=outcome, steps=[])
-            with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
-                self.assertEqual(self.welcome(), 1, outcome)
-            self.assertEqual(self.kept, [], outcome)
-            self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
-
-    def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
-        def dropping(page, signin_url, check_url, site_host, view, hosts, login, domains):
-            raise BrowserConnectError("Could not connect to the Kernel browser.")
-
-        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
-            code = run_welcome(
-                CONFIG, self.store, self.logins, USER, SITE, browser=self.browser, page=self.page,
-                signin=self.signin, new_run_id=lambda: RUN, out=self.printed.append, wait=self.wait,
-                person_signin=dropping,
-            )  # fmt: skip
-        self.assertEqual(code, 1)
-        self.assertEqual([body["outcome"] for body in self.recorded()], ["user_signin_error"])
-
     def test_a_result_the_backend_refuses_is_said_plainly(self):
         self.signin_status = 400
         self.assertEqual(self.welcome(), 1)
@@ -1082,6 +934,226 @@ class WelcomeTest(WelcomeCase):
         # A status that is not "signed_in" is not taken for one: the welcome goes by the reply.
         self.assertEqual(self.welcome(), 1)
         self.assertEqual(self.printed, [f"Welcome sign-in: {SITE}, unknown, steps 5", "Connection status: unknown"])
+
+
+class NoLogins:
+    def get(self, site):
+        raise AssertionError("a login was read for a site out of the person's password file")
+
+
+class OwnSiteWelcomeTest(WelcomeCase):
+    """Step CI: a site out of the person's password file. Its key is its domain, and nothing
+    about it is written down anywhere before the person hands over a login for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.open_reply = (200, {
+            "connection_id": CONNECTION, "site": OWN, "profile_name": PROFILE,
+            "status": "new", "allowed_hosts": [OWN, f"*.{OWN}"],
+        })  # fmt: skip
+        self.handed = (200, {"login": {"username": USERNAME, "password": MARKER, "address": f"https://www.{OWN}/login"}})
+
+    @contextlib.contextmanager
+    def fresh_browser(self, found=SIGNED_IN, healthy=True, blank=True, error=None):
+        """The browser that looks at the session that was just kept, and what it finds."""
+        first = OWN_PAGES[0]["address"]
+        tab = SimpleNamespace(url="about:blank" if blank else first)
+        blocked = SimpleNamespace(healthy=lambda: healthy, refused=[], refused_count=0)
+
+        def look(page, address, host):
+            self.events.append("kept session looked at")
+            if error is not None:
+                raise error
+            return SignInResult(found)
+
+        with (
+            mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext("fresh")) as browser,
+            mock.patch("persona.profile_read.page_guard", return_value=contextlib.nullcontext(blocked)) as block,
+            mock.patch("persona.profile_read.open_page", return_value=contextlib.nullcontext(tab)),
+            mock.patch("persona.profile_read.check_session", side_effect=look) as check,
+        ):
+            yield
+        # As restricted as a dream's browser, with the page block on and one look.
+        browser.assert_called_once_with(CONFIG.kernel_api_key, OWN_HOSTS, PROFILE)
+        block.assert_called_once_with("fresh")
+        self.assertEqual(check.call_args_list, [mock.call(tab, first, f"www.{OWN}")] if blank else [])
+
+    def own_welcome(self) -> int:
+        """A welcome that never comes to the look in the fresh browser."""
+        return self.welcome(NoLogins(), OWN)
+
+    def person_welcome(self, **found) -> int:
+        with self.fresh_browser(**found):
+            return self.own_welcome()
+
+    def test_the_login_from_the_file_signs_in_the_pages_are_found_and_the_session_is_kept(self):
+        self.assertEqual(self.person_welcome(), 0)
+        self.assertEqual(
+            self.events,
+            ["connection opened", "browser started", "playwright connected", "start marked", "person's sign-in",
+             "browser shown for 480 seconds", "pages looked for", "pages stored", "tab sent to about:blank",
+             f"waited {SETTLE_SECONDS:g}", "playwright disconnected", "connection checked", "session kept",
+             "playwright connected", *["waited 1"] * RESTORE_LOOKS, "playwright disconnected", "browser deleted",
+             "kept session looked at", "result recorded"],
+        )  # fmt: skip
+        # The browser has a screen. The login went to the sign-in, with the address it was
+        # saved on, and none was read from this machine.
+        self.assertEqual((self.browser_calls, self.browser_asked), ([(KEY, [OWN, f"*.{OWN}"])], {"shown": True}))
+        address = f"https://www.{OWN}/login"
+        self.assertEqual(self.started_with, (address, Login(USERNAME, MARKER, address, f"https://{OWN}/")))
+        self.assertEqual([body["op"] for body in self.calls].count("signin_login_take"), 1)
+        self.assertEqual(self.kept, [PROFILE])
+        # One record: the steps of the look stand behind those of the sign-in.
+        (recorded,) = self.recorded()
+        self.assertEqual(recorded["outcome"], "signed_in")
+        self.assertEqual([row["step"] for row in recorded["trace_steps"]], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual([row["tool"] for row in recorded["trace_steps"]][-2:], ["find_open", "find_pick"])
+        self.assertIn("Pages found: 2", self.printed)
+
+    def test_the_address_of_the_browser_goes_to_the_backend_and_nowhere_else(self):
+        self.assertEqual(self.person_welcome(), 0)
+        self.assertIs(self.person_done, True)
+        self.assertEqual(
+            [body["op"] for body in self.calls if body["op"].startswith("signin_view_")],
+            ["signin_view_put", "signin_view_done", "signin_view_close"],
+        )
+        self.assertNotIn("FAKE-VIEW-TOKEN", "\n".join(self.printed))
+        others = [body for body in self.calls if body["op"] != "signin_view_put"]
+        self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
+
+    def test_with_no_login_handed_over_the_person_signs_in_from_the_front_door(self):
+        # Also with a backend that cannot be asked, or a reply that is no login.
+        for reply in (
+            (200, {"login": None}),
+            (400, {"error": "unknown op"}),
+            (200, {"login": {"username": USERNAME}}),
+            (200, {"login": MARKER}),
+            (200, {}),
+        ):
+            with self.subTest(reply=reply):
+                self.setUp()
+                self.handed = reply
+                self.assertEqual(self.person_welcome(), 0)
+                self.assertEqual(self.started_with, (f"https://{OWN}/", None))
+        # A login saved with no address starts there too.
+        self.setUp()
+        self.handed = (200, {"login": {"username": USERNAME, "password": MARKER, "address": None}})
+        self.assertEqual(self.person_welcome(), 0)
+        front = f"https://{OWN}/"
+        self.assertEqual(self.started_with, (front, Login(USERNAME, MARKER, front, front)))
+
+    def test_without_pages_nothing_of_the_sign_in_is_kept(self):
+        for looked, recorded in (
+            ("no_history_found", "no_history_found"),
+            ("find_call_failed", "find_call_failed"),
+            ("page_block_lost", "page_block_lost"),
+            ("http_403", "http_403"),  # the site refused: this stops it for the person
+            ("challenge", "captcha"),  # so does a page that asks for proof of being human
+        ):
+            with self.subTest(looked=looked):
+                self.setUp()
+                self.found = FoundPages(outcome=looked, steps=find_rows())
+                self.assertEqual(self.own_welcome(), 1)
+                self.assertEqual(self.kept, [])
+                self.assertEqual([body["outcome"] for body in self.recorded()], [recorded])
+                self.assertNotIn("connection_pages_put", [body["op"] for body in self.calls])
+
+    def test_pages_the_backend_does_not_take_are_no_sign_in(self):
+        self.pages_status = 400
+        self.assertEqual(self.own_welcome(), 1)
+        self.assertEqual(self.kept, [])
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["pages_not_stored"])
+        self.assertIn("The pages were not taken (the dream endpoint replied 400).", self.printed)
+
+    def test_a_welcome_that_cannot_look_for_pages_opens_nothing(self):
+        self.find = None
+        self.assertEqual(self.own_welcome(), 1)
+        self.assertEqual(self.events, ["connection opened"])
+
+    def test_only_the_sites_cookies_are_kept(self):
+        """The person's browser has no host list, so other hosts leave cookies in it."""
+        site = [
+            {"name": "s", "domain": f".{OWN}"},
+            {"name": "s", "domain": OWN},
+            {"name": "s", "domain": f"api.{OWN}"},
+        ]
+        others = [
+            {"name": "s", "domain": ".ads.example"},
+            {"name": "s", "domain": ".ads.example", "partitionKey": {"topLevelSite": "made-up"}},
+            {"name": "s", "domain": f"not{OWN}"},
+        ]
+        self.tab.cookies, self.tab.late = [*others, *site], [{"name": "late", "domain": ".ads.example"}]
+        self.assertEqual(self.person_welcome(), 0)
+        self.assertEqual(self.tab.cookies, site)
+        self.assertLess(self.events.index("tab sent to about:blank"), self.events.index("cookie deleted"))
+        self.assertLess(self.events.index("cookie deleted"), self.events.index("session kept"))
+
+        # A browser that keeps such a cookie all the same has its session thrown away.
+        self.setUp()
+        self.tab.cookies, self.tab.deletes = [*others, *site], False
+        self.assertEqual(self.own_welcome(), 1)
+        self.assertEqual(self.kept, [])
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["session_not_kept"])
+
+    def test_a_cookie_is_the_sites_when_an_approved_host_would_be_sent_it(self):
+        for domain, hosts, expected in (
+            ("www.shop.example", ["www.shop.example"], True),
+            (".shop.example", ["www.shop.example"], True),
+            ("api.shop.example", ["www.shop.example"], False),
+            ("api.shop.example", ["*.shop.example"], True),
+            (".shop.example", ["*.shop.example"], True),
+            ("workshop.example", ["*.shop.example"], False),
+            ("hop.example", ["www.shop.example"], False),
+        ):
+            self.assertIs(_of_site(domain, hosts), expected, (domain, hosts))
+
+    def test_a_kept_session_that_does_not_work_is_found_before_it_is_called_signed_in(self):
+        for found, expected in (
+            ({"found": "session_not_signed_in"}, "session_not_kept"),
+            ({"blank": False}, "session_not_kept"),
+            ({"found": "http_403"}, "http_403"),
+            ({"found": "captcha", "healthy": False}, "captcha"),
+        ):
+            with self.subTest(**found):
+                self.setUp()
+                self.assertEqual(self.person_welcome(**found), 1)
+                self.assertEqual([body["outcome"] for body in self.recorded()], [expected])
+                self.assertEqual(self.events.count("person's sign-in"), 1)  # never a second pass
+
+    def test_a_browser_that_could_not_look_does_not_undo_the_sign_in(self):
+        for found, said in (
+            ({"found": "session_error"}, "session_error"),
+            ({"healthy": False}, "page_block_lost"),
+            ({"error": RuntimeError(MARKER)}, "session_error"),
+        ):
+            with self.subTest(said=said):
+                self.setUp()
+                self.assertEqual(self.person_welcome(**found), 0)
+                self.assertEqual([body["outcome"] for body in self.recorded()], [SIGNED_IN])
+                self.assertIn(f"Kept session check: {said}", self.printed)
+                self.assertNotIn(MARKER, "\n".join(self.printed))
+
+    def test_a_welcome_stopped_while_it_looks_records_the_sign_in_first(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self.person_welcome(error=KeyboardInterrupt())
+        self.assertEqual([body["outcome"] for body in self.recorded()], [SIGNED_IN])
+
+    def test_a_sign_in_that_did_not_end_signed_in_looks_for_nothing_and_keeps_nothing(self):
+        for outcome in ("user_signin_not_finished", "user_signin_not_confirmed", "signin_view_failed", "user_signin_error"):
+            self.setUp()
+            self.signed = SimpleNamespace(outcome=outcome, steps=[])
+            self.assertEqual(self.own_welcome(), 1, outcome)
+            self.assertEqual(self.kept, [], outcome)
+            self.assertNotIn("pages looked for", self.events, outcome)
+            self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
+
+    def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
+        def dropping(page, start, domain, view, hosts, login):
+            raise BrowserConnectError("Could not connect to the Kernel browser.")
+
+        self.person_signin = dropping
+        self.assertEqual(self.own_welcome(), 1)
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["user_signin_error"])
 
 
 class ConnectionOpsTest(unittest.TestCase):
@@ -1221,9 +1293,9 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None, mail_code=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None, mail_code=None, find=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
-                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code,
+                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code, find=find,
                 ),
             ),
             mock.patch.object(welcome_script, "for_welcome", self.for_welcome),

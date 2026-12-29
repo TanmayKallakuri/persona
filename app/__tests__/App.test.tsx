@@ -47,6 +47,7 @@ function setUp(held: Reply | Error = { data: { session: SESSION }, error: null }
   const unsubscribe = jest.fn();
   const client = {
     rpc: jest.fn(async (_name: string, _args: unknown): Promise<Reply> => ({ data: STATE, error: null })),
+    functions: { invoke: jest.fn(async (_name: string, _args: unknown): Promise<Reply> => ({ data: null, error: null })) },
     auth: {
       getSession: jest.fn(async (): Promise<Reply> => {
         if (stored instanceof Error) throw stored;
@@ -467,13 +468,18 @@ test('deleting everything says so, ends the session of this phone, and makes a n
 
 test('a password file signs in to its sites, its logins stay on the phone, and go with the account', async () => {
   const { client, kept } = setUp();
-  const site = { site: 'bestbuy', status: 'not_connected', paused: false, name: 'Best Buy', login_hosts: ['bestbuy.com'] };
-  client.rpc.mockImplementation(async (name) => ({ data: name === 'app_delete_everything' ? { deleted: true } : { sites: [site], dream: null }, error: null }));
-  jest.mocked(pickPasswordFile).mockResolvedValue('url,username,password\nhttps://www.bestbuy.com,ada,made-up\nhttps://other.example,ada,other-one\n');
+  const state = { sites: [], dream: null, google: { status: 'connected', email: 'ada@example.com' } };
+  client.rpc.mockImplementation(async (name) => ({ data: name === 'app_delete_everything' ? { deleted: true } : state, error: null }));
+  client.functions.invoke.mockResolvedValue({ data: { read: ['hulu.com'], other: [] }, error: null });
+  jest.mocked(pickPasswordFile).mockResolvedValue('url,username,password\nhttps://www.hulu.com,ada,made-up\nhttps://mybank.example,ada,other-one\n');
   await render(<App />);
   await fireEvent.press(screen.getByRole('button', { name: 'Choose password file' }));
-  await fireEvent.press(screen.getByRole('button', { name: 'Sign in to Best Buy' }));
-  expect(client.rpc).toHaveBeenCalledWith('app_signin_login', { p_site: 'bestbuy', p_username: 'ada', p_password: 'made-up' });
+  // The chat function has the sites sorted: it is sent their domains and nothing else.
+  expect(client.functions.invoke.mock.calls).toEqual([['chat', { body: { sites: ['hulu.com', 'mybank.example'] } }]]);
+  await fireEvent.press(screen.getByRole('button', { name: 'Sign in to hulu.com' }));
+  expect(client.rpc).toHaveBeenCalledWith('app_signin_login', {
+    p_site: 'hulu.com', p_username: 'ada', p_password: 'made-up', p_address: 'https://www.hulu.com/',
+  });
   expect([...kept.values()].join()).toContain('made-up');
   expect([...kept.values()].join() + JSON.stringify(client.rpc.mock.calls)).not.toContain('other-one');
   await deleteEverything(client);

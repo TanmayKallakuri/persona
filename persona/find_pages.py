@@ -29,8 +29,9 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from persona.browser import BLANK_PAGE
+from persona.config import Config
 from persona.extract import _AMOUNT, _ANY_DATE, ACCEPTED, EMPTY, extract_page
-from persona.gateway import ModelCaller
+from persona.gateway import ModelCaller, caller_for
 from persona.guards import (
     MAX_ALLOWED_HOSTS,
     PAGE_KINDS,
@@ -41,12 +42,13 @@ from persona.guards import (
     covered,
     host_of,
 )
-from persona.models import Model
+from persona.models import Model, load_models
 from persona.page_guard import PageGuardError, page_guard
 from persona.page_read import MIN_SECONDS_BETWEEN_LOADS, PROBE_JS, READ_PAGE_JS
 from persona.signin import PASSWORD_FIELD, _settle, _without_query
 from persona.spend import SpendGuard
 
+ROLE = "account_reader"
 MAX_LOADS = 8  # pages opened, the start page among them
 MAX_TURNS = 16  # answers of the model
 MAX_SECONDS = 240  # after this no further page is opened
@@ -394,6 +396,15 @@ class _Look:
         own = [self.domain, f"*.{self.domain}"]
         others = dict.fromkeys([*self.ways, *(host for host, _ in self.needed.most_common())])
         return [*own, *(host for host in others if not covered(host, own))][:MAX_ALLOWED_HOSTS]
+
+
+def for_welcome(config: Config) -> Callable[..., FoundPages]:
+    """The look as a welcome asks for it: with the model, its provider and the day's cap."""
+    models = load_models()
+    model, provider = models.model_for(ROLE), models.provider_for(ROLE)
+    guard = SpendGuard(cap_usd=config.daily_cap_usd)
+    # The provider's client is made when the look begins: most of a sign-in needs none.
+    return lambda page, cdp_url, domain: find_pages(page, cdp_url, domain, guard, model, caller_for(provider, config))
 
 
 def find_pages(

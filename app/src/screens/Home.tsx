@@ -7,7 +7,7 @@ import type { Chosen, KeptLogins } from '../logins';
 import { Orb } from '../Orb';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
-import { Import } from './Import';
+import { canSignIn, Import } from './Import';
 import {
   bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
@@ -137,7 +137,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const connect = (site: Site) =>
     void run(site.site, async () => {
       // With a login the user imported, code signs in with it. Without one they do it themselves.
-      const login = site.loginHosts && logins ? await logins.get(site.site) : null;
+      const login = logins ? await logins.get(site.site) : null;
       await (login ? door.signinLogin(site.site, login) : door.connect(site.site));
       setAsked([site.site]);
       setOpened(null);
@@ -150,10 +150,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       await logins?.keep(chosen);
       const going: string[] = [];
       let refused: unknown = null;
-      for (const { site, login } of chosen.filter((one) => connectLabel(one.site))) {
+      for (const { site, login } of chosen.filter((one) => canSignIn(state?.sites ?? [], one.site))) {
         try {
-          await door.signinLogin(site.site, login);
-          going.push(site.site);
+          await door.signinLogin(site, login);
+          going.push(site);
         } catch (error) {
           refused ??= error;
         }
@@ -286,10 +286,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const canStart = canStartDream(state.dream, state.google.status === 'connected');
   // After a finished dream the screen greets the user and says where things stand.
   const welcome = welcomeLines(state.name, state.dream, state.testing === true);
-  // The sites whose sign-in the user asked for and that is on its way, and the sites a login
-  // from their password file can be used for.
+  // The sites whose sign-in the user asked for and that is on its way.
   const coming = state.sites.filter((site) => asked.includes(site.site) && signingIn([site]));
-  const importable = state.sites.filter((site) => site.loginHosts);
   return (
     <ScrollView ref={screen} testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
@@ -462,11 +460,19 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
 
         <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
         {signInOnSite && coming.length > 0 ? <Text style={styles.dim}>{pageComingLine(coming)}</Text> : null}
-        {pickPasswords && logins && importable.length > 0 ? (
-          <Import sites={importable} busy={busy === 'import'} disabled={busy !== null} pick={pickPasswords} onSignIn={importLogins} />
+        {pickPasswords && logins ? (
+          <Import
+            sites={state.sites}
+            google={state.google.status === 'connected'}
+            busy={busy === 'import'}
+            disabled={busy !== null}
+            pick={pickPasswords}
+            sort={door.sortSites}
+            onSignIn={importLogins}
+          />
         ) : null}
         {state.sites.length === 0 ? (
-          <Text style={styles.dim}>No sites are available yet.</Text>
+          <Text style={styles.dim}>No sites yet. They come from your password file.</Text>
         ) : (
           <Group>
             {state.sites.map((site) => (
@@ -474,7 +480,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
                 key={site.site}
                 icon="bag.fill"
                 tile={TILES.site}
-                title={siteName(site)}
+                title={siteName(site.site)}
                 detail={statusLine(site)}
                 good={site.status === 'signed_in' && !site.paused}
               >

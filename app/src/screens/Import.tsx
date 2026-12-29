@@ -1,26 +1,41 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { Site } from '../door';
-import { loginsFrom, type Chosen, type FromFile } from '../logins';
+import { DoorError, type Site, type Sorted } from '../door';
+import { loginsFrom, type Chosen, type FoundSite } from '../logins';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, Icon, Problem, tick } from '../ui';
-import { connectLabel, IMPORT, importLabel, noneFoundLine, othersLine, siteName, statusLine } from '../words';
+import { connectLabel, errorLine, IMPORT, importLabel, moreSitesLabel, othersLine, siteName, statusLine } from '../words';
 
-/** The password file (step CI): the user picks it, sees which of their logins are for a site
- * Persona can read, and picks those to sign in with. No password is ever on the screen. */
-export function Import({ sites, busy, disabled, pick, onSignIn }: {
-  /** The sites a login can be handed over for. */
+/** How many of the sites worth reading are picked to begin with. A dream reads no more. */
+const PICKED = 20;
+
+/** Whether a sign-in to this site can be asked for now. One that is not on Home yet comes
+ * there with its first login. */
+export function canSignIn(sites: Site[], key: string): boolean {
+  const known = sites.find((site) => site.site === key);
+  return !known || connectLabel(known) !== null;
+}
+
+/** The password file (step CI): the user picks it, the model picks the sites worth reading by
+ * their names, and the user signs in to those with one tap, or changes the picks first. No
+ * password is ever on the screen. */
+export function Import({ sites, google, busy, disabled, pick, sort, onSignIn }: {
+  /** The sites on Home as they stand now. */
   sites: Site[];
+  /** Whether a Google account is connected. Without one no login is taken. */
+  google: boolean;
   busy: boolean;
   disabled: boolean;
   /** The phone's file picker. Gives the file's text, or null when the user closed it. */
   pick: () => Promise<string | null>;
+  sort: (domains: string[]) => Promise<Sorted>;
   onSignIn: (chosen: Chosen[]) => void;
 }) {
-  const [file, setFile] = useState<FromFile | null>(null);
+  const [file, setFile] = useState<{ read: FoundSite[]; more: FoundSite[]; others: number } | null>(null);
   // The login picked for each site, by its place in the list. None: that site is left alone.
   const [picked, setPicked] = useState<Record<string, number | undefined>>({});
+  const [all, setAll] = useState(false); // whether the sites that were not picked are shown
   const [problem, setProblem] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [done, setDone] = useState(false);
@@ -29,27 +44,28 @@ export function Import({ sites, busy, disabled, pick, onSignIn }: {
     setPicking(true);
     setProblem(null);
     try {
-      const text = await pick();
+      const text = await pick().catch(() => undefined);
       if (text === null) return;
-      const read = loginsFrom(text, sites);
-      setDone(read !== null); // it was a password file: it should not stay on the phone
-      if (!read) return setProblem(IMPORT.notAPasswordFile);
-      if (read.found.length === 0) return setProblem(noneFoundLine(sites));
-      setFile(read);
-      setPicked(Object.fromEntries(read.found.map(({ site }) => [site.site, 0])));
-    } catch {
-      setProblem(IMPORT.notRead); // nothing of the error is shown: it can name the file
+      if (text === undefined) return setProblem(IMPORT.notRead); // the error can name the file
+      const found = loginsFrom(text);
+      setDone(found !== null); // it was a password file: it should not stay on the phone
+      if (!found) return setProblem(IMPORT.notAPasswordFile);
+      const sorted = found.found.length > 0 ? await sort(found.found.map(({ site }) => site)) : { read: [], other: [] };
+      const these = (names: string[]) => names.flatMap((name) => found.found.filter(({ site }) => site === name));
+      const [read, more] = [these(sorted.read), these(sorted.other)];
+      if (read.length + more.length === 0) return setProblem(IMPORT.noneFound);
+      const offered = [...read, ...more].reduce((sum, { logins }) => sum + logins.length, 0);
+      setFile({ read, more, others: found.others + found.found.reduce((sum, { logins }) => sum + logins.length, 0) - offered });
+      setAll(read.length === 0);
+      const first = read.filter(({ site }) => canSignIn(sites, site)).slice(0, PICKED);
+      setPicked(Object.fromEntries(first.map(({ site }) => [site, 0])));
+    } catch (error) {
+      const code = error instanceof DoorError ? error.code : 'unknown';
+      setProblem(['offline', 'google_first', 'sign_in_first'].includes(code) ? errorLine(code) : IMPORT.notSorted);
     } finally {
       setPicking(false);
     }
   }
-
-  // Each site as it stands now: the state is read again while the user looks at the list.
-  const found = (file?.found ?? []).map(({ site, logins }) => ({ site: sites.find((now) => now.site === site.site) ?? site, logins }));
-  const chosen: Chosen[] = found.flatMap(({ site, logins }) => {
-    const login = logins[picked[site.site] ?? -1];
-    return login ? [{ site, login }] : [];
-  });
 
   if (!file) {
     return (
@@ -58,21 +74,27 @@ export function Import({ sites, busy, disabled, pick, onSignIn }: {
           <Text style={styles.title}>{IMPORT.title}</Text>
           <Text style={styles.dim}>{IMPORT.detail}</Text>
         </View>
-        <Button label={IMPORT.button} onPress={() => void choose()} busy={picking || busy} disabled={disabled || picking} kind="quiet" />
+        <Button label={IMPORT.button} onPress={() => void choose()} busy={picking || busy} disabled={disabled || picking || !google} />
+        {google ? null : <Text style={[styles.dim, styles.centered]}>{IMPORT.needsGoogle}</Text>}
         <Problem text={problem} />
         {done ? <Text style={styles.dim}>{IMPORT.deleteFile}</Text> : null}
       </Card>
     );
   }
+  const chosen: Chosen[] = [...file.read, ...file.more].flatMap(({ site, logins }) => {
+    const login = logins[picked[site] ?? -1];
+    return login ? [{ site, login }] : [];
+  });
   return (
     <Card>
       <Text accessibilityRole="header" style={styles.title}>{IMPORT.found}</Text>
-      {found.map(({ site, logins }) =>
-        logins.map((login, index) => {
-          const on = picked[site.site] === index;
+      {[...file.read, ...(all ? file.more : [])].map(({ site, logins }) => {
+        const known = sites.find((now) => now.site === site);
+        return logins.map((login, index) => {
+          const on = picked[site] === index;
           return (
             <Pressable
-              key={`${site.site}:${index}`}
+              key={`${site}:${index}`}
               accessibilityRole="checkbox"
               accessibilityLabel={`${siteName(site)}, ${login.username}, saved for ${login.host}`}
               accessibilityState={{ checked: on, disabled }}
@@ -80,7 +102,7 @@ export function Import({ sites, busy, disabled, pick, onSignIn }: {
               onPress={() => {
                 tick();
                 // One login a site: picking another takes the first one's mark.
-                setPicked((all) => ({ ...all, [site.site]: on ? undefined : index }));
+                setPicked((now) => ({ ...now, [site]: on ? undefined : index }));
               }}
               style={({ pressed }) => [styles.login, pressed && styles.pressed]}
             >
@@ -89,15 +111,18 @@ export function Import({ sites, busy, disabled, pick, onSignIn }: {
                 <Text style={styles.site}>{siteName(site)}</Text>
                 <Text style={styles.dim}>{login.username}</Text>
                 {logins.length > 1 ? <Text style={styles.small}>{login.host}</Text> : null}
-                {connectLabel(site) ? null : <Text style={styles.small}>{statusLine(site)}</Text>}
+                {known && !canSignIn(sites, site) ? <Text style={styles.small}>{statusLine(known)}</Text> : null}
               </View>
             </Pressable>
           );
-        }),
+        });
+      })}
+      {all || file.more.length === 0 ? null : (
+        <Button label={moreSitesLabel(file.more.length)} onPress={() => setAll(true)} kind="quiet" disabled={disabled} />
       )}
       <Text style={styles.dim}>{othersLine(file.others)}</Text>
       <Button
-        label={importLabel(chosen.map(({ site }) => site).filter(connectLabel))}
+        label={importLabel(chosen.map(({ site }) => site).filter((site) => canSignIn(sites, site)))}
         onPress={() => {
           setFile(null); // the file's logins are let go here: Home has the picked ones
           onSignIn(chosen);
@@ -111,6 +136,7 @@ export function Import({ sites, busy, disabled, pick, onSignIn }: {
 
 const styles = StyleSheet.create({
   pair: { gap: space.xs },
+  centered: { textAlign: 'center' },
   title: { color: colors.text, ...type.lead, fontWeight: '600' },
   dim: { color: colors.dim, ...type.body },
   login: {

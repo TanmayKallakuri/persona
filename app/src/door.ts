@@ -5,24 +5,24 @@ import type { Login } from './logins';
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
  * `signin_retry`: it never reported an end, and the user may ask again. `signin_failed`: it
- * ended and kept no session, and the app cannot ask again. */
+ * ended and kept no session, and the app cannot ask again. `nothing_found`: it was good, and
+ * the site showed no history to read. */
 export type SiteStatus =
   | 'not_connected'
   | 'new'
   | 'signin_retry'
   | 'signin_failed'
+  | 'nothing_found'
   | 'signed_in'
   | 'needs_sign_in'
   | 'unknown';
 /** `codeWanted`: the site asked for a code in the sign-in that is running, and the user
  * has not given one yet. `viewWanted`: the site's own sign-in page is open and waits for
- * the user to sign in there themselves. `name`: the site's name, where the backend's list
- * of sites has one. `loginHosts`: the domains a login of this site is saved under. With one,
- * the user may hand their login over; without, they sign in on the site's own page. */
-export type Site = {
-  site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean;
-  name?: string; loginHosts?: string[];
-};
+ * the user to sign in there themselves. */
+export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean };
+/** The sites of a password file that are worth a sign-in: those that say the most about the
+ * user, the most telling first, and the others. A site that is in neither is never signed in to. */
+export type Sorted = { read: string[]; other: string[] };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
 export type ReadName = 'calendar' | 'mail' | 'bank' | 'github' | 'traits';
@@ -76,7 +76,7 @@ export type DoorCode =
   | 'not_approved'
   | 'site_stopped'
   | 'one_dream_a_day'
-  | 'dream_needs_google'
+  | 'google_first'
   | 'google_failed'
   | 'bank_failed'
   | 'github_failed'
@@ -109,14 +109,16 @@ export type ChatReply = { reply: string; model: string; noted: number };
 /** What the backend's chat function answered: the HTTP status and the body. Status 0: it
  * was not reached. */
 export type AskReply = { status: number; data: unknown };
-export type Ask = (body: { message: string; history: ChatTurn[]; model?: string }) => PromiseLike<AskReply>;
+export type Ask = (body: { message: string; history: ChatTurn[]; model?: string } | { sites: string[] }) => PromiseLike<AskReply>;
 
 /** The longest message the chat takes, and how much of a conversation goes with one. */
 export const MAX_MESSAGE = 4000;
 export const MAX_HISTORY = 20;
+/** How many sites the backend sorts in one go. */
+export const MAX_SITES = 150;
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 
-const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
+const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'nothing_found', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const GOOGLE_STATUSES: readonly string[] = ['not_connected', 'connected', 'needs_sign_in'];
 /** A state of a Google or GitHub sign-in or of a bank's try, and the link code that ends one: 64 hex characters. */
@@ -133,8 +135,6 @@ const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 /** The address of a site's sign-in page as the backend hands it out: https, one line. */
 const PAGE_ADDRESS = /^https:\/\/[^\s]{1,1990}$/;
-/** A domain, as the backend's list of sites names one. */
-const DOMAIN = /^([a-z0-9-]+\.)+[a-z]{2,}$/;
 /** A sign-in code as a site sends it: four to eight digits. */
 const SIGNIN_CODE = /^[0-9]{4,8}$/;
 
@@ -162,7 +162,7 @@ export function codeOf(message: unknown, code?: unknown, status?: unknown): Door
   if (text.includes('not approved')) return 'not_approved';
   if (text.includes('site is stopped')) return 'site_stopped';
   if (text.includes('less than a day ago')) return 'one_dream_a_day';
-  if (text.includes('google is not connected')) return 'dream_needs_google';
+  if (text.includes('google is not connected')) return 'google_first';
   if (text.includes('network request failed') || text.includes('failed to fetch')) return 'offline';
   return 'unknown';
 }
@@ -277,18 +277,14 @@ export function parseState(value: unknown): State {
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
-    const { site, status, paused, code_wanted, view_wanted, name, login_hosts } = entry as Record<string, unknown>;
+    const { site, status, paused, code_wanted, view_wanted } = entry as Record<string, unknown>;
     if (typeof site !== 'string' || !SITE_KEY.test(site)) continue;
-    const called = nameOf(name);
-    const loginHosts = Array.isArray(login_hosts) ? login_hosts.filter((host) => typeof host === 'string' && DOMAIN.test(host)) : [];
     sites.push({
       site,
       status: typeof status === 'string' && SITE_STATUSES.includes(status) ? (status as SiteStatus) : 'unknown',
       paused: paused === true,
       ...(code_wanted === true ? { codeWanted: true } : {}),
       ...(view_wanted === true ? { viewWanted: true } : {}),
-      ...(called ? { name: called } : {}),
-      ...(loginHosts.length > 0 ? { loginHosts } : {}),
     });
   }
   let dream: Dream | null = null;
@@ -319,6 +315,9 @@ export type Door = {
   /** Ask for a sign-in and hand over the user's own login for it. The backend keeps it until
    * the sign-in takes it, once. */
   signinLogin(site: string, login: Login): Promise<void>;
+  /** Have the model sort the sites of a password file. It is sent their domains and nothing
+   * else of the file. */
+  sortSites(domains: string[]): Promise<Sorted>;
   /** Give the code a site sent the user, for the sign-in that is waiting for it. True: it
    * was taken. One code a sign-in: what is no code is never sent. */
   signinCode(site: string, typed: string): Promise<boolean>;
@@ -367,6 +366,22 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     if (reply.error) throw new DoorError(codeOf(reply.error.message, reply.error.code, reply.status));
     return reply.data;
   }
+  /** One call of the chat function. `early`: what its 409 means, that it is too soon to ask. */
+  async function tell(body: Parameters<Ask>[0], early: DoorCode): Promise<Record<string, unknown>> {
+    if (!ask) throw new DoorError('chat_failed');
+    let answered: AskReply;
+    try {
+      answered = await ask(body);
+    } catch {
+      throw new DoorError('offline');
+    }
+    if (answered.status === 0) throw new DoorError('offline');
+    if (answered.status === 401) throw new DoorError('sign_in_first');
+    if (answered.status === 409) throw new DoorError(early);
+    if (answered.status === 429) throw new DoorError('chat_cap_reached');
+    if (answered.status !== 200) throw new DoorError('chat_failed');
+    return typeof answered.data === 'object' && answered.data !== null ? (answered.data as Record<string, unknown>) : {};
+  }
   return {
     async state() {
       return parseState(await call('app_state'));
@@ -375,9 +390,25 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
       await call('app_connect', { p_site: site });
     },
-    async signinLogin(site, { username, password }) {
+    async signinLogin(site, { username, password, address }) {
       if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
-      await call('app_signin_login', { p_site: site, p_username: username, p_password: password });
+      const login = { p_site: site, p_username: username, p_password: password };
+      await call('app_signin_login', address === null ? login : { ...login, p_address: address });
+    },
+    async sortSites(domains) {
+      const parts: Sorted[] = [];
+      for (let at = 0; at < domains.length; at += MAX_SITES) {
+        const sent = domains.slice(at, at + MAX_SITES);
+        const told = await tell({ sites: sent }, 'google_first');
+        const group = (sites: unknown) => sent.filter((site) => Array.isArray(sites) && sites.includes(site));
+        // In the order the model gave them, the most telling first.
+        const placed = (sites: unknown) => group(sites).sort((a, b) => (sites as string[]).indexOf(a) - (sites as string[]).indexOf(b));
+        parts.push({ read: placed(told.read), other: group(told.other) });
+      }
+      // The first of every part comes before the second of any.
+      const longest = Math.max(0, ...parts.map(({ read }) => read.length));
+      const read = Array.from({ length: longest }, (_, place) => parts.flatMap((part) => part.read.slice(place, place + 1))).flat();
+      return { read, other: parts.flatMap((part) => part.other) };
     },
     async signinCode(site, typed) {
       const code = signinCodeOf(typed);
@@ -448,23 +479,11 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     },
     async chat(message, history, model) {
       const text = message.trim();
-      if (!ask || text.length < 1 || text.length > MAX_MESSAGE) throw new DoorError('chat_failed');
+      if (text.length < 1 || text.length > MAX_MESSAGE) throw new DoorError('chat_failed');
       if (model !== undefined && !MODEL.test(model)) throw new DoorError('chat_failed');
       const turns = history.slice(-MAX_HISTORY).map((turn) => ({ role: turn.role, text: turn.text }));
-      let answered: AskReply;
-      try {
-        answered = await ask(model === undefined ? { message: text, history: turns } : { message: text, history: turns, model });
-      } catch {
-        throw new DoorError('offline');
-      }
-      if (answered.status === 0) throw new DoorError('offline');
-      if (answered.status === 401) throw new DoorError('sign_in_first');
-      if (answered.status === 409) throw new DoorError('no_dream_yet');
-      if (answered.status === 429) throw new DoorError('chat_cap_reached');
-      const data = typeof answered.data === 'object' && answered.data !== null ? (answered.data as Record<string, unknown>) : {};
-      if (answered.status !== 200 || typeof data.reply !== 'string' || data.reply.trim().length < 1) {
-        throw new DoorError('chat_failed');
-      }
+      const data = await tell(model === undefined ? { message: text, history: turns } : { message: text, history: turns, model }, 'no_dream_yet');
+      if (typeof data.reply !== 'string' || data.reply.trim().length < 1) throw new DoorError('chat_failed');
       return {
         reply: data.reply,
         model: typeof data.model === 'string' && MODEL.test(data.model) ? data.model : 'unknown',

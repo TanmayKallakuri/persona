@@ -309,7 +309,9 @@ def run_welcome(
                         if outcome == SIGNED_IN and by_person:
                             looked = find(signin_page, restricted.cdp_url, site)
                             steps = [{**row, "step": n} for n, row in enumerate([*steps, *looked.steps], 1)]
-                            outcome, pages, hosts = looked.outcome or SIGNED_IN, looked.pages, looked.hosts or hosts
+                            pages, hosts = looked.pages, looked.hosts or hosts
+                            # A page that wants proof of being human is a site that refuses.
+                            outcome = "captcha" if looked.outcome == "challenge" else looked.outcome or SIGNED_IN
                             out(f"Pages found: {len(pages)}")
                             if outcome == SIGNED_IN:
                                 try:

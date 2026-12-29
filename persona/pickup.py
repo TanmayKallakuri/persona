@@ -15,8 +15,9 @@ show how far a dream is. The answer to a start says whether to run the read at a
 once the person skipped the dream. While a read runs the pickup asks every few seconds
 whether it is still wanted, and stops it, with everything it started, when it is not.
 
-A pickup is handed sign-ins only for the sites it names: the ones this machine holds a
-usable login for. A machine with a login missing takes nothing it cannot do.
+A pickup is handed sign-ins for the practice sites it names, the ones this machine holds a
+usable login for, and for every site out of a person's password file: no machine holds a
+login for those (step CI).
 
 Nothing is tried twice here. When a script fails or is stopped at its deadline, the pickup
 goes on to the next piece, and the database closes what was left open (see pickup_claim in
@@ -42,14 +43,14 @@ from typing import Any, Callable, Mapping, Sequence
 from persona.config import REPO_ROOT
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.login_store import LOGIN_PREFIX, login_variables
-from persona.mapping import SIGNIN_PAGES
+from persona.mapping import own_site
 
 SCRIPTS = REPO_ROOT / "scripts"
 
-# A sign-in is a few page loads, and seven minutes for the person where the site wants
-# them. The database closes a claimed sign-in with no outcome after 15 minutes, so this
-# stays below that.
-WELCOME_SECONDS = 12 * 60
+# A sign-in is a few page loads, seven minutes for the person where the site wants them, and
+# four for finding the pages of their history. The database closes a claimed sign-in with no
+# outcome after 15 minutes, so this stays below that.
+WELCOME_SECONDS = 13 * 60 + 45
 # A job runs for 20 minutes at most and a dream has 50 jobs at most.
 DREAM_SECONDS = 3 * 60 * 60
 # What the pickup runs after a dream, for the dream's user, in this order: the name the
@@ -83,7 +84,7 @@ DIRECT_VARIABLES = (
     "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
 )  # fmt: skip
 
-_SITE = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
+_SITE = re.compile(r"[a-z0-9][a-z0-9.-]{0,59}")
 
 
 def _uuid(value: str) -> str | None:
@@ -117,9 +118,9 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
 def child_environment(environ: Mapping[str, str], work: dict) -> dict[str, str]:
     """What a script's process starts with: this process's variables without the proxy and
     certificate variables of rule 9 and without any part of a login. A welcome is given
-    the login of its own site, and nothing else is given one. A welcome for a site the
-    person signs in to themselves is given none, whatever this machine holds for it."""
-    typed = work["kind"] == "welcome" and work["site"] not in SIGNIN_PAGES
+    the login of its own practice site, and nothing else is given one. A welcome for a site
+    out of a person's password file is given none, whatever this machine holds for it."""
+    typed = work["kind"] == "welcome" and not own_site(work["site"])
     own = set(login_variables(work["site"]).values()) if typed else set()
     kept = {}
     for name, value in environ.items():

@@ -28,10 +28,10 @@
 10. Sign-in is done only by the welcome (`scripts/welcome.py`), by code in the main
     process, with no worker and no gateway, and no model but for the mailed code below. A
     dream never signs in. A password is typed only on the host of the sign-in address saved
-    with the login. It is never printed, logged, stored, put in an error or passed to a
-    model. Coding agents never run
-    `scripts/set_login.py` or `deploy/logins_from_csv.py`, never pipe input into them, never
-    open a file of saved passwords, and never read a password from the login store.
+    with the login, and one from a person's password file only on the domain it was saved
+    for. It is never printed, logged, stored, put in an error or passed to a model. Coding
+    agents never run `scripts/set_login.py`, never pipe input into it, never open a file of
+    saved passwords, and never read a password from the login store.
     When the site answers the password with one field for a one-time code, the welcome
     tells the backend, the app asks the user for the code they were sent, and the welcome
     types that code, once, by code, on that same host. The user gives it by their own
@@ -44,56 +44,76 @@
     for it. The digits count only when the mail shows them, are typed once, are stored
     nowhere, and are passed to no other model. A code sent to a phone number is the user's
     to type: no phone, no message and no mail that forwards one is read for it.
-    On a site the person signs in to themselves (`SIGNIN_PAGES` in `persona/mapping.py`: a
-    real site belongs there) no login is saved on any machine of ours, and none a machine
-    still holds is read. The welcome opens the site's own sign-in page in its browser. When
-    the person handed over their own login for this sign-in (`app_signin_login`), code types
-    it there: once, only on a host under a domain the site's entry in `persona/sites.toml`
-    names for its logins, and never where the page leaves a doubt about its form. When the
+    A real site is there because a person imported a login for it, and for no other reason.
+    Its key is the domain the login was saved for (`hulu.com`). No list of sites, no
+    address and no host of one is written into the code or the database by hand, and no
+    founder approves one beforehand. No login for it is saved on any machine of ours, and
+    none a machine still holds is read. What stands in the place of an approval is made by
+    code: the browser stays on that domain for everything it types, a page is only opened
+    on that domain, the page block (rule 12) holds while Persona looks and reads, and a
+    dream gets the pages found for that one connection and the hosts they needed, and no
+    others (rule 11).
+    The welcome opens the page the login was saved on, or the site's front door, in its
+    browser, and follows the site's own "Sign in" by code. When the person handed over their
+    login for this sign-in (`app_signin_login`), code types it into the site's form: once,
+    only on that domain, and never where the page leaves a doubt about its form. When the
     site then asks for a code and mails it, code types and sends that too, once. It then
-    opens the check address in a tab of its own. When the site shows them signed in, that is
-    all. In every other case, and with no login handed over, it is the person's turn: Kernel
-    gives an address at which that browser can be used for a few minutes, and the app opens
-    that address for the signed-in user whose connection it is. The person signs in there by
-    their own hand, and what the site asks of them, a code or a puzzle among it, is theirs
-    to answer. The welcome waits, and then opens the check address. Meanwhile it looks only
-    for one plain, empty field for a code, on an approved host. It puts a mailed code into
-    it, once, and presses nothing: the person sends it. The address is a key to that browser
-    while it lasts: it is never printed, logged or put in an error, it goes to that one
-    user, and the backend wipes it when the wait ends.
+    opens the address that asked for the sign-in in a tab of its own. When that asks for
+    none any more, the person is signed in and that is all. In every other case, and with no
+    login handed over, it is the person's turn: Kernel gives an address at which that
+    browser can be used for a few minutes, and the app opens that address for the signed-in
+    user whose connection it is. The person signs in there by their own hand, and what the
+    site asks of them, a code or a puzzle among it, is theirs to answer. The welcome waits,
+    and then opens the address that asked again. Meanwhile it looks only for one plain,
+    empty field for a code, on that domain. It puts a mailed code into it, once, and
+    presses nothing: the person sends it. The address of the browser is a key to it while it
+    lasts: it is never printed, logged or put in an error, it goes to that one user, and the
+    backend wipes it when the wait ends.
+    Once the site has the person signed in, the welcome looks for the pages of their own
+    history (rules 12 and 21, `persona/find_pages.py`). When it finds none, the session is
+    not kept.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
     put in an error or passed to a model, and a value of the login is never kept as one.
-    The password file is read on the person's phone, by the app's code. Only a login the
-    person ticked leaves the phone, over the signed-in connection, for one sign-in of their
-    own. The backend keeps it in the Vault, hands it to the welcome of that sign-in once,
-    wipes it as it does, and wipes one that was not taken when the sign-in has ended or two
-    hours have gone by. The ticked logins are also kept on the phone, encrypted with a key
-    in its keychain, for the next sign-in the person asks for, and go with "Delete
-    everything". The rest of the file is counted and forgotten.
-    The sites a person signs in to with their own login are the ones in
-    `persona/sites.toml`, for every user. A founder's merge of an entry is the approval of
-    its addresses and hosts, and the pickup hands the list to the backend (`sites_put`).
-    On any other site that is not a practice site a login a machine holds is one person's
-    own account: a welcome starts there, and a dream reads there, only for the user
-    `site_login_owners` names for the site. Only a founder writes that table and says which
-    sites are practice sites. Coding agents never do either.
-11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts a
-    founder approved for that site, and only after Kernel's reply confirms the list, no
-    proxy, no stealth and no CAPTCHA solver. The allowlist only refuses destinations.
-    Rule 3 stands. The one browser without a list is the one a person is let into to sign
-    in themselves (rule 10): a sign-in page loads parts of itself, its own bot check among
-    them, from hosts nobody can list beforehand. Kernel's reply has to confirm everything
-    else for it, and that Chrome refuses Google's sign-in page there (rule 18). It has a
-    screen, because Kernel shows no other. No kept session is loaded into it and no dream
-    reads in it. Before its session is kept, the cookies of every host that is not approved
-    are deleted.
+    The password file is read on the person's phone, by the app's code. The names of the
+    sites in it are sent to the model (rule 21), which says which of them can hold a history
+    worth reading, and never a username, a password or an address. The person sees the
+    answer and picks. Only a login the person ticked leaves the phone, over the signed-in
+    connection, for one sign-in of their own. The backend keeps it in the Vault, hands it to
+    the welcome of that sign-in once, wipes it as it does, and wipes one that was not taken
+    when the sign-in has ended or six hours have gone by. The ticked logins are also kept on
+    the phone, encrypted with a key in its keychain, for the next sign-in the person asks
+    for, and go with "Delete everything". The rest of the file is counted and forgotten.
+    Google, YouTube and GitHub are never among them: the app leaves them out and the backend
+    refuses them (rules 18 and 22). Only a user who has connected Google may hand over a
+    login: an account of the app is made without a name, and nobody may use Persona to try
+    logins that are not theirs. Banks, mail, health and the like are left out by the model
+    and by nothing else, so the person's own tick is what stands behind it (rule 19).
+    On a site a founder set up by hand that is not a practice site, a login a machine holds
+    is one person's own account: a welcome starts there, and a dream reads there, only for
+    the user `site_login_owners` names for the site. Only a founder writes that table and
+    says which sites are practice sites. Coding agents never do either.
+11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts of
+    that site, and only after Kernel's reply confirms the list, no proxy, no stealth and no
+    CAPTCHA solver. On a practice site a founder approved those hosts. On a site out of a
+    person's password file they are the site's own domain and the hosts its history pages
+    asked for when the welcome found them, 20 at most, kept with that one connection. The
+    allowlist only refuses destinations. Rule 3 stands. The one browser without a list is
+    the one a person is let into to sign in themselves (rule 10), where the welcome also
+    types a login from the person's file and then looks for the history pages: a sign-in
+    page loads parts of itself, its own bot check among them, from hosts nobody can list
+    beforehand. Kernel's reply has to confirm everything else for it, and that Chrome
+    refuses Google's sign-in page there (rule 18). It has a screen, because Kernel shows no
+    other. No kept session is loaded into it and no dream reads in it. Before its session is
+    kept, the cookies of every host that is not one of the site's are deleted.
 12. While a signed-in page is read, the page block is on: a second connection from the main
     process fails every request that is not GET, HEAD or OPTIONS. In a reading job it is
     set before any page is opened. If it cannot be set, or is not in place when the read
     ends, the job fails. It is never switched off, loosened or worked around to make a
-    site read.
+    site read. The welcome also looks for the history pages in the person's own sign-in
+    browser, right after the sign-in, with the page block set before it opens the first
+    page. If the block cannot be set or is lost, nothing is kept.
 13. A trait is stored only with the ids of the events behind it. A model may label an
     event; it never writes a trait's numbers. Scripts that make or show a persona print
     counts only, and the page they write stays out of git.
@@ -101,7 +121,7 @@
     Coding agents never run it. A job that ends blocked, with a rejected sign-in or
     with a lost page block is never tried again by code.
 15. A kept session lives only in the Kernel profile named for its connection. It is loaded
-    only into a browser restricted to the site's approved hosts, and Kernel's reply has to
+    only into a browser restricted to the site's hosts (rule 11), and Kernel's reply has to
     confirm the profile. It is written only by the welcome, after a sign-in the site
     confirmed and with no page of the site left open. It is never downloaded, printed,
     logged or copied anywhere else. It is deleted at Kernel only by
@@ -111,8 +131,8 @@
     repeated by code. The code step of rule 10 is part of that one pass: a code the site
     does not take is not followed by a second. The user asks for a new sign-in from the
     app, with a tap on that site: that is one new pass, by the welcome, into the same
-    profile. A sign-in the person was to do themselves and that did not end signed in may
-    be asked for again by that person from the app. A login they handed over is typed once
+    profile. On a site out of the person's password file, a sign-in that did not end signed
+    in may be asked for again by that person from the app, unless the site is stopped. A login they handed over is typed once
     for each time they ask, and never again by itself.
 16. The phone app reaches the backend only as the signed-in user, through the fifteen `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
@@ -120,8 +140,9 @@
     only whether it was taken. The eleventh, `app_signin_view`, hands the user the
     address of a site's sign-in page that waits for them, and the twelfth,
     `app_signin_done`, takes their word that they are back from it. The fifteenth,
-    `app_signin_login`, takes the user's own login for one sign-in (rule 10), and no function
-    gives one back to the app. It never holds the ingest token, and neither an
+    `app_signin_login`, takes the user's own login for one sign-in (rule 10) and makes the
+    site known when nobody had imported a login for it, and no function gives a login back
+    to the app. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
     given no direct read of any table. A test account is one a founder named in
     `test_users`: only it starts a dream more than once a day, and only it may end its
@@ -131,7 +152,8 @@
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. A password from the person's file is never shown on the screen, printed or
-    put in an error. New libraries have to be ones Expo Go includes. The three backend addresses
+    put in an error. No site is named in the app's code to make it work: what the app offers
+    comes from the person's file. New libraries have to be ones Expo Go includes. The three backend addresses
     the app opens outside the door are the start of Google sign-in (`src/google.ts`), of
     GitHub sign-in (`src/github.ts`) and of a bank connection (`src/bank.ts`), in the
     system browser and never in a view of its own. The one other address it opens is a
@@ -197,7 +219,10 @@
     so the persona can show that one word as a brand. The note's text is then stored
     twice: in `chat_notes` and in the payload of its event.
     The app is told how many notes were kept and never their words. The chat signs in
-    nowhere, opens no page and reads no account.
+    nowhere, opens no page and reads no account. The same function takes the names of the
+    sites in a password file and hands back the model's sorting of them (rule 10), from a
+    user who has connected Google, within the chat's daily cap. The names are domains and
+    nothing else, and they are not stored, printed or logged.
     With each message the `chat` function hands the model what Persona holds on the
     person: how far the newest dream is, as times and counts, and the person's traits (a
     founder's word of 18 December 2026). It is read by `chat_context`, for the user
@@ -212,7 +237,11 @@
     is given, and no verification code but a mailed sign-in code. It picks among eligible
     Dream jobs and directs the signed-in Kernel reader using page signals and approved
     action IDs. The navigation prompt never includes raw browser state. Code enforces the
-    read-only limits. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1).
+    read-only limits. On a site out of a person's password file it also finds the history
+    pages. It is told the site's name and shown link names, paths, headings and counts of
+    signed-in pages, never their text (only the extractor gets that), and picks one id among
+    links code allows on that site's domain. No founder approves those addresses or hosts
+    beforehand. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1).
 22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
     GitHub password, and no browser of the pipeline signs in to GitHub. No scope is asked
     for, which lets a token read what is public and nothing else, and a token that comes

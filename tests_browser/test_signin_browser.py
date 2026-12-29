@@ -691,6 +691,22 @@ class OwnLoginTest(BrowserCase):
         self.assertEqual(len(self.seen), 1)
         self.assertEqual(self.everything_sent().count(MARKER), 1)
 
+    def test_what_the_site_answers_when_it_is_asked_again_is_told_in_one_fixed_word(self):
+        real = self.answer
+
+        def answer(route, request):  # what the person did not finish shows when it is opened again
+            if self.seen:
+                self.statuses = {SIGNIN_URL: status}
+            real(route, request)
+
+        away = f"<script>location.replace('https://{OTHER}/start')</script>"
+        for status, body, word in ((401, ONE_STEP, "unauthorized"), (500, ONE_STEP, "site_error"), (200, away, "redirect")):
+            with self.subTest(word), mock.patch.object(self, "answer", answer):
+                self.statuses = {}
+                pages = {SIGNIN_URL: (ONE_STEP, body), f"https://{OTHER}/start": "<h1>Elsewhere</h1>"}
+                result = self.own(pages, login=None, person=lambda page: self.steps.append("/done"))
+                self.assertEqual((result.outcome, self.check), ("user_signin_not_confirmed", word))
+
     def test_a_captcha_is_never_answered_by_code(self):
         self.own({SIGNIN_URL: TWO_STEP.replace("{extra}", CAPTCHA_FRAME)})
         self.assertEqual(len(self.seen), 1)

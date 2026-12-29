@@ -1,19 +1,29 @@
 /** The user's own logins, from the password file they exported (step CI). The file is read
- * here, on the phone, by this code. Only a login the user picks leaves the phone, and only to
- * sign Persona in to its site. The rest of the file is counted and forgotten. */
+ * here, on the phone, by this code. The file is what brings the sites: each is the domain a
+ * login was saved for. Only a login the user picks leaves the phone, and only to sign Persona
+ * in to its site. The rest of the file is counted and forgotten. */
 
-import type { Site } from './door';
-
-export type Login = { username: string; password: string };
-/** `host`: the site the login was saved for, as the file names it. */
+/** `address`: the page the login was saved on, without what stands behind its path. Null:
+ * the file has no https address for it. */
+export type Login = { username: string; password: string; address: string | null };
+/** `host`: where the login was saved, as the file names it. */
 export type FoundLogin = Login & { host: string };
-export type FoundSite = { site: Site; logins: FoundLogin[] };
-/** `others`: how many logins in the file are for no site Persona can read. */
+/** `site`: a domain, such as hulu.com. */
+export type FoundSite = { site: string; logins: FoundLogin[] };
+/** `others`: how many logins in the file are for nothing a browser can sign in to with them. */
 export type FromFile = { found: FoundSite[]; others: number };
-export type Chosen = { site: Site; login: Login };
+export type Chosen = { site: string; login: Login };
 
 const MAX_FILE = 5_000_000; // letters: thousands of logins stay far below it
 const MAX_FIELD = 300; // what the backend takes
+const MAX_SITE = 60;
+
+const DOMAIN = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/;
+/** What ends the domains of a country and is no site of its own, such as co.uk. The backend
+ * refuses the same ones. */
+const COUNTRY_ENDING = /^(com?|org?|net?|gov?|gob|edu|ac|ltd|plc|me|nom|sch)\.[a-z]{2}$/;
+/** Accounts that are connected on their own page and never with a password (rules 18 and 22). */
+const NEVER = /(^|\.)(google\.[a-z.]+|youtube\.com|gmail\.com|googlemail\.com|github\.com)$/;
 
 /** The rows of a CSV file: commas, quotes around a field, a doubled quote inside one. */
 function rowsOf(text: string): string[][] {
@@ -42,10 +52,26 @@ function rowsOf(text: string): string[][] {
   return rows;
 }
 
-function hostOf(address: string): string | null {
+/** The site an address belongs to: its domain without what stands before it, so
+ * www.amazon.com is amazon.com and shop.example.co.uk is example.co.uk. Null: no site a
+ * login can be typed on. */
+export function siteOf(host: string): string | null {
+  const parts = host.split('.');
+  const pair = parts.slice(-2).join('.');
+  const site = COUNTRY_ENDING.test(pair) ? parts.slice(-3).join('.') : pair;
+  if (site === pair && COUNTRY_ENDING.test(site)) return null;
+  return site.length <= MAX_SITE && DOMAIN.test(site) && !NEVER.test(site) ? site : null;
+}
+
+/** The host of a web address and the address itself. What stands behind the path is left
+ * out: it can hold more than an address. */
+function placeOf(saved: string): { host: string; address: string | null } | null {
   try {
-    const { protocol, hostname } = new URL(address.trim());
-    return protocol === 'https:' || protocol === 'http:' ? hostname.toLowerCase() : null;
+    const { protocol, hostname, port, pathname } = new URL(saved.trim());
+    if (protocol !== 'https:' && protocol !== 'http:') return null;
+    const host = hostname.toLowerCase();
+    const address = `https://${host}${pathname}`;
+    return { host, address: protocol === 'https:' && port === '' && address.length <= MAX_FIELD ? address : null };
   } catch {
     return null;
   }
@@ -53,28 +79,31 @@ function hostOf(address: string): string | null {
 
 const usable = (value: string) => value.length > 0 && value.length <= MAX_FIELD;
 
-/** The logins in a password file that belong to the sites. Null: it is no password file.
- * Every browser and password manager names the three columns in its own way: "url",
+/** The logins in a password file, by the site each was saved for. Null: it is no password
+ * file. Every browser and password manager names the three columns in its own way: "url",
  * "URL" or "login_uri", and the same for the other two. */
-export function loginsFrom(text: string, sites: Site[]): FromFile | null {
+export function loginsFrom(text: string): FromFile | null {
   if (text.length > MAX_FILE) return null;
   const [head, ...rows] = rowsOf(text.replace(/^\uFEFF/, ''));
   const names = (head ?? []).map((name) => name.trim().toLowerCase().replace(/^login_/, '').replace(/^uri$/, 'url'));
   const [url, username, password] = ['url', 'username', 'password'].map((name) => names.indexOf(name));
   if (url < 0 || username < 0 || password < 0) return null;
-  const found: FoundSite[] = sites.map((site) => ({ site, logins: [] }));
+  const found = new Map<string, FoundLogin[]>();
   let others = 0;
   for (const row of rows) {
     const login = { username: row[username] ?? '', password: row[password] ?? '' };
     if (!usable(login.username) || !usable(login.password)) continue;
-    const host = hostOf(row[url] ?? '');
-    const at = found.find(({ site }) => host !== null && site.loginHosts?.some((own) => host === own || host.endsWith(`.${own}`)));
-    if (!at || host === null) others += 1;
-    else if (!at.logins.some((seen) => seen.username === login.username && seen.password === login.password)) {
-      at.logins.push({ ...login, host });
+    const place = placeOf(row[url] ?? '');
+    const site = place && siteOf(place.host);
+    if (!place || !site) {
+      others += 1;
+      continue;
     }
+    const logins = found.get(site) ?? [];
+    if (!logins.some((seen) => seen.username === login.username && seen.password === login.password)) logins.push({ ...login, ...place });
+    found.set(site, logins);
   }
-  return { found: found.filter(({ logins }) => logins.length > 0), others };
+  return { found: [...found].map(([site, logins]) => ({ site, logins })), others };
 }
 
 /** What keeps one encrypted value on the phone: see sessionStore.ts. */
@@ -107,7 +136,7 @@ export function makeKeptLogins(store: Store): KeptLogins {
     },
     async keep(chosen) {
       const kept = await all().catch(() => ({}) as Record<string, Login>);
-      for (const { site, login } of chosen) kept[site.site] = { username: login.username, password: login.password };
+      for (const { site, login: { username, password, address } } of chosen) kept[site] = { username, password, address };
       await store.setItem(KEPT, JSON.stringify(kept));
     },
     forget: () => store.removeItem(KEPT),

@@ -27,7 +27,7 @@ from persona.login_store import (
     login_variables,
 )
 from persona.logins import machine_logins, ready_sites
-from persona.mapping import OWN_SITES, SIGNIN_PAGES, SITES
+from persona.mapping import SITES
 from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
@@ -1141,13 +1141,13 @@ class WelcomeScriptTest(unittest.TestCase):
         self.welcome = load_script("welcome")
         self.ran: list[dict] = []
 
-    def main(self, *arguments: str, environ=None, keyring="the keyring") -> int:
-        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None):
+    def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring") -> int:
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, find=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({
                 "store": store, "logins": logins, "login": login, "user": user, "site": site, "claim": claim,
-                "environment": dict(self.welcome.os.environ),
+                "find": find, "environment": dict(self.welcome.os.environ),
             })  # fmt: skip
             return 0
 
@@ -1160,7 +1160,7 @@ class WelcomeScriptTest(unittest.TestCase):
             mock.patch("sys.stderr"),
         ):
             try:
-                return self.welcome.main(["--user", USER, "--site", SITE, *arguments])
+                return self.welcome.main(["--user", USER, "--site", site, *arguments])
             except SystemExit as stop:
                 return stop.code
 
@@ -1172,6 +1172,22 @@ class WelcomeScriptTest(unittest.TestCase):
         self.assertEqual(self.main(), 0)
         (ran,) = self.ran
         self.assertEqual((ran["store"], ran["logins"], ran["user"], ran["site"], ran["claim"]), ("the store", "the keyring", USER, SITE, None))
+        self.assertIsNone(ran["find"])
+
+    def test_a_domain_is_a_site_out_of_a_password_file_and_its_pages_are_looked_for_with_the_one_model(self):
+        self.assertEqual(self.main("--claim", CLAIM, site="shop.example"), 0)
+        (ran,) = self.ran
+        self.assertEqual(ran["site"], "shop.example")
+        with (
+            mock.patch("persona.find_pages.find_pages") as find_pages,
+            mock.patch("persona.find_pages.caller_for", lambda provider, config: (provider.name, config)),
+        ):
+            ran["find"]("the page", "the browser's address", "shop.example")
+        (page, cdp_url, domain, guard, model, caller), _ = find_pages.call_args
+        self.assertEqual((page, cdp_url, domain), ("the page", "the browser's address", "shop.example"))
+        self.assertEqual((guard.cap_usd, model.id, caller), (CONFIG.daily_cap_usd, "kimi-k3-1-pro", ("tinfoil", CONFIG)))
+        for bad in ("shop", "https://shop.example", "shop.example/orders", "SHOP.example", "co.uk."):
+            self.assertEqual(self.main(site=bad), 2, bad)
 
     def test_a_pickup_names_its_claim_and_the_welcome_passes_it_on(self):
         self.assertEqual(self.main("--claim", CLAIM.upper()), 0)
@@ -1202,7 +1218,6 @@ class PickupScriptTest(unittest.TestCase):
             mock.patch("builtins.print"),
             # The real one would change what a signal does to the test run itself.
             mock.patch.object(self.script, "interrupt_on_stop_signals") as self.signals,
-            mock.patch.object(DreamStore, "sites_put") as self.sites_put,
         ):
             return self.script.main(arguments, pickup=pickup, sleep=sleep or self.fail, sites=sites)
 
@@ -1216,14 +1231,6 @@ class PickupScriptTest(unittest.TestCase):
         self.assertEqual(self.main([], pickup), 0)
         self.assertEqual(order, ["pickup"])
         self.signals.assert_called_once_with()
-
-    def test_it_tells_the_backend_the_list_of_sites_once_and_goes_on_when_it_is_not_taken(self):
-        self.assertEqual(self.main([], lambda *_, **__: 0), 0)
-        self.sites_put.assert_called_once_with([{"site": site, **entry} for site, entry in OWN_SITES.items()])
-        lines: list[str] = []
-        store = mock.Mock(sites_put=mock.Mock(side_effect=DreamStoreError(400, "made-up refusal")))
-        self.script.tell_sites(store, out=lines.append)
-        self.assertEqual(lines, ["The list of sites was not taken (the dream endpoint replied 400)."])
 
     def test_a_single_look_that_is_interrupted_ends_with_an_error_and_no_traceback(self):
         def pickup(store, signin_sites, max_pieces):
@@ -1285,8 +1292,7 @@ class PickupScriptTest(unittest.TestCase):
         lines: list[str] = []
         environ = {LOGINS_FROM: "environment", **login_environment(), **login_environment("automationexercise", password=None)}
         with mock.patch.dict(self.script.os.environ, environ):
-            # With them, always, the sites a person signs in to themselves: no login is needed.
-            self.assertEqual(self.script.sites_to_sign_in(out=lines.append), sorted([SITE, *SIGNIN_PAGES]))
+            self.assertEqual(self.script.sites_to_sign_in(out=lines.append), [SITE])
             self.assertEqual(self.script.os.environ[login_variables(SITE)["password"]], PASSWORD)  # left for the welcome
         self.assertEqual(len(lines), 1)
         self.assertIn("automationexercise", lines[0])
@@ -1294,32 +1300,11 @@ class PickupScriptTest(unittest.TestCase):
 
     def test_a_machine_with_no_login_says_so_and_names_no_site(self):
         lines: list[str] = []
-        self.assertEqual(self.script.sites_to_sign_in(MemoryLoginStore(), out=lines.append), sorted(SIGNIN_PAGES))
-        self.assertEqual(lines, ["This machine holds no usable login: sign-ins by a saved login are left waiting."])
+        self.assertEqual(self.script.sites_to_sign_in(MemoryLoginStore(), out=lines.append), [])
+        self.assertEqual(lines, ["This machine holds no usable login: sign-ins on a practice site are left waiting."])
 
-    def test_a_login_saved_for_a_site_the_person_signs_in_to_is_never_looked_at(self):
-        """Step BS. Such a site is taken with no login, and a login this machine still holds
-        for it is not read: not even to say that it is broken."""
-        person_site = sorted(SIGNIN_PAGES)[0]
-        looked: list[str] = []
-
-        class Logins:
-            def get(self, site):
-                looked.append(site)
-                return None
-
-        lines: list[str] = []
-        self.assertIn(person_site, self.script.sites_to_sign_in(Logins(), out=lines.append))
-        self.assertNotIn(person_site, looked)
-        self.assertTrue(looked)  # the other sites are looked up as before
-
-    def test_both_addresses_of_such_a_site_are_on_the_sites_own_host(self):
-        for site, addresses in SIGNIN_PAGES.items():
-            for address in addresses:
-                self.assertTrue(on_site(address, host_of(SITES[site])), (site, address))
-
-    def test_a_welcome_for_such_a_site_is_given_no_login_of_this_machine(self):
-        person_site = sorted(SIGNIN_PAGES)[0]
+    def test_a_welcome_for_a_site_out_of_a_password_file_is_given_no_login_of_this_machine(self):
+        person_site = "shop.example"
         environ = {**login_environment(person_site), **login_environment(), "PATH": "/usr/bin"}
         given = child_environment(environ, {"kind": "welcome", "site": person_site})
         self.assertEqual(given, {"PATH": "/usr/bin"})
