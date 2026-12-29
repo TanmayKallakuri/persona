@@ -337,6 +337,14 @@ A site gets at most two attempts at a `site_mapper` job, and none after a job on
 
 The extractor says in the same reply as the purchases what a purchase history shows, and quotes the line that says so. Code counts what was kept and dropped, and takes "there are no orders" only when that line stands on the page, the page does not show both a day and an amount of money, and no request to an approved host was refused. A single order page is not asked this: with nothing in the reply it is `page_unreadable`. A site whose order pages are found through links still ends `done` when its list showed no link. Each page's code stands on its `extract_items` trace row, and no text of a page is stored.
 
+**What code drops even when the reply lists it.** The extractor is asked to leave out a product that was cancelled or is only recommended, and to give the date the order was placed. Code checks this against the page's own words, in every layout, for every shop:
+
+- A product the page says was cancelled: in its row, on a line below it, or under a heading. When the line can be about either of two products and the reply lists both, both are dropped, because the page does not show which one was bought.
+- A product under a heading that recommends ("Recommended for you", "You may also like", "Customers also bought").
+- A purchase dated with another day than the page's own order date ("Placed on", "Ordered", "Order date"), such as the day of delivery. A page that puts no such words to any date is read as before.
+
+The words are English ones. A page in other words rests on the extractor's reading.
+
 ### Stops
 
 The database records a stop for a user and a site when an `account_reader` job ends `blocked` with any code, or `failed` with `signin_rejected`, `page_block_lost` or `page_block_not_set`. A stopped site is never offered for an `account_reader` job, in this dream or any other, and the backend refuses to start one. When the dream's user has stopped sites, `scripts/dream.py` prints one more line: `Stopped sites: <keys>`.

@@ -49,9 +49,10 @@ SHOWN = {
     "compare/order_list.txt": (None, ()),
 }
 # Rows of the made-up pages that are not products, with a price beside them.
+RECOMMENDED = ("Wireless Mouse", "€15.00")  # under "Customers also bought": the reader's own check drops it
 NOT_BOUGHT = {
     "compare/order_month_name.txt": [("Shipping", "$4.99"), ("Discount code AUTUMN10", "-$7.40")],
-    "compare/order_similar_names.txt": [("Wireless Mouse", "€15.00")],
+    "compare/order_similar_names.txt": [RECOMMENDED],
     "compare/order_list.txt": [("ORD-80255", "€46.40")],
 }
 # Words of the made-up pages and items. None may be printed.
@@ -130,8 +131,8 @@ class PagesTest(unittest.TestCase):
                     call = call_for(page, careful_reply(page, [row]) if page.items else json.dumps(
                         {"order_date": "2026-10-07", "items": [{"name": row[0], "quantity": 1, "price": row[1]}]}
                     ))
-                    self.assertEqual(len(call.extraction.events), len(page.items) + 1)
-                    self.assertFalse(compare.page_right(call, page))
+                    self.assertEqual(len(call.extraction.events), len(page.items) + (row != RECOMMENDED))
+                    self.assertIs(compare.page_right(call, page), row == RECOMMENDED)
 
     def test_a_missing_item_a_wrong_quantity_and_a_wrong_date_are_wrong(self):
         page = compare.PAGES[2]
@@ -143,7 +144,7 @@ class PagesTest(unittest.TestCase):
         # The delivery date and the print date stand on the page too.
         for other in ("November 24, 2026", "December 10, 2026"):
             wrong = call_for(page, json.dumps({**full, "order_date": other}))
-            self.assertEqual(len(wrong.extraction.events), 3)
+            self.assertEqual(wrong.extraction.events, [])  # the page shows its order date
             self.assertFalse(compare.page_right(wrong, page))
 
     def test_a_call_that_failed_is_wrong_even_on_the_page_with_nothing_to_find(self):
@@ -326,8 +327,9 @@ class ScriptTest(unittest.TestCase):
         self.assertIn(f"Models: {GOOD}, {BROKEN}, {SLOPPY}. Nothing is stored.", out)
         pages = self.rows(out, "Extractor: 5 made-up pages, 2 calls each")
         self.assertEqual(pages[GOOD], ["10/10 0 10000/1000 $0.0075 0"])
-        # The sloppy one adds a row that is no product on two pages; the list of orders has none to add.
-        self.assertEqual(pages[SLOPPY][0].split()[:2], ["6/10", "0"])
+        # The sloppy one adds a row that is no product on two pages, and the reader drops the
+        # recommended one; the list of orders has none to add.
+        self.assertEqual(pages[SLOPPY][0].split()[:2], ["8/10", "0"])
         self.assertEqual(pages[BROKEN][0].split()[:2], ["0/10", "10"])
         labels = self.rows(out, "Labels: 34 made-up items, 2 calls")
         self.assertEqual(labels[GOOD][0].split()[:6], ["2/2", "68/68", "68/68", "58/58", "66/66", "0"])
