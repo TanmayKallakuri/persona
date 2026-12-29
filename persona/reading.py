@@ -133,8 +133,8 @@ def failed_reading(
 _READER_TASK = """Direct a read-only shopping browser. Choose exactly one offered action.
 Read the current page when ready. Wait if it is still loading or an index has no links yet.
 Visit the remaining approved pages by their IDs, prioritizing order details. When parallel
-is offered, prefer it: it reads every remaining order and ends the walk. Finish when
-complete. Stop if the page cannot be read. Reply only with JSON {"choice":"action_id"}."""
+is offered, prefer it: every remaining order is then read after the walk, two at a time.
+Finish when complete. Stop if the page cannot be read. Reply only with JSON {"choice":"action_id"}."""
 
 
 class ModelReader(ReaderPages):
@@ -173,8 +173,6 @@ class ModelReader(ReaderPages):
             f"page{i}": url for i, url in enumerate(self._queue)
             if approved_address(url, self._addresses) and check_navigate(url, host_of(current)).allowed
         }
-        if self.parallel_orders:
-            raise ValueError("The walk was already ended")
         choices = {"stop": "fail this walk"}
         if current not in held and self.waits < 2:
             choices["wait"] = "observe again after loading"
@@ -182,11 +180,10 @@ class ModelReader(ReaderPages):
             choices["read"] = "collect this page"
         else:
             choices.update({key: self._kind(url) for key, url in targets.items()})
-            if len(targets) >= 2 and len(targets) == len(self._queue) and all(
-                approved_address(url, self._patterns) for url in targets.values()
-            ):
-                choices["parallel"] = "read all remaining orders, two at a time, and end walk"
-            if held and not targets:
+            orders = [url for url in targets.values() if self._kind(url) == "order"]
+            if len(orders) >= 2:
+                choices["parallel"] = "read all remaining orders after the walk, two at a time"
+            if (held or self.parallel_orders) and not targets:
                 choices["finish"] = "end walk"
 
         body = state.partition("Interactive elements:")[2]
@@ -221,9 +218,11 @@ class ModelReader(ReaderPages):
         if not isinstance(choice, str) or choice not in choices:
             choice = "stop"
         if choice == "parallel":
-            # The worker ends its walk first. The addresses are the code's, never the model's.
-            self.parallel_orders = list(targets.values())
-            choice = "finish"
+            # They are read once the worker has ended. The addresses are the code's, never the
+            # model's. The walk goes on with the pages that are no order, or ends.
+            self.parallel_orders += orders
+            self._queue = [url for url in self._queue if url not in orders]
+            choice = next((key for key, url in targets.items() if url not in orders), "finish")
         action = self._action(choice, targets)
         message = SimpleNamespace(content=self._reply(action))
         return SimpleNamespace(usage=response.usage, choices=[SimpleNamespace(message=message)])
