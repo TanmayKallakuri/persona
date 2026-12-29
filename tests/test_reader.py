@@ -1135,6 +1135,23 @@ class ExtractingJobTest(ReadingCase):
         job = self.read(addresses=[*READ, favorites])
         self.assertEqual((job.state, job.reason_code), ("failed", "order_page_not_read"))
 
+    def test_a_watch_history_is_read_for_the_titles_the_person_watched(self):
+        from persona.extract import WATCHED_SYSTEM_MESSAGE
+
+        watched = f"https://{SITE_HOST}/settings/watch-history"
+        self.pages_given = [(watched, "Watch history\nDecember 20, 2026\nA Made-Up Film\nA Made-Up Series - Season 2\nEpisodes watched\n")]
+        listed = [{"name": name, "quantity": 1, "price": None} for name in ("A Made-Up Series - Season 2", "Not On The Page")]
+        self.answers = [json.dumps({"order_date": None, "items": listed})]
+        self.worker_result = worker_result("ok", order_pages_opened=0)
+        job = self.read(addresses=[READ[0], watched])
+        self.assertEqual((job.state, job.reason_code), ("done", None))
+        (seen,) = job.events
+        service = SITE_HOST.split(".")[0]
+        self.assertEqual((seen["type"], seen["payload"]), ("viewed", {"name": f"watched on {service}: A Made-Up Series - Season 2"}))
+        self.assertEqual(seen["item_ref"].split(":")[0], "watch-history")
+        self.assertEqual([asked[1][0]["content"] for asked in self.asked], [WATCHED_SYSTEM_MESSAGE])
+        self.assert_rows_hold_no_page_text(job)
+
     def test_a_recently_viewed_page_is_asked_its_own_question_and_stored_as_viewed(self):
         from persona.extract import SAVED_SYSTEM_MESSAGE, SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE
 

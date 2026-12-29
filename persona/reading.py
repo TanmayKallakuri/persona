@@ -51,10 +51,12 @@ from persona.extract import (
     INCOMPLETE,
     SAVED_SYSTEM_MESSAGE,
     VIEWED_SYSTEM_MESSAGE,
+    WATCHED_SYSTEM_MESSAGE,
     PageCollector,
     extract_page,
     saved_from_reply,
     viewed_from_reply,
+    watched_from_reply,
 )
 from persona.gateway import ModelCaller, ModelCallTimeout, caller_for, job_rule_caller
 from persona.guards import (
@@ -66,6 +68,7 @@ from persona.guards import (
     read_page,
     saved_page,
     viewed_page,
+    watched_page,
 )
 from persona.mapping import _REASON_CODE, SITES, TRACE_FIELDS
 from persona.models import RULE_PREFIX, Models
@@ -501,6 +504,12 @@ def run_reading(
                 call = extract_page(
                     guard, extractor, caller, address, text, today,
                     system=SAVED_SYSTEM_MESSAGE, check=saved_from_reply,
+                )  # fmt: skip
+            elif watched_page(address, read_addresses):
+                # So has a watch history: films and series, not products.
+                call = extract_page(
+                    guard, extractor, caller, address, text, today,
+                    system=WATCHED_SYSTEM_MESSAGE, check=watched_from_reply,
                 )  # fmt: skip
             elif viewed_page(address, read_addresses):
                 # So has a list of items the person looked at.

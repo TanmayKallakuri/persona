@@ -297,7 +297,7 @@ def saved_page(url: object, read_addresses: object) -> bool:
 # Path segments that name a list of things a person looked at on a shop. The whole
 # segment has to be one of these: "history" alone is an order history on many shops.
 VIEWED_SEGMENTS = frozenset(
-    {"recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history"}
+    {"recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history", "watch-history"}
 )
 
 
@@ -311,6 +311,11 @@ def viewed_page(url: object, read_addresses: object) -> bool:
     if saved_page(url, read_addresses) or not approved_address(url, read_addresses):
         return False
     return _names_list(url, VIEWED_SEGMENTS)
+
+
+def watched_page(url: object, read_addresses: object) -> bool:
+    """Whether a page of viewed items lists the films and series a person watched."""
+    return viewed_page(url, read_addresses) and _names_list(url, frozenset({"watch-history"}))
 
 
 def read_page(url: object, read_addresses: object) -> bool:
