@@ -375,7 +375,7 @@ class ChatNotes(unittest.TestCase):
         self.assertEqual(sorted(held), ["connected", "dream", "dream_before", "held", "now", "traits"])
         self.assertIsNone(held["dream"])
         self.assertIsNone(held["dream_before"])
-        self.assertEqual(held["connected"], {"google": False, "bank": False, "sites": 0})
+        self.assertEqual(held["connected"], {"google": False, "bank": False, "github": False, "sites": 0})
         self.assertEqual(set(held["held"].values()), {0})
         self.assertEqual(held["traits"], [])
 
@@ -394,7 +394,7 @@ class ChatNotes(unittest.TestCase):
         )
         self.assertNotIn("sites", held)  # one name for the number of sites, and it says what it counts
         self.assertEqual(
-            held["kept"], {"calendar_events": None, "mail_purchases": 0, "bank_purchases": 0, "site_items": 0, "traits": None}
+            held["kept"], {"calendar_events": None, "mail_purchases": 0, "bank_purchases": 0, "github_items": 0, "site_items": 0, "traits": None}
         )
         self.assertIsNone(held["ended_at"])
 
@@ -431,7 +431,7 @@ class ChatNotes(unittest.TestCase):
         self.assertEqual(
             held["reads"],
             [{"name": "calendar", "state": "running"}, {"name": "mail", "state": "waiting"},
-             {"name": "bank", "state": "waiting"}, {"name": "traits", "state": "waiting"}],
+             {"name": "bank", "state": "waiting"}, {"name": "github", "state": "waiting"}, {"name": "traits", "state": "waiting"}],
         )
 
     def test_the_picture_tells_the_dream_before_the_newest_one_too(self):
@@ -483,7 +483,7 @@ class ChatNotes(unittest.TestCase):
         held = self.context()["held"]
         self.assertEqual(
             held,
-            {"calendar_events": 0, "mail_purchases": 3, "bank_purchases": 3, "items_from_sites": 4, "things_said_in_chat": 2, "traits": 0},
+            {"calendar_events": 0, "mail_purchases": 3, "bank_purchases": 3, "github_items": 0, "items_from_sites": 4, "things_said_in_chat": 2, "traits": 0},
         )
 
     def test_the_traits_come_the_surest_first_sixty_at_most_and_only_the_users_own(self):
