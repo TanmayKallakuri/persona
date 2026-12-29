@@ -267,6 +267,32 @@ test('what is said about the bank is what is true today', () => {
   expect(errorLine('bank_failed')).toBe('The bank did not connect. Try again.');
 });
 
+test('what is said about GitHub is what is true today', () => {
+  const { githubLabel, githubLine } = jest.requireActual('../src/words') as typeof import('../src/words');
+  expect(githubLine({ status: 'not_connected', login: null })).toBe(
+    'Not connected. You sign in on GitHub\u2019s own page. Persona reads your public projects and stars, and cannot change anything.',
+  );
+  expect(githubLine({ status: 'connected', login: 'made-up-login' })).toBe('Connected as made-up-login.');
+  expect(githubLine({ status: 'connected', login: null })).toBe('Connected.');
+  expect(githubLine({ status: 'needs_sign_in', login: 'made-up-login' })).toContain('Connect again');
+  expect(githubLine({ status: 'unknown', login: null })).toBe('Status not known. Update the app.');
+  expect(githubLabel({ status: 'not_connected', login: null })).toBe('Connect GitHub');
+  expect(githubLabel({ status: 'needs_sign_in', login: null })).toBe('Connect GitHub again');
+  expect(githubLabel({ status: 'connected', login: null })).toBeNull();
+  expect(githubLabel({ status: 'unknown', login: null })).toBeNull();
+  expect(errorLine('github_failed')).toBe('GitHub did not connect. Try again.');
+});
+
+test('GitHub is a step of a dream for someone who connected it, and no step for anyone else', () => {
+  const reads: Dream['reads'] = [{ name: 'calendar', state: 'done' }, { name: 'github', state: 'done' }, { name: 'traits', state: 'waiting' }];
+  const kept = { calendarEvents: 2, mailPurchases: 0, bankPurchases: 0, githubItems: 46, siteItems: 0, traits: null };
+  const read = dream({ sites: 0, sitesRead: 0, reads, kept });
+  expect(dreamSteps(read, false, true)[1]).toEqual({ key: 'github', label: 'GitHub', state: 'done', detail: '46 new' });
+  expect(dreamSteps(read, false).map((step) => step.key)).toEqual(['calendar', 'traits']);
+  expect(dreamSteps(dream({ ...read, kept: { ...kept, githubItems: undefined } }), false, true)[1].detail).toBe('Done');
+  expect(dreamNow(dream({ reads: [{ name: 'github', state: 'running' }] }))).toBe('Reading your projects and stars on GitHub.');
+});
+
 test('a button at the end of a row shows the few words the row does not already say', () => {
   expect(briefLabel('Connect Google')).toBe('Connect');
   expect(briefLabel('Connect a bank')).toBe('Connect');
