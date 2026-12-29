@@ -496,6 +496,53 @@ class HistoryTest(unittest.TestCase):
         extraction = self.read([bought("December 1, 2026", "Morgan Example", None, None)], page)
         self.assertEqual((extraction.usable, extraction.events, extraction.items_dropped), (True, [], 1))
 
+    def shown(self, page, *item) -> list[tuple]:
+        """What is kept of one item, as (day, name, quantity, price)."""
+        return [
+            (e["occurred_at"][:10], e["payload"]["name"], e["payload"]["quantity"], e["payload"]["price"])
+            for e in self.read([bought(*item)], page).events
+        ]
+
+    def test_a_month_written_sept_or_glued_to_its_label_is_read(self):
+        for line, said in (("14 Sept 2026", "14 Sept 2026"), ("ORDER PLACEDSeptember 14, 2026", "September 14, 2026")):
+            self.assertEqual(self.shown(f"{line}\nDesk Lamp\n$30.00\n", said, "Desk Lamp", None, "$30.00"),
+                             [("2026-09-14", "Desk Lamp", 1, "$30.00")], line)  # fmt: skip
+
+    def test_a_glued_date_is_another_orders_date_too(self):
+        page = "Order placed December 1, 2026\nORDER PLACEDSeptember 14, 2026\nDesk Lamp\n$30.00\n"
+        self.assertEqual(self.shown(page, "December 1, 2026", "Desk Lamp", None, "$30.00"), [])
+
+    def test_one_price_written_twice_below_the_name_is_that_price(self):
+        for line, kept in (
+            ("$59.99$5999", True), ("$59.99 $59.99", True), ("$59.99$59.99", True),
+            ("$59.99 $49.99", False), ("$59.99$4999", False), ("$59.99 $5999", False), ("$159.99$5999", False),
+        ):  # fmt: skip
+            page = f"Order placed December 1, 2026\nDesk Lamp\n{line}\n"
+            self.assertEqual(self.shown(page, "December 1, 2026", "Desk Lamp", None, "$59.99"),
+                             [("2026-12-01", "Desk Lamp", 1, "$59.99")] if kept else [], line)  # fmt: skip
+
+    def test_a_name_and_a_price_in_one_line_may_be_a_fee_or_a_seller(self):
+        for lines, name, quantity, price in (
+            ("Shipping $8.00", "Shipping", None, "$8.00"),
+            ("Sold by\nMorgan Example 2 × $7.50", "Morgan Example", 2, "$7.50"),
+            ("Oat Milk, 6 pack $15.00", "Oat Milk", None, "$15.00"),
+        ):
+            page = f"Order placed December 1, 2026\n{lines}\n"
+            self.assertEqual(self.shown(page, "December 1, 2026", name, quantity, price), [], lines)
+
+    def test_a_date_nearer_to_the_name_drops_the_item_whatever_its_words(self):
+        placed = "Order placed November 1, 2026"
+        for page in (
+            f"{placed}\nDesk Lamp\n$18.00\nPurchase date November 10, 2026\nCoffee Mug\n$7.50\n",
+            f"{placed}\nDelivered November 10, 2026\nCoffee Mug\n$7.50\n",
+        ):
+            self.assertEqual(self.shown(page, "November 1, 2026", "Coffee Mug", None, "$7.50"), [], page)
+
+    def test_a_deliverys_date_is_not_joined_to_a_line_with_a_name_and_a_price(self):
+        page = "Order placed November 1, 2026\nDelivered November 10, 2026\nDesk Lamp $18.00\n"
+        for day in ("November 1, 2026", "November 10, 2026"):
+            self.assertEqual(self.shown(page, day, "Desk Lamp", None, "$18.00"), [], day)
+
     def test_a_product_shown_twice_on_one_day_is_one_purchase(self):
         extraction = self.read([self.RIGHT[0], self.RIGHT[0]], STACKED + TABLE)
         self.assertEqual((extraction.items_kept, extraction.items_dropped), (1, 1))
