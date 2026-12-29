@@ -20,6 +20,12 @@ the mark while the site is stopped or another welcome is at work on the connecti
 two never type at once, and a sign-in with no mark is known never to have reached the
 site. A welcome a pickup runs names its claim, and is refused once any pass was made.
 
+On a site out of a person's password file (step CI) the login is the one they handed over
+for this sign-in, and the site is its domain. Nobody has written down what such a site holds,
+so the welcome looks for the pages of the person's own history once the site has them signed
+in (persona/find_pages.py). Those pages and the hosts they need are kept with the person's
+connection, and a dream reads those and no others. A site where none is found is not kept.
+
 The password is in nothing this module returns, prints or sends.
 """
 
@@ -45,7 +51,7 @@ from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, covered, host_of
 from persona.login_store import Login, LoginStoreError
-from persona.mapping import OWN_SITES, SIGNIN_PAGES, SITES
+from persona.mapping import SITES, own_site
 from persona.profile_read import check_kept_session
 from persona.signin import (
     DANGER_KINDS,
@@ -181,6 +187,7 @@ def run_welcome(
     read_name: Callable = read_account_name,
     person_signin: Callable = user_sign_in,
     mail_code: Callable[[str], str | None] | None = None,
+    find: Callable | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -189,7 +196,10 @@ def run_welcome(
     After a sign-in the site confirmed, the name the site shows for the account is read
     from the page and stored with the connection. It is never printed.
     mail_code, when given, looks for a code the site mailed the user (persona/code_mail.py).
-    It is asked only while the site's page waits for a code."""
+    It is asked only while the site's page waits for a code.
+    find looks for the pages of the person's history on a site out of their password file
+    (persona/find_pages.py). It is called with the signed-in page, the address of its
+    browser and the site's domain."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -211,9 +221,12 @@ def run_welcome(
 
     # For a site a person signs in to with a login of their own, this machine holds none and
     # none is read. The person may have handed theirs over: it is asked for further down.
-    by_person = SIGNIN_PAGES.get(site)
+    by_person = own_site(site)
+    if by_person and find is None:
+        out("Nothing here can look for the pages of this site. Stopped. Nothing was opened.")
+        return 1
     login = None
-    if by_person is None:
+    if not by_person:
         try:
             login = logins.get(site)
         except LoginStoreError:
@@ -227,6 +240,7 @@ def run_welcome(
     outcome: str | None = None
     kept = False  # Kernel confirmed the save and the kept session starts on a blank tab
     steps: list[dict] = []
+    pages: list[dict] = []  # on such a site: the pages of the person's history that were found
     name: str | None = None  # the name the site shows for the account, when one was read
     started = False  # the backend took the start mark: from here on the login may be typed
     refused: DreamStoreError | None = None  # the backend did not take the start mark
@@ -251,24 +265,27 @@ def run_welcome(
                         if by_person:
                             # Handed out once, and only now that the sign-in has started. A
                             # backend that cannot be asked leaves it all to the person.
+                            front = f"https://{site}/"
                             try:
                                 given = store.signin_login_take(connection_id)
                             except DreamStoreError:
                                 given = None
-                            login = Login(*given, *by_person) if given else None
+                            if given:
+                                username, password, address = given
+                                login = Login(username, password, address or front, front)
                             # Code types that login, and the person signs in on the site's
                             # own page where there is none or the site asks for more. The
                             # address of the browser goes from Kernel to the backend, and
                             # is held here no longer than that call.
                             signed = person_signin(
-                                signin_page, by_person[0], by_person[1], host_of(SITES[site]),
+                                signin_page, login.signin_url if login else front, site,
                                 ViewDoor(
                                     open=lambda: store.signin_view_put(connection_id, restricted.show(SHOWN_SECONDS)),
                                     done=lambda: store.signin_view_done(connection_id),
                                     close=lambda: store.signin_view_close(connection_id),
                                     code=mail_code,
                                 ),
-                                hosts, login, OWN_SITES.get(site, {}).get("logins", []),
+                                hosts, login,
                             )  # fmt: skip
                         else:
                             signed = signin(
@@ -289,11 +306,22 @@ def run_welcome(
                             reason = steps[-1].get("args_redacted", {}).get("check")
                             if reason:
                                 out(f"Sign-in check: {_code(reason)}")
+                        if outcome == SIGNED_IN and by_person:
+                            looked = find(signin_page, restricted.cdp_url, site)
+                            steps = [{**row, "step": n} for n, row in enumerate([*steps, *looked.steps], 1)]
+                            outcome, pages, hosts = looked.outcome or SIGNED_IN, looked.pages, looked.hosts or hosts
+                            out(f"Pages found: {len(pages)}")
+                            if outcome == SIGNED_IN:
+                                try:
+                                    store.connection_pages_put(connection_id, pages, hosts)
+                                except DreamStoreError as error:
+                                    out(f"The pages were not taken (the dream endpoint replied {error.status}).")
+                                    outcome = "pages_not_stored"
                         if outcome == SIGNED_IN:
                             # While the page is still the site's. A name that cannot be
                             # read changes nothing about the sign-in.
                             try:
-                                name = read_name(signin_page, site, host_of(SITES[site]))
+                                name = None if by_person else read_name(signin_page, site, host_of(SITES[site]))
                             except Exception:
                                 name = None
                             # A site that shows the username where a name is expected:
@@ -352,7 +380,8 @@ def run_welcome(
     if by_person and outcome == SIGNED_IN and stopped is None:
         found = "session_error"
         try:
-            found = check_kept_session(config, hosts, profile_name, host_of(SITES[site]), by_person[1])
+            first = pages[0]["address"]
+            found = check_kept_session(config, hosts, profile_name, host_of(first), first)
         except BaseException as error:
             stopped = error  # an interrupt: the sign-in is recorded first, then it goes on
         out(f"Kept session check: {_code(found)}")

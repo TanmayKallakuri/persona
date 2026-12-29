@@ -12,7 +12,7 @@ import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import mock
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -452,46 +452,13 @@ class CodeStepTest(BrowserCase):
 
 
 class PersonSignInBrowserTest(BrowserCase):
-    """Step BS in a real Chrome: the person signs in themselves, and the check address says
-    whether they did. The made-up person is the test: it moves the page while it is asked."""
+    """Step BS in a real Chrome: the person has the site's page, and code only puts a mailed
+    code into it."""
 
-    def person(self, pages, moves=None):
-        page = self.open(pages)
-        asks: list[str] = []
-
-        def done():
-            asks.append("done")
-            if moves is not None and len(asks) == 2:
-                page.goto(moves)  # the person went somewhere on the site
-            return len(asks) >= 3
-
-        door = signin.ViewDoor(open=lambda: asks.append("open"), done=done, close=lambda: asks.append("close"))
-        with mock.patch.object(signin, "VIEW_ASK_MS", 200):
-            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door)
-        self.assertEqual((asks[0], asks[-1]), ("open", "close"))
-        # Nothing was sent by the welcome: every request is a page it opened.
-        self.assertEqual([text for _, _, text in self.requests if text], [])
-        self.assertNotIn(MARKER, self.everything_sent())
-        return result
-
-    def test_bs_a_person_who_signed_in_is_signed_in(self):
-        result = self.person({SIGNIN_URL: ONE_STEP}, moves=f"https://{HOST}/done")
-        self.assertEqual(result.outcome, SIGNED_IN)
-        self.assertEqual([row["tool"] for row in result.steps], ["signin_open", "signin_by_person", "signin_check"])
-
-    def test_bs_a_check_address_that_shows_the_sign_in_form_is_not_signed_in(self):
-        result = self.person({SIGNIN_URL: ONE_STEP, CHECK_URL: ONE_STEP})
-        self.assertEqual(result.outcome, "user_signin_not_confirmed")
-
-    def test_bs_a_check_address_that_moves_back_to_the_sign_in_page_is_not_signed_in(self):
-        moves_back = "<h1>Account</h1><script>setTimeout(() => { location.href = '/login'; }, 300);</script>"
-        result = self.person({SIGNIN_URL: ONE_STEP, CHECK_URL: moves_back})
-        self.assertEqual(result.outcome, "user_signin_not_confirmed")
-
-    def mailed(self, body, code=CODE, hosts=None, meanwhile=None):
+    def mailed(self, body, code=CODE, meanwhile=None):
         """The person's page shows `body`. Returns what stands in its first field when they
         come back, the trace row, and the hosts the mail was looked in for."""
-        page = self.open({SIGNIN_URL: body})
+        page = self.open({SIGNIN_URL: '<a href="/asks">Sign in</a>', f"https://{HOST}/asks": body})
         asked: list[str] = []
         stood: list[str] = []
 
@@ -508,11 +475,12 @@ class PersonSignInBrowserTest(BrowserCase):
             return True
 
         door = signin.ViewDoor(open=lambda: None, done=done, close=lambda: None, code=look)
-        with mock.patch.object(signin, "VIEW_ASK_MS", 100), mock.patch.object(signin, "SETTLE_PAUSE_MS", 100):
-            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, hosts)
+        with mock.patch.object(signin, "VIEW_ASK_MS", 100), mock.patch.object(signin, "SETTLE_PAUSE_MS", 100), mock.patch.object(signin, "FIELD_WAIT_MS", 300):
+            result = signin.user_sign_in(page, SIGNIN_URL, HOST, door, [HOST])
         self.assertNotIn(CODE, repr(result))
         self.assertNotIn(CODE, self.everything_sent())  # nothing is pressed: nothing is sent
-        return stood[-1], result.steps[1]["args_redacted"], asked
+        noted = next(row["args_redacted"] for row in result.steps if row["tool"] == "signin_by_person")
+        return stood[-1], noted, asked
 
     def test_a_mailed_code_is_put_into_the_empty_code_field_once_and_not_sent(self):
         heard = "<p id=heard></p><script>document.querySelector('input').addEventListener('input', (e) => { document.getElementById('heard').textContent += e.target.value; });</script>"
@@ -539,32 +507,35 @@ class PersonSignInBrowserTest(BrowserCase):
             stands, noted, _ = self.mailed(CODE_FIELD, code=code)
             self.assertEqual((stands, noted), ("", {}), code)
 
-    def test_bs_a_blocked_sign_in_page_is_never_shown_to_anyone(self):
-        self.statuses = {SIGNIN_URL: 403}
-        page = self.open({SIGNIN_URL: ONE_STEP})
-        asks: list[str] = []
-        door = signin.ViewDoor(open=lambda: asks.append("open"), done=lambda: True, close=lambda: asks.append("close"))
-        result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door)
-        self.assertEqual((result.outcome, asks), ("http_403", []))
+
+FRONT = f"https://{HOST}/"
+WWW = f"www.{HOST}"
+HOSTS = [HOST, f"*.{HOST}"]
+NEWSLETTER = '<form action="/subscribe" method="post">Our newsletter <input type="email" name="email"><button>Go</button></form>'
+SEARCH = '<form action="/search"><input name="q" type="text"><button>Search</button></form>'
+HEADER = f'<header>{SEARCH}<a href="/login">Sign in</a></header><h1>Shop</h1>{NEWSLETTER}'
 
 
 class OwnLoginTest(BrowserCase):
-    """Step CI: the person handed over the login from their own password file. Code types it
-    once, and the person is let in only when the site does not show them signed in then."""
+    """Step CI: a site out of the person's password file, which nobody described. Code finds
+    its sign-in form, types the login once, and the person is let in only when the page that
+    asked for a sign-in still asks for one."""
 
     def answer(self, route, request):
-        """The check address shows the account once the site took the password, and a code
-        too where the site asks for one."""
+        """A page given as a pair shows its second half once the site took the login, and the
+        code too where the site asks for one."""
         parts = urlsplit(request.url)
         if request.method == "POST":
             self.steps.append(parts.path)
         needed = ["/done", "/code"] if self.asks_for_code else ["/done"]
-        self.pages[CHECK_URL] = ACCOUNT if self.takes and self.steps == needed else ONE_STEP
+        signed_in = self.takes and self.steps == needed
+        self.pages.update({url: pair[signed_in] for url, pair in self.pairs.items()})
         super().answer(route, request)
 
-    def own(self, pages, takes=True, code=False, domains=("shop.test",), person=None, hosts=(HOST,), mail=None):
+    def own(self, pages, start=SIGNIN_URL, takes=True, code=False, person=None, mail=None, login=LOGIN, domain=HOST):
         self.takes, self.asks_for_code, self.steps = takes, code, []
-        page = self.open(pages)
+        self.pairs = {url: body for url, body in pages.items() if isinstance(body, tuple)}
+        page = self.open({url: body for url, body in pages.items() if isinstance(body, str)})
         self.seen: list[str] = []  # the address the person is shown
 
         def done():
@@ -573,27 +544,107 @@ class OwnLoginTest(BrowserCase):
             return True
 
         door = signin.ViewDoor(open=lambda: self.seen.append(page.url), done=done, close=lambda: None, code=mail)
-        with mock.patch.object(signin, "MAIL_WAIT_SECONDS", 0.3), mock.patch.object(signin, "VIEW_ASK_MS", 100):
-            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, list(hosts), LOGIN, list(domains))
+        with (
+            mock.patch.object(signin, "MAIL_WAIT_SECONDS", 0.3), mock.patch.object(signin, "VIEW_ASK_MS", 100),
+            mock.patch.object(signin, "FIELD_WAIT_MS", 500), mock.patch.object(signin, "SETTLE_PAUSE_MS", 300),
+            mock.patch.object(signin, "ANSWER_WAIT_MS", 1_000),
+        ):  # fmt: skip
+            result = signin.user_sign_in(page, start, domain, door, [domain, f"*.{domain}"], login)
         self.tools = [row["tool"] for row in result.steps]
+        self.check = result.steps[-1]["args_redacted"].get("check")
         self.assertNotIn(CODE, repr(result))
         self.assertNotIn(MARKER, repr(result))
         self.assertNotIn(USERNAME, repr(result))
+        self.assertNotIn("/subscribe", self.steps)
+        self.assertNotIn("/search", self.steps)
         self.assertEqual(len(page.context.pages), 1)  # the look's own tab is gone
         return result
 
-    def test_ci_a_login_the_site_takes_signs_in_with_nobody_asked(self):
-        for name, form in (("one step", ONE_STEP), ("two steps", TWO_STEP.replace("{extra}", ""))):
+    def assert_nothing_typed(self):
+        self.assertNotIn(MARKER, self.everything_sent())
+        self.assertNotIn(quote(USERNAME), self.everything_sent())
+        self.assertNotIn("signin_fill_username", self.tools)
+        self.assertEqual(len(self.seen), 1)  # it is the person's turn
+
+    def test_a_login_the_site_takes_signs_in_with_nobody_asked(self):
+        for name, form in (
+            ("one step", ONE_STEP), ("two steps", TWO_STEP.replace("{extra}", "")),
+            ("a search and a newsletter beside it", SEARCH + ONE_STEP + NEWSLETTER),
+            ("two steps with a newsletter", TWO_STEP.replace("{extra}", "") + NEWSLETTER),
+        ):  # fmt: skip
             with self.subTest(name):
-                self.assertEqual(self.own({SIGNIN_URL: form}).outcome, SIGNED_IN)
+                self.assertEqual(self.own({SIGNIN_URL: (form, ACCOUNT)}).outcome, SIGNED_IN)
                 self.assertEqual(self.seen, [])
                 self.assertEqual((self.tools[0], self.tools[-1]), ("signin_open", "signin_look"))
                 self.assertEqual(self.everything_sent().count(MARKER), 1)
 
-    def test_ci_a_site_that_asks_for_a_code_shows_the_person_that_very_page(self):
+    def test_from_the_front_door_the_sites_own_sign_in_control_is_followed(self):
+        signed_in_front = HEADER.replace("Sign in", "Hello, Ada")
+        by_script = HEADER.replace('<a href="/login">Sign in</a>', """<button onclick="location.href='/login'">Log in</button>""")
+        for name, front in (("a link", HEADER), ("a button", by_script)):
+            for start in (FRONT, f"https://{HOST}/an-old-page"):  # the old page answers 404
+                with self.subTest(name, start=start):
+                    result = self.own({FRONT: (front, signed_in_front), SIGNIN_URL: ONE_STEP}, start=start)
+                    self.assertEqual((result.outcome, self.seen), (SIGNED_IN, []))
+                    self.assertIn("signin_follow", self.tools)
+                    self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_a_site_that_signs_in_on_another_host_of_its_domain_gets_the_login_there(self):
+        there = f"https://id.{HOST}/login"
+        front = HEADER.replace("/login", there)
+        result = self.own({FRONT: (front, ACCOUNT), there: ONE_STEP, f"https://id.{HOST}/done": ACCOUNT}, start=FRONT)
+        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, []))
+        self.assertIn(MARKER, self.posted(f"id.{HOST}"))
+
+    def test_a_login_is_never_typed_off_its_domain(self):
+        for there in (f"https://{OTHER}/login", f"https://not{HOST}/login", f"http://{HOST}/login", f"https://{HOST}:8443/login"):
+            with self.subTest(there=there):
+                self.own({FRONT: HEADER.replace("/login", there), there: ONE_STEP}, start=FRONT)
+                self.assert_nothing_typed()
+
+    def test_a_page_that_leaves_a_doubt_gets_nothing_typed(self):
+        sign_up = ONE_STEP.replace("<button>Go", "<button>Create account")
+        for name, body in (
+            ("a newsletter alone", NEWSLETTER),
+            ("a form to sign up", sign_up),
+            ("a new password", ONE_STEP.replace('type="password"', 'type="password" autocomplete="new-password"')),
+            ("a name, an address and a password", ONE_STEP.replace('<input type="email"', '<input name="first"><input type="email"')),
+            ("two passwords", ONE_STEP.replace('name="pw">', 'name="pw"><input type="password" name="again">')),
+            ("two fields for a name", '<input name="user"><input name="email" type="email">'),
+            ("another service only", '<a href="/go">Sign in with Google</a>'),
+            ("a page about signing in", '<a href="/go">Sign in &amp; security</a><a href="/go">Login history</a>'),
+        ):  # fmt: skip
+            with self.subTest(name):
+                self.own({SIGNIN_URL: body, FRONT: "<h1>Shop</h1>"})
+                self.assert_nothing_typed()
+                self.assertNotIn("/go", self.everything_sent())
+
+    def test_a_front_door_with_a_field_for_an_address_gets_none(self):
+        """An address alone could be a newsletter's, whatever the field is called."""
+        lone = '<form action="/subscribe" method="post"><input type="email" name="user-email"><button>Go</button></form>'
+        self.own({FRONT: lone}, start=FRONT)
+        self.assert_nothing_typed()
+
+    def test_a_site_that_never_asked_for_a_sign_in_cannot_confirm_one(self):
+        result = self.own({FRONT: "<h1>Bienvenue</h1>"}, start=FRONT, person=lambda page: page.goto(CHECK_URL))
+        self.assertEqual((result.outcome, self.check), ("user_signin_not_confirmed", "never_asked"))
+
+    def test_with_no_login_the_person_does_it_all_and_the_site_says_whether_they_did(self):
+        def signs_in(page):
+            self.steps.append("/done")
+
+        front = (HEADER, HEADER.replace("Sign in", "Hello, Ada"))
+        result = self.own({FRONT: front, SIGNIN_URL: ONE_STEP}, start=FRONT, login=None, person=signs_in)
+        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, [SIGNIN_URL]))
+        self.assertEqual(self.tools, ["signin_open", "signin_follow", "signin_by_person", "signin_check"])
+        self.assertEqual([text for _, _, text in self.requests if text], [])  # nothing was sent
+        result = self.own({FRONT: front, SIGNIN_URL: ONE_STEP}, start=FRONT, login=None)
+        self.assertEqual((result.outcome, self.check), ("user_signin_not_confirmed", "login_form"))
+
+    def test_a_site_that_asks_for_a_code_shows_the_person_that_very_page(self):
         code = '<form action="/code" method="post"><input name="otp" autocomplete="one-time-code"><button>Go</button></form>'
         result = self.own(
-            {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": code, f"https://{HOST}/code": ACCOUNT}, code=True,
+            {SIGNIN_URL: (ONE_STEP, ACCOUNT), f"https://{HOST}/done": code, f"https://{HOST}/code": ACCOUNT}, code=True,
             person=lambda page: (page.fill("input", "123456"), page.click("button"), page.wait_for_url("**/code")),
         )  # fmt: skip
         self.assertEqual(result.outcome, SIGNED_IN)
@@ -601,22 +652,22 @@ class OwnLoginTest(BrowserCase):
         self.assertEqual(self.steps, ["/done", "/code"])
         self.assertEqual(self.everything_sent().count(MARKER), 1)
 
-    def test_ci_a_mailed_code_is_typed_and_sent_once_after_the_login(self):
+    def test_a_mailed_code_is_typed_and_sent_once_after_the_login(self):
         code = f'<form action="/code" method="post">{CODE_FIELD}<button>Go</button></form>'
-        pages = {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": code, f"https://{HOST}/code": ACCOUNT}
+        pages = {SIGNIN_URL: (ONE_STEP, ACCOUNT), f"https://{HOST}/done": code, f"https://{HOST}/code": ACCOUNT}
         mails = iter([None, CODE])  # it takes a moment to arrive
         result = self.own(pages, code=True, mail=lambda host: next(mails, None))
         self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done", "/code"]))
         self.assertEqual(self.everything_sent().count(CODE), 1)
         # No mail in time: nothing is typed, and the person has the page that asks.
-        result = self.own(pages, code=True, mail=lambda host: None)
+        self.own(pages, code=True, mail=lambda host: None)
         self.assertEqual((self.seen, self.steps), ([f"https://{HOST}/done"], ["/done"]))
         # A code the site does not take is not followed by a second.
         pages[f"https://{HOST}/code"] = code
-        result = self.own(pages, takes=False, code=True, mail=lambda host: CODE)
+        self.own(pages, takes=False, code=True, mail=lambda host: CODE)
         self.assertEqual((self.seen, self.steps), ([f"https://{HOST}/code"], ["/done", "/code"]))
 
-    def test_ci_the_look_carries_personas_name_where_a_site_asks_for_it(self):
+    def test_the_look_carries_personas_name_where_a_site_asks_for_it(self):
         """The look's own tab is named, so the name stays when the site moves that tab on.
         The page says it itself: what a routed request carries is not shown to a test."""
         named: list[str] = []
@@ -628,46 +679,41 @@ class OwnLoginTest(BrowserCase):
             real(route, request)
 
         moves = f"<script>location.href = 'https://{HOST}/again?' + encodeURIComponent(navigator.userAgent);</script>"
-        pages = {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": "<p>ok</p>", f"https://{HOST}/again": ONE_STEP}
+        pages = {SIGNIN_URL: (ONE_STEP, moves), f"https://{HOST}/done": "<p>ok</p>", f"https://{HOST}/again": ONE_STEP}
         with mock.patch("persona.browser.NAMED_TO", (HOST,)), mock.patch.object(self, "answer", answer):
-            with mock.patch(f"{__name__}.ACCOUNT", moves):
-                self.own(pages)
+            self.own(pages)
         self.assertEqual(len(self.seen), 1)  # not signed in there: the person's turn
         self.assertRegex(named[0], r"^Mozilla/5\.0 .* Agent/Persona$")
 
-    def test_ci_a_login_the_site_does_not_take_is_typed_once_and_left_to_the_person(self):
+    def test_a_login_the_site_does_not_take_is_typed_once_and_left_to_the_person(self):
         result = self.own({SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": ONE_STEP}, takes=False)
-        self.assertEqual(result.outcome, "user_signin_not_confirmed")
+        self.assertEqual((result.outcome, self.check), ("user_signin_not_confirmed", "login_form"))
         self.assertEqual(len(self.seen), 1)
         self.assertEqual(self.everything_sent().count(MARKER), 1)
 
-    def test_ci_a_captcha_is_never_answered_by_code(self):
+    def test_a_captcha_is_never_answered_by_code(self):
         self.own({SIGNIN_URL: TWO_STEP.replace("{extra}", CAPTCHA_FRAME)})
         self.assertEqual(len(self.seen), 1)
         self.assertNotIn(MARKER, self.everything_sent())
+        for pages in ({SIGNIN_URL: ONE_STEP + CAPTCHA_FRAME}, {FRONT: HEADER, SIGNIN_URL: ONE_STEP + CAPTCHA_FRAME}):
+            result = self.own(pages, start=next(iter(pages)))
+            self.assertEqual((result.outcome, result.danger_kind, self.seen), ("captcha", "captcha", []))
 
-    def test_ci_a_login_is_typed_only_under_a_domain_it_was_saved_for(self):
-        for domains in ((), ("other.test",), ("op.test",), ("www.shop.test",)):
-            with self.subTest(domains=domains):
-                self.own({SIGNIN_URL: ONE_STEP}, domains=domains)
-                self.assertEqual(len(self.seen), 1)
-                self.assertNotIn(MARKER, self.everything_sent())
-                self.assertNotIn("signin_fill_username", self.tools)
+    def test_a_site_that_blocks_ends_the_pass_and_nobody_is_let_in(self):
+        for status in (403, 429):
+            for address, body in ((SIGNIN_URL, "<h1>No</h1>"), (SIGNIN_URL, ""), (FRONT, "<h1>No</h1>")):
+                self.statuses = {address: status}
+                result = self.own({FRONT: HEADER, address: body}, start=SIGNIN_URL)
+                self.assertEqual((result.outcome, result.danger_kind, self.seen), (f"http_{status}",) * 2 + ([],))
+        real = self.answer  # one that blocks only after the password
 
-    def test_ci_a_login_is_typed_on_the_other_host_a_site_signs_in_on(self):
-        """Prime Video sends a visitor who is not signed in to Amazon, and the login a person
-        saved for Amazon is the one for it."""
-        moves = f"<script>location.href = 'https://{OTHER}/login';</script>"
-        pages = {SIGNIN_URL: moves, f"https://{OTHER}/login": ONE_STEP, f"https://{OTHER}/done": ACCOUNT}
-        result = self.own(pages, domains=(OTHER,), hosts=(HOST, OTHER))
-        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, []))
-        self.assertIn(MARKER, self.posted(OTHER))
-        self.assertNotIn(MARKER, self.posted(HOST))
+        def answer(route, request):
+            self.statuses = {SIGNIN_URL: 403} if self.steps else {}
+            real(route, request)
 
-    def test_ci_a_site_that_blocks_after_the_password_ends_the_pass(self):
-        self.statuses = {CHECK_URL: 403}
-        result = self.own({SIGNIN_URL: ONE_STEP})
-        self.assertEqual((result.outcome, result.danger_kind, self.seen), ("http_403", "http_403", []))
+        with mock.patch.object(self, "answer", answer):
+            result = self.own({SIGNIN_URL: ONE_STEP})
+        self.assertEqual((result.outcome, self.seen, self.everything_sent().count(MARKER)), ("http_403", [], 1))
 
 
 class KeptCookiesTest(BrowserCase):

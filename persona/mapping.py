@@ -5,10 +5,8 @@ into the parts to store. Both scripts/understand_site.py and the dream loop call
 from __future__ import annotations
 
 import re
-import tomllib
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
 from typing import Callable
 
 from persona.config import Config
@@ -16,27 +14,22 @@ from persona.guards import host_of
 from persona.models import Models
 from persona.runner import WorkerRun, run_worker
 from persona.site_record import stamp_site_record, validate_site_record
+from persona.site_sort import is_domain
 from persona.spend import SpendGuard
 
-# The real sites, from the one list they are added to (persona/sites.toml). On each of them
-# a person signs in with a login of their own (steps BS and CI). The welcome opens the
-# site's own sign-in page in its browser, code types the login the person handed over from
-# their password file, and what the site still asks is the person's to answer, but for a
-# code the site mailed. With no login handed over the person does all of it. No login of a
-# machine is read for such a site.
-OWN_SITES: dict[str, dict] = tomllib.loads((Path(__file__).parent / "sites.toml").read_text(encoding="utf-8"))
-
+# The practice sites. Their logins are test accounts a machine holds.
 SITES = {
     "lambdatest-playground": "https://ecommerce-playground.lambdatest.io/",
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
-    # A real site opens on the host its sign-in is checked on and its pages are read on.
-    **{site: f"https://{host_of(entry['check'])}/" for site, entry in OWN_SITES.items()},
 }
 
-# For each real site: its sign-in address, and an address that stays open only for someone
-# who is signed in.
-SIGNIN_PAGES = {site: (entry["signin"], entry["check"]) for site, entry in OWN_SITES.items()}
+
+def own_site(site: str) -> bool:
+    """Whether the key is that of a site out of a person's password file: a domain. Such a
+    site is on no list. It is there because somebody imported a login for it (step CI)."""
+    return site not in SITES and is_domain(site)
+
 
 ROLE = "site_mapper"
 

@@ -9,6 +9,9 @@ the dream is, as times and counts, and the person's traits (a founder's word of 
 December 2026). The model is shown it so that it can say what it is learning. It is
 kept nowhere here either: not stored, not printed, not logged, in no error.
 
+A request can also hold the domains of the sites in a person's password file, to be sorted
+(persona/site_sort.py). It is made and counted like a message, and nothing of it is kept.
+
 The model call is made here, on the pipeline's host, because the private provider's own
 client and the spend guard are here. The chat has a daily cap of its own.
 """
@@ -20,10 +23,11 @@ import hmac
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from persona import site_sort
 from persona.gateway import ModelCallTimeout, ModelCaller
 from persona.models import Model, Models
 from persona.spend import SpendCapReached, SpendGuard
@@ -108,16 +112,6 @@ class Request:
     known: dict | None = None  # what Persona holds on the person, from the backend
 
 
-@dataclass
-class Turn:
-    code: str | None  # None when the call worked, else one of the four chat codes
-    reply: str = ""
-    notes: list[dict] = field(default_factory=list)  # {"text": ..., "sensitive": bool}
-    tokens_in: int = 0
-    tokens_out: int = 0
-    cost_usd: float = 0.0
-
-
 def read_request(raw: bytes, chat_models: tuple[str, ...]) -> Request | None:
     """The request as the chat takes it, or None when it is not one. It never raises."""
     try:
@@ -194,27 +188,21 @@ def read_reply(text: object) -> tuple[str, list[dict]] | None:
     return reply.strip()[:MAX_REPLY_CHARS], notes
 
 
-def chat_turn(guard: SpendGuard, model: Model, caller: ModelCaller, request: Request) -> Turn:
-    """One model call through the spend guard. It never raises: a call that fails comes
-    back with its code."""
-    turn = Turn(None)
+def _ask(
+    guard: SpendGuard, model: Model, caller: ModelCaller, asked: tuple[list[dict], dict, str], read: Callable[[object], Any]
+) -> tuple[str | None, Any]:  # fmt: skip
+    """One model call through the spend guard: None and what `read` made of the reply, or one
+    of the four chat codes. It never raises."""
     try:
-        response: Any = guard.call(model, lambda: caller(model.id, messages_for(request), SCHEMA, SCHEMA_NAME))
-        turn.tokens_in = response.usage.prompt_tokens
-        turn.tokens_out = response.usage.completion_tokens
-        turn.cost_usd = model.cost_usd(turn.tokens_in, turn.tokens_out)
-        read = read_reply(response.choices[0].message.content)
-        if read is None:
-            turn.code = REPLY_NOT_VALID
-        else:
-            turn.reply, turn.notes = read
+        response: Any = guard.call(model, lambda: caller(model.id, *asked))
+        made = read(response.choices[0].message.content)
+        return (REPLY_NOT_VALID if made is None else None), made
     except SpendCapReached:
-        turn.code = CAP_REACHED
+        return CAP_REACHED, None
     except ModelCallTimeout:
-        turn.code = TIMEOUT
+        return TIMEOUT, None
     except Exception:  # the spend file, the provider, or a reply with no text
-        turn.code = CALL_FAILED
-    return turn
+        return CALL_FAILED, None
 
 
 def handle(
@@ -225,20 +213,26 @@ def handle(
     the backend holds the token. Nothing of a message is in an error."""
     if not token or not hmac.compare_digest(token_sent.encode(), token.encode()):
         return 401, {"error": "not allowed"}
-    request = read_request(raw, models.chat_models)
-    if request is None:
+    sites = site_sort.read_request(raw)
+    request = None if sites else read_request(raw, models.chat_models)
+    if not sites and request is None:
         return 400, {"error": "not a chat request"}
-    model = models.models[request.model_id]
+    model = models.models[request.model_id if request else models.chat_models[0]]
     try:
         caller = caller_of(model)
     except Exception:
         return 502, {"error": CALL_FAILED}
-    turn = chat_turn(guard, model, caller, request)
-    if turn.code == CAP_REACHED:
-        return 429, {"error": CAP_REACHED}
-    if turn.code is not None:
-        return 502, {"error": turn.code}
-    return 200, {"reply": turn.reply, "notes": turn.notes, "model": model.id}
+    if sites:
+        asked = (site_sort.messages_for(sites), site_sort.SCHEMA, site_sort.SCHEMA_NAME)
+        code, made = _ask(guard, model, caller, asked, lambda text: site_sort.read_reply(text, sites))
+    else:
+        code, made = _ask(guard, model, caller, (messages_for(request), SCHEMA, SCHEMA_NAME), read_reply)
+    if code is not None:
+        return (429 if code == CAP_REACHED else 502), {"error": code}
+    if sites:
+        return 200, made
+    reply, notes = made
+    return 200, {"reply": reply, "notes": notes, "model": model.id}
 
 
 def asgi_app(after: Callable[[], None] | None = None):
