@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from playwright.sync_api import sync_playwright
 
-from persona.browser import open_page
+from persona.browser import name_itself, open_page
 from persona.page_guard import PageGuardError, page_guard
 
 # Every write the test page makes: the path it asks for and its method.
@@ -54,6 +54,16 @@ setTimeout(() => fetch('/w/late', {{method: 'POST', body: 'x'}}).catch(quiet), 1
 FRAME = """<form id="f" method="post" action="/w/form"><input name="a" value="b"></form>
 <script>document.getElementById('f').submit();</script>"""
 OTHER_FRAME = "<script>fetch('/w/other-origin', {method: 'POST', body: 'x'}).catch(() => {});</script>"
+# Made-up names under Prime Video's and Amazon's own: they lead to the test's server.
+NAMED_HOSTS = "*.primevideo.com"
+NAMED = """<h1>Watch history</h1>
+<iframe src="http://localhost:{port}/n/other-frame"></iframe>
+<iframe src="http://frame.primevideo.com:{port}/n/frame"></iframe>
+<script>
+fetch('http://api.primevideo.com:{port}/n/other-origin').then((r) => r.text()).then((t) => document.title = t);
+fetch('/n/moved');
+new Worker('/n/worker.js');
+</script>"""
 WORKER = "fetch('/w/worker', {method: 'POST', body: 'x'}).catch(() => {});"
 
 
@@ -73,6 +83,7 @@ class Recorder(ThreadingHTTPServer):
 
     def __init__(self):
         self.received: list[tuple[str, str]] = []
+        self.asked: dict[str, tuple] = {}  # path to the user agent and the cookie it came with
         self.lock = threading.Lock()
         super().__init__(("127.0.0.1", 0), Handler)
 
@@ -96,16 +107,24 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         with self.server.lock:
             self.server.received.append((self.command, path))
+            self.server.asked[path] = (self.headers.get("User-Agent", ""), self.headers.get("Cookie"))
         port = self.server.server_address[1]
         pages = {
             "/page": ("text/html", PAGE.format(port=port)),
             "/frame": ("text/html", FRAME),
             "/other-frame": ("text/html", OTHER_FRAME),
             "/worker.js": ("text/javascript", WORKER),
+            "/n/page": ("text/html", NAMED.format(port=port)),
+            "/n/worker.js": ("text/javascript", "fetch('/n/from-worker');"),
         }
         kind, body = pages.get(path, ("text/html", "<p>ok</p>")) if self.command == "GET" else ("text/html", "<p>ok</p>")
         data = body.encode("utf-8")
-        self.send_response(200)
+        self.send_response(302 if path == "/n/moved" else 200)
+        if path == "/n/moved":
+            self.send_header("Location", "/n/landed")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if path == "/n/page":
+            self.send_header("Set-Cookie", "s=made-up")
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -121,7 +140,9 @@ class PageGuardBrowserTest(unittest.TestCase):
         debug_port = free_port()
         try:
             self.chrome = self.playwright.chromium.launch(
-                headless=True, channel="chrome", args=[f"--remote-debugging-port={debug_port}"]
+                headless=True,
+                channel="chrome",
+                args=[f"--remote-debugging-port={debug_port}", f"--host-resolver-rules=MAP {NAMED_HOSTS} 127.0.0.1"],
             )
         except Exception:
             raise unittest.SkipTest("no local Chrome was found") from None
@@ -163,6 +184,37 @@ class PageGuardBrowserTest(unittest.TestCase):
     def address(self, path: str) -> str:
         host = "localhost" if path == OTHER_ORIGIN else "127.0.0.1"
         return f"http://{host}:{self.port}{path}"
+
+    def a_tab(self):
+        """A tab of the browser's own context, from a connection beside the page block's."""
+        return self.playwright.chromium.connect_over_cdp(self.cdp_url).contexts[0].new_page()
+
+    def named_visit(self, page) -> None:
+        """Open the page on Prime Video's made-up host and wait for all it asks for."""
+        page.goto(f"http://www.primevideo.com:{self.port}/n/page")
+        asked = {"/n/page", "/n/other-frame", "/n/frame", "/n/other-origin", "/n/landed", "/n/from-worker"}
+        until = time.monotonic() + 10
+        while not asked <= self.server.paths() and time.monotonic() < until:
+            page.wait_for_timeout(50)
+        self.assertLessEqual(asked, self.server.paths())
+        page.wait_for_function("document.title === '<p>ok</p>'")  # the other origin's answer was readable
+        for path in asked - {"/n/other-frame"}:
+            self.assertRegex(self.server.asked[path][0], r"^Mozilla/5\.0 .* Agent/Persona$", path)
+        self.assertEqual(self.server.asked["/n/landed"][1], "s=made-up")  # the session still goes along
+
+    def test_a_read_of_an_amazon_host_carries_personas_name(self):
+        with page_guard(self.cdp_url) as guard:
+            self.named_visit(self.a_tab())
+            self.assertNotIn("Persona", self.server.asked["/n/other-frame"][0])  # not one of Amazon's hosts
+            self.assertTrue(guard.healthy())
+
+    def test_the_browser_a_person_signs_in_with_carries_it_too(self):
+        page = self.a_tab()
+        name_itself(page, ["www.example.com"])
+        page.goto(f"http://127.0.0.1:{self.port}/plain")
+        self.assertNotIn("Persona", self.server.asked["/plain"][0])
+        name_itself(page, ["www.primevideo.com", "www.amazon.com"])
+        self.named_visit(page)
 
     def test_1_without_the_guard_the_pages_writes_arrive(self):
         self.load_page()

@@ -22,7 +22,7 @@ from typing import Iterator
 from kernel import APIError, Kernel, NotFoundError
 from playwright.sync_api import sync_playwright
 
-from persona.guards import allowed_hosts_ok
+from persona.guards import NAMED_TO, allowed_hosts_ok, covered, with_agent_name
 
 
 # The name of a connection's Kernel profile: fixed by the database when the connection is made.
@@ -403,6 +403,15 @@ def signin_browser(api_key: str, allowed_hosts: list[str], shown: bool = False) 
         yield SigninBrowser(kernel, browser.session_id, browser.cdp_ws_url)
     finally:
         _delete(kernel, browser.session_id)
+
+
+def name_itself(page, hosts: list[str]) -> None:
+    """In the browser a person signs in with, which has no page block to do it: when one of
+    the site's hosts asks software to name itself, every request of the browser names
+    Persona from here on. Call it before the site is opened."""
+    if any(covered(host, list(NAMED_TO)) for host in hosts):
+        named = with_agent_name(page.evaluate("navigator.userAgent"))
+        page.context.set_extra_http_headers({"User-Agent": named})
 
 
 @contextmanager

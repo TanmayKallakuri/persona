@@ -27,7 +27,7 @@ from persona import rules as rules_module
 from persona.models import ModelsError, build_models, load_models
 from persona.page_guard import PageGuardError
 from persona.profile_read import ProfileRead
-from persona.reading import run_reading
+from persona.reading import _in_pairs, run_reading
 from persona.rules import JOB_RULES, MAX_PATTERN_PAGES, RULES, ReaderWalk
 from persona.runner import WorkerRun, worker_environment
 from persona.signin import NOT_SIGNED_IN, SIGNED_IN, SignInResult
@@ -975,6 +975,21 @@ class ModelReadingTest(ReadingCase):
         self.assertEqual([(row["url"], row["allowed"]) for row in rows], [(ORDER_1, True), (ORDER_2, True)])
         self.assertAlmostEqual(self.guard.total_today(), job.counts["cost_usd"])
         self.assertNotIn(SITE_HOST, json.dumps(self.turns))
+
+    def test_every_order_but_the_first_waits_for_the_pause_a_page_load_keeps(self):
+        steps: list = []
+
+        def read(address):
+            steps.append(address)
+            return ProfileRead(SIGNED_IN, "made-up", loaded=True)
+
+        def pause(seconds):
+            time.sleep(0.05)  # the read that was started has said so
+            steps.append(seconds)
+
+        with mock.patch("persona.reading.time", SimpleNamespace(sleep=pause)):
+            list(_in_pairs(read, ["a", "b", "c"]))
+        self.assertEqual(steps, ["a", 7.0, "b", 7.0, "c"])
 
     def test_the_orders_can_be_left_while_a_saved_page_is_still_to_be_read(self):
         # The practice store has a saved page, so its orders are never all that is left.

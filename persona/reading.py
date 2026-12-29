@@ -246,10 +246,12 @@ class ModelReader(ReaderPages):
 
 
 def _in_pairs(read: Callable[[str], ProfileRead], addresses: list[str]) -> Iterator[tuple[str, ProfileRead]]:
-    """Read the addresses two at a time. The second of a pair starts after the pause every
+    """Read the addresses two at a time. Each read but the first starts after the pause every
     page load keeps, and nothing more is started once a read has failed."""
     with ThreadPoolExecutor(max_workers=2) as pool:
         for start in range(0, len(addresses), 2):
+            if start:
+                time.sleep(MIN_SECONDS_BETWEEN_LOADS)
             pair = addresses[start : start + 2]
             reads = [pool.submit(read, pair[0])]
             if len(pair) == 2:
