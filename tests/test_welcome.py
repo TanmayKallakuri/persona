@@ -16,6 +16,7 @@ from persona.browser import BrowserConnectError, BrowserNotRestricted, SessionNo
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
+from persona.mapping import SITES
 from persona.signin import SIGNED_IN, SignInResult
 from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, _of_site, run_welcome
 
@@ -137,6 +138,8 @@ class WelcomeCase(unittest.TestCase):
         self.signed = SignInResult(SIGNED_IN, rows())
         self.asks_for_code = False  # whether the made-up sign-in meets a code step
         self.taken = None
+        self.given: str | None = GIVEN  # the code the user typed into the app
+        self.mail_code = None  # what looks for a code the site mailed
         self.tab = FakeTab(self)
         self.open_reply: tuple[int, dict] = (200, {
             "connection_id": CONNECTION, "site": SITE, "profile_name": PROFILE,
@@ -209,7 +212,7 @@ class WelcomeCase(unittest.TestCase):
         if body["op"] in ("signin_code_want", "signin_code_take", "signin_code_close"):
             # Asked by the sign-in, for the welcome's own connection and nobody else's.
             self.assertEqual(body, {"op": body["op"], "connection_id": CONNECTION})
-            replies = {"signin_code_want": {"wanted": True}, "signin_code_take": {"code": GIVEN}, "signin_code_close": {"closed": True}}
+            replies = {"signin_code_want": {"wanted": True}, "signin_code_take": {"code": self.given}, "signin_code_close": {"closed": True}}
             return 200, json.dumps(replies[body["op"]])
         if body["op"] == "connection_account_name":
             # Only after the session is kept and recorded, and with the name the page showed.
@@ -332,7 +335,7 @@ class WelcomeCase(unittest.TestCase):
             CONFIG, self.store, self.logins if logins is None else logins, USER, SITE,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
             out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
-            person_signin=self.person_signin,
+            person_signin=self.person_signin, mail_code=self.mail_code,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -1162,6 +1165,11 @@ class Capture(io.StringIO):
 
 
 class WelcomeScriptTest(WelcomeCase):
+    def for_welcome(self, config, user, address):
+        self.assertEqual((config, user, address, self.calls), (CONFIG, USER, SITES[SITE], []))  # before the sign-in
+        self.looks: list[str] = []
+        return lambda host: self.looks.append(host) or "554433"
+
     def main(self, *arguments: str) -> tuple[int, str]:
         printed = Capture()
         with (
@@ -1171,11 +1179,12 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None, mail_code=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
-                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim,
+                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code,
                 ),
             ),
+            mock.patch.object(welcome_script, "for_welcome", self.for_welcome),
             contextlib.redirect_stdout(printed),
             contextlib.redirect_stderr(printed),
         ):
@@ -1195,6 +1204,15 @@ class WelcomeScriptTest(WelcomeCase):
             [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in", "Account name: not read"],
         )
         self.assertEqual(self.kept, [PROFILE])
+
+    def test_a_mailed_code_is_looked_for_only_when_the_site_asks_and_is_never_printed(self):
+        self.main("--user", USER, "--site", SITE)
+        self.assertEqual(self.looks, [])
+        self.setUp()
+        self.asks_for_code, self.given = True, None
+        _, text = self.main("--user", USER, "--site", SITE)
+        self.assertEqual((self.taken, self.looks), ("554433", [SITE_HOST]))
+        self.assertNotIn("554433", text + json.dumps(self.calls))
 
     def test_a_user_that_is_no_uuid_and_an_unknown_site_are_refused(self):
         for arguments in (("--user", "someone", "--site", SITE), ("--user", USER, "--site", "amazon")):

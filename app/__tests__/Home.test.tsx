@@ -616,7 +616,7 @@ test('a waiting sign-in page is opened with a tap, can be opened again, and ends
   await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
   expect(screen.getByText('Sign in to eBay')).toBeOnTheScreen();
   expect(screen.getByText('Waiting for you to sign in to eBay. Use the button above.')).toBeOnTheScreen();
-  expect(screen.getByText(/Persona types nothing there and keeps no password\./)).toBeOnTheScreen();
+  expect(screen.getByText(/Persona types nothing else there and keeps no password\./)).toBeOnTheScreen();
   // Nobody asked for this sign-in on this screen: the page does not open by itself.
   expect(signIn).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: "I'm signed in" })).toBeNull();

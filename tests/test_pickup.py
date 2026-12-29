@@ -1142,7 +1142,7 @@ class WelcomeScriptTest(unittest.TestCase):
         self.ran: list[dict] = []
 
     def main(self, *arguments: str, environ=None, keyring="the keyring") -> int:
-        def run_welcome(config, store, logins, user, site, claim=None):
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({

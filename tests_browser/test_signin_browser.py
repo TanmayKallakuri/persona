@@ -488,6 +488,57 @@ class PersonSignInBrowserTest(BrowserCase):
         result = self.person({SIGNIN_URL: ONE_STEP, CHECK_URL: moves_back})
         self.assertEqual(result.outcome, "user_signin_not_confirmed")
 
+    def mailed(self, body, code=CODE, hosts=None, meanwhile=None):
+        """The person's page shows `body`. Returns what stands in its first field when they
+        come back, the trace row, and the hosts the mail was looked in for."""
+        page = self.open({SIGNIN_URL: body})
+        asked: list[str] = []
+        stood: list[str] = []
+
+        def look(host):
+            asked.append(host)
+            if meanwhile:
+                page.evaluate(meanwhile)
+            return code
+
+        def done():
+            if len(asked) < 2 and len(stood) < 4:
+                stood.append(page.locator("input").first.input_value())
+                return False
+            return True
+
+        door = signin.ViewDoor(open=lambda: None, done=done, close=lambda: None, code=look)
+        with mock.patch.object(signin, "VIEW_ASK_MS", 100), mock.patch.object(signin, "SETTLE_PAUSE_MS", 100):
+            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, hosts)
+        self.assertNotIn(CODE, repr(result))
+        self.assertNotIn(CODE, self.everything_sent())  # nothing is pressed: nothing is sent
+        return stood[-1], result.steps[1]["args_redacted"], asked
+
+    def test_a_mailed_code_is_put_into_the_empty_code_field_once_and_not_sent(self):
+        heard = "<p id=heard></p><script>document.querySelector('input').addEventListener('input', (e) => { document.getElementById('heard').textContent += e.target.value; });</script>"
+        stands, noted, asked = self.mailed(f"<form>{CODE_FIELD}<button>Continue</button></form>{heard}")
+        self.assertEqual((stands, noted, asked), (CODE, {"code": "from_mail"}, [HOST]))
+
+    def test_no_mail_is_looked_in_unless_the_page_waits_for_one_code(self):
+        for body in (
+            ONE_STEP, CODE_FIELD + '<input type="password" name="p">', CODE_FIELD.replace("<input", '<input value="48"'),
+            '<input name="promoCode">', '<input name="otp"><input name="otp2">',
+        ):  # fmt: skip
+            stands, noted, asked = self.mailed(body)
+            self.assertNotEqual(stands, CODE, body)
+            self.assertEqual((noted, asked), ({}, []), body)
+
+    def test_a_field_the_person_filled_and_a_page_that_moved_on_get_no_code(self):
+        for meanwhile in ("document.querySelector('input').value = '77'", "document.body.innerHTML = '<input name=search>'"):
+            stands, noted, asked = self.mailed(CODE_FIELD, meanwhile=meanwhile)
+            self.assertNotEqual(stands, CODE, meanwhile)
+            self.assertEqual((noted, asked), ({}, [HOST]), meanwhile)
+
+    def test_what_is_no_code_is_not_typed(self):
+        for code in (None, "12", "abc123", 482913):
+            stands, noted, _ = self.mailed(CODE_FIELD, code=code)
+            self.assertEqual((stands, noted), ("", {}), code)
+
     def test_bs_a_blocked_sign_in_page_is_never_shown_to_anyone(self):
         self.statuses = {SIGNIN_URL: 403}
         page = self.open({SIGNIN_URL: ONE_STEP})
