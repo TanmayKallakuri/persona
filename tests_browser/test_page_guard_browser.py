@@ -119,9 +119,10 @@ class Handler(BaseHTTPRequestHandler):
         }
         kind, body = pages.get(path, ("text/html", "<p>ok</p>")) if self.command == "GET" else ("text/html", "<p>ok</p>")
         data = body.encode("utf-8")
-        self.send_response(302 if path == "/n/moved" else 200)
-        if path == "/n/moved":
-            self.send_header("Location", "/n/landed")
+        moves = {"/n/moved": "/n/landed", "/n/start": f"http://www.primevideo.com:{port}/n/page"}
+        self.send_response(302 if path in moves else 200)
+        if path in moves:
+            self.send_header("Location", moves[path])
         self.send_header("Access-Control-Allow-Origin", "*")
         if path == "/n/page":
             self.send_header("Set-Cookie", "s=made-up")
@@ -190,9 +191,10 @@ class PageGuardBrowserTest(unittest.TestCase):
         return self.playwright.chromium.connect_over_cdp(self.cdp_url).contexts[0].new_page()
 
     def named_visit(self, page) -> None:
-        """Open the page on Prime Video's made-up host and wait for all it asks for."""
-        page.goto(f"http://www.primevideo.com:{self.port}/n/page")
-        asked = {"/n/page", "/n/other-frame", "/n/frame", "/n/other-origin", "/n/landed", "/n/from-worker"}
+        """Open an address on Prime Video's made-up host that moves on to the page on another,
+        and wait for all the page asks for."""
+        page.goto(f"http://start.primevideo.com:{self.port}/n/start")
+        asked = {"/n/start", "/n/page", "/n/other-frame", "/n/frame", "/n/other-origin", "/n/landed", "/n/from-worker"}
         until = time.monotonic() + 10
         while not asked <= self.server.paths() and time.monotonic() < until:
             page.wait_for_timeout(50)
