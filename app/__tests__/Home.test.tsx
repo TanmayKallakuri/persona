@@ -623,7 +623,7 @@ test('a waiting sign-in page is opened with a tap, can be opened again, and ends
   expect(signIn).toHaveBeenCalledWith('ebay');
   // The page is closed, for a code perhaps: the sign-in still waits, and it opens again.
   expect(door.signinDone).not.toHaveBeenCalled();
-  await fireEvent.press(screen.getByRole('button', { name: 'Open eBay' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Open eBay again' }));
   expect(signIn).toHaveBeenCalledTimes(2);
   expect(door.signinDone).not.toHaveBeenCalled();
   // Only the user's word ends it: the card is gone and the site is being checked.
@@ -650,7 +650,7 @@ test('the page of a sign-in the user has just asked for opens by itself once it 
   await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
   expect(signIn).not.toHaveBeenCalled(); // not ready yet
   // How to type there is said before the page opens: it covers the screen then.
-  expect(screen.getByText(/^If eBay's own sign-in page opens, sign in there\. To type there, tap a field/)).toBeOnTheScreen();
+  expect(screen.getByText(/^If eBay's own sign-in page opens, sign in there\. If the keyboard does not come up/)).toBeOnTheScreen();
   door.state.mockResolvedValue(ready);
   await act(async () => {
     await jest.advanceTimersByTimeAsync(5_000);

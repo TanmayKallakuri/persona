@@ -260,9 +260,9 @@ export function pagesWaiting(sites: Site[]): Site[] {
   return sites.filter((site) => site.viewWanted && site.status === 'new' && !site.paused);
 }
 
-/** The page is a picture of a browser: on an iPhone a tap on a field does not bring up the
- * keyboard. The page's own small button does, and not always at the first tap. */
-const TYPING = 'To type there, tap a field, then the small grey keyboard icon at the left edge. Tap it again if no keyboard opens.';
+/** The page is a picture of a browser. In the simulator the phone's keyboard never came up
+ * when it was opened for the first time, and always did once it was opened again. */
+const TYPING = 'If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost.';
 
 /** What is said while the page is on its way: it opens by itself, so before it does. */
 export function pageComingLine(site: Site): string {
@@ -274,7 +274,7 @@ export function pageLines(site: Site): { title: string; detail: string; button: 
   const name = siteName(site.site);
   return {
     title: `Sign in to ${name}`,
-    detail: `${name}'s own sign-in page waits for you for seven minutes. ${TYPING} You can close the page to get a code and open it again. When ${name} shows you signed in, close it and tap "I'm signed in". Persona types nothing there and keeps no password.`,
+    detail: `${name}'s own sign-in page waits for you for seven minutes. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". Persona types nothing there and keeps no password.`,
     button: `Open ${name}`,
   };
 }

@@ -266,7 +266,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
                     <Text style={styles.dim}>{lines.detail}</Text>
                   </View>
                   <Button
-                    label={lines.button}
+                    label={opened === site.site ? `${lines.button} again` : lines.button}
                     onPress={() => openPage(site)}
                     busy={busy === `page:${site.site}`}
                     disabled={busy !== null}
