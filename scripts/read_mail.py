@@ -2,8 +2,9 @@
 
     python scripts/read_mail.py --user <uuid> [--limit 150]
 
-Gmail marks which mails are purchases. This opens the newest of them, shows each to the
-extractor (the private model set in models.toml) and stores what was bought as events.
+Gmail marks which mails are purchases. This opens the newest of the last year's that were
+not read before, up to the limit, shows each to the extractor (the private model set in
+models.toml) and stores what was bought as events. The next run goes on with the older ones.
 It prints counts and what the run cost. It never prints a mail, a token or a key.
 
 A mail is shown to the extractor once (step BN). The backend keeps the ids of the mails
@@ -21,7 +22,7 @@ from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.gateway import caller_for
 from persona.google_read import google_url
-from persona.mail import DEFAULT_LIMIT, MailError, MailRun, read_purchases
+from persona.mail import DEFAULT_LIMIT, KINDS, MailError, MailRun, read_purchases
 from persona.models import ModelsError, load_models
 from persona.spend import SpendGuard
 
@@ -89,8 +90,12 @@ def main(argv: list[str] | None = None, read=read_purchases, out=print, config=N
         out(f"The mail was not read: {error.reason} ({error.status}).")
         return 1
     out(f"Mail read with {model.id}: {run.listed} purchase mails listed, {run.known} read before and not opened, {run.opened} read.")
+    if run.waiting:
+        out(f"{run.waiting} older mails are left for the next runs.")
     out(f"Not shown to the model: {run.sign_in} about signing in, {run.unreadable} that could not be read.")
     out(f"{run.with_items} mails held something bought: {run.items_kept} items kept, {run.items_dropped} dropped because the mail does not show them word for word.")
+    if run.kinds:
+        out("Of those mails: " + ", ".join(f"{kind} {run.kinds.get(kind, 0)}" for kind in KINDS) + ".")
     out(f"{run.events_new} new events stored. Model calls that failed: {run.failed_calls}. Mails not stored: {run.not_stored}.")
     out(f"Cost of this run: ${run.cost_usd:.2f}.")
     if run.cap_reached:
