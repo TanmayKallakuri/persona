@@ -8,6 +8,7 @@ import io
 import json
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -174,9 +175,11 @@ class ScriptCase(unittest.TestCase):
         self.joining: list[tuple] = []
         self.roles: list[tuple] = []
         self.caps: list[float] = []
-        self.limits: list[int] = []
+        self.limits: set[int] = set()  # the seconds a label call was given
+        self.join_limits: set[int] = set()
 
-        def caller(model_id, messages, schema, schema_name):
+        def caller(seconds, model_id, messages, schema, schema_name):
+            (self.join_limits if schema_name == JOIN_SCHEMA_NAME else self.limits).add(seconds)
             if schema_name == JOIN_SCHEMA_NAME:
                 self.joining.append((model_id, messages))
                 content = interests if isinstance(interests, (str, BaseException)) else json.dumps({"interests": list(interests)})
@@ -202,7 +205,7 @@ class ScriptCase(unittest.TestCase):
         with (
             mock.patch.object(script, "load_config", lambda: config),
             mock.patch.object(script, "load_models", lambda: Models(self.roles)),
-            mock.patch.object(script, "caller_for", lambda provider, config, seconds: self.limits.append(seconds) or caller),
+            mock.patch.object(script, "caller_for", lambda provider, config, seconds: partial(caller, seconds)),
             mock.patch.object(script, "PersonaStore", lambda url, token: store),
             mock.patch.object(script, "SpendGuard", guard),
             contextlib.redirect_stdout(out),
@@ -342,6 +345,31 @@ class TraitsScriptTest(ScriptCase):
             store.calls[1][4], [{"id": "id-20", "state": "labelled", "subject": "camping lanterns", "brand": "zorblat"}]
         )
         self.assertIn("Labelled now: 1 in 1 calls, sensitive: 0, not labelled: 0", printed)
+
+    def test_what_the_person_did_is_joined_with_what_they_bought_and_only_counts_are_printed(self):
+        items = [
+            {"id": "id-0", "kind": "purchased", "words": "zorblat mat", "month": "2026-01", "slot": None, "sitting": None, "label": None},
+            {"id": "id-1", "kind": "calendar", "words": "zorblat class", "month": "2026-02", "slot": None, "sitting": None, "label": None},
+            {"id": "id-2", "kind": "calendar", "words": "zorblat class", "month": "2026-03", "slot": None, "sitting": None, "label": None},
+            {"id": "id-3", "kind": "calendar", "words": "quibblex", "month": "2026-03", "slot": None, "sitting": None, "label": None},
+        ]
+        subjects = ["camping mats", "camping", "camping", "no topic"]
+        store = FakeStore(searches=items)
+        code, printed = self.run_script(
+            store,
+            answer=json.dumps({"labels": [{"i": i, "subject": s, "brand": None, "sensitive": False} for i, s in enumerate(subjects)]}),
+            interests=[{"interest": "camping", "subjects": ["camping", "camping mats"], "sensitive": False}],
+        )
+        self.assertEqual(code, 0)
+        ((_, messages),) = self.joining
+        self.assertNotIn("no topic", messages[-1]["content"])
+        (publish,) = [call for call in store.calls if call[0] == "publish"]
+        (trait,) = publish[-1]
+        self.assertEqual((trait["name"], sorted(trait["evidence"])), ("interest:camping", ["id-0", "id-1", "id-2"]))
+        self.assertIn("Of the 3, from the calendar: 3\n", printed)
+        self.assertIn("Interests with the calendar behind them: 1, 1 of them with something else too\n", printed)
+        for word in NEVER_PRINTED:
+            self.assertNotIn(word, printed)
 
     def test_the_role_used_is_trait_maker(self):
         self.run_script(FakeStore())
@@ -516,6 +544,14 @@ class TraitsScriptTest(ScriptCase):
         self.assertGreater(limit, MODEL_CALL_TIMEOUT_SECONDS)
         (seconds,) = [seconds for name, _, _, _, seconds in READS if name == "traits"]
         self.assertLess(3 * limit, seconds)
+
+    def test_the_joining_call_has_longer_and_fits_beside_two_label_calls_at_their_limit(self):
+        # The first read of a calendar brings many more subjects than any run before it.
+        self.run_script(FakeStore(searches=[*many(3), {**many(1, words="desk")[0], "id": "id-9"}]))
+        (limit,), (joining,) = self.limits, self.join_limits
+        self.assertGreater(joining, limit)
+        (seconds,) = [seconds for name, _, _, _, seconds in READS if name == "traits"]
+        self.assertLess(2 * limit + joining, seconds)
 
     def test_a_failed_third_chunk_leaves_two_labels_calls_made_and_no_publish(self):
         for failure, label_code in (
