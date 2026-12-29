@@ -1,4 +1,4 @@
-/** The app's door: the twelve backend functions a signed-in user may call, and the chat.
+/** The app's door: the fourteen backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
@@ -18,7 +18,7 @@ export type SiteStatus =
 export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
-export type ReadName = 'calendar' | 'mail' | 'bank' | 'traits';
+export type ReadName = 'calendar' | 'mail' | 'bank' | 'github' | 'traits';
 export type ReadState = 'waiting' | 'running' | 'done' | 'failed' | 'skipped';
 export type DreamRead = { name: ReadName; state: ReadState };
 /** What a dream brought in, as numbers. Null: that read did not happen in this dream. */
@@ -26,6 +26,8 @@ export type DreamKept = {
   calendarEvents: number | null;
   mailPurchases: number;
   bankPurchases: number;
+  /** Missing from a backend that does not read GitHub yet. */
+  githubItems?: number;
   siteItems: number;
   traits: number | null;
 };
@@ -54,8 +56,13 @@ export type Google = { status: GoogleStatus; email: string | null };
  * one, and the name Plaid gives it. Never a token and nothing of an account. */
 export type BankStatus = 'not_connected' | 'connected' | 'unknown';
 export type Bank = { status: BankStatus; name: string | null };
-/** `testing`: the backend says this is a test account, one a founder marked. It may skip a dream. */
-export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank; testing?: boolean };
+/** The user's GitHub account: its status and the name it signs in with. Never a token.
+ * `needs_sign_in`: GitHub no longer takes what Persona holds, and the user connects again. */
+export type GithubStatus = GoogleStatus;
+export type Github = { status: GithubStatus; login: string | null };
+/** `testing`: the backend says this is a test account, one a founder marked. It may skip a dream.
+ * `github`: missing from a backend that does not know GitHub yet, and then the app offers none. */
+export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank; github?: Github; testing?: boolean };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -65,6 +72,7 @@ export type DoorCode =
   | 'dream_needs_google'
   | 'google_failed'
   | 'bank_failed'
+  | 'github_failed'
   | 'no_dream_yet'
   | 'chat_cap_reached'
   | 'chat_failed'
@@ -80,7 +88,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -104,12 +112,17 @@ const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const GOOGLE_STATUSES: readonly string[] = ['not_connected', 'connected', 'needs_sign_in'];
-/** A state of a Google sign-in or of a bank's try, and the link code that ends one: 64 hex characters. */
+/** A state of a Google or GitHub sign-in or of a bank's try, and the link code that ends one: 64 hex characters. */
 const HEX64 = /^[0-9a-f]{64}$/;
 /** Where Google's sign-in comes back to: the app's own address, never a web page. */
 export const RETURN_TO = /^(persona:\/\/google|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/google)$/;
 /** Where Plaid's page comes back to: the app's own address, never a web page. */
 export const BANK_RETURN_TO = /^(persona:\/\/bank|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/bank)$/;
+/** Where GitHub's sign-in comes back to: the app's own address, never a web page. */
+export const GITHUB_RETURN_TO = /^(persona:\/\/github|exp:\/\/(127\.0\.0\.1|localhost):[0-9]{2,5}\/--\/github)$/;
+/** A GitHub account's name: letters, digits and single hyphens, 39 at most. An account a
+ * company made may have an underscore. */
+const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 /** The address of a site's sign-in page as the backend hands it out: https, one line. */
 const PAGE_ADDRESS = /^https:\/\/[^\s]{1,1990}$/;
@@ -198,7 +211,18 @@ function bankOf(value: unknown): Bank {
   };
 }
 
-const READ_NAMES: readonly string[] = ['calendar', 'mail', 'bank', 'traits'];
+/** What the backend says about GitHub. A reply without it is from a backend that does not
+ * know GitHub yet: there is nothing to say or to offer. */
+function githubOf(value: unknown): Github | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { status, login } = value as Record<string, unknown>;
+  return {
+    status: typeof status === 'string' && GOOGLE_STATUSES.includes(status) ? (status as GithubStatus) : 'unknown',
+    login: typeof login === 'string' && GITHUB_LOGIN.test(login) ? login : null,
+  };
+}
+
+const READ_NAMES: readonly string[] = ['calendar', 'mail', 'bank', 'github', 'traits'];
 const READ_STATES: readonly string[] = ['waiting', 'running', 'done', 'failed', 'skipped'];
 
 /** The reads of a dream. One the app does not know, by its name or its state, is left out. */
@@ -228,6 +252,7 @@ function keptOf(value: unknown): DreamKept | null {
     calendarEvents: countOrNull(kept.calendar_events),
     mailPurchases: count(kept.mail_purchases),
     bankPurchases: count(kept.bank_purchases),
+    ...(kept.github_items === undefined ? {} : { githubItems: count(kept.github_items) }),
     siteItems: count(kept.site_items),
     traits: countOrNull(kept.traits),
   };
@@ -239,7 +264,7 @@ export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown; testing?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown; github?: unknown; testing?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
@@ -267,7 +292,12 @@ export function parseState(value: unknown): State {
       kept: keptOf(d.kept),
     };
   }
-  return { sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank), testing: reply.testing === true };
+  const github = githubOf(reply.github);
+  return {
+    sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank),
+    ...(github ? { github } : {}),
+    testing: reply.testing === true,
+  };
 }
 
 export type Door = {
@@ -298,6 +328,12 @@ export type Door = {
   /** End a try with the link code the browser came back with. True: the bank is
    * connected. One try: a wrong code ends it. */
   bankFinish(code: string): Promise<boolean>;
+  /** Begin a GitHub sign-in. Gives the state that names it: the app opens the backend's
+   * start address with it. `returnTo` is where the browser comes back to. */
+  githubBegin(returnTo: string): Promise<string>;
+  /** End a GitHub sign-in with the link code the browser came back with. True: the
+   * account is connected. One try: a wrong code ends the sign-in. */
+  githubFinish(code: string): Promise<boolean>;
   /** Say one thing in the chat and get the answer. `history` is the conversation so far,
    * oldest first: the last twenty lines go with the message. */
   chat(message: string, history: ChatTurn[], model?: string): Promise<ChatReply>;
@@ -375,6 +411,19 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       // Checked here, so that something that is no link code is never sent: one try is all a bank has.
       if (!HEX64.test(code)) return false;
       const reply = await call('app_plaid_finish', { p_code: code });
+      return typeof reply === 'object' && reply !== null && (reply as { connected?: unknown }).connected === true;
+    },
+    async githubBegin(returnTo) {
+      if (!GITHUB_RETURN_TO.test(returnTo)) throw new DoorError('github_failed');
+      const reply = await call('app_github_begin', { p_return_to: returnTo });
+      const state = typeof reply === 'object' && reply !== null ? (reply as { state?: unknown }).state : null;
+      if (typeof state !== 'string' || !HEX64.test(state)) throw new DoorError('github_failed');
+      return state;
+    },
+    async githubFinish(code) {
+      // Checked here, so that something that is no link code is never sent: one try is all a sign-in has.
+      if (!HEX64.test(code)) return false;
+      const reply = await call('app_github_finish', { p_code: code });
       return typeof reply === 'object' && reply !== null && (reply as { connected?: unknown }).connected === true;
     },
     async chat(message, history, model) {

@@ -7,7 +7,7 @@ import { Orb } from '../Orb';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import {
-  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
+  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
@@ -17,7 +17,7 @@ const WATCH_MS = 30_000; // how often the state is read again while a dream runs
 // and the user has three minutes to give it.
 const SIGNIN_WATCH_MS = 5_000;
 
-export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, signInOnSite }: {
+export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, connectGithub, signInOnSite }: {
   door: Door;
   onSessionEnded: () => void;
   /** Told each time a dream is seen running. The chat comes with it. */
@@ -27,6 +27,9 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   /** One try at connecting a bank on Plaid's page, from the tap to the closed browser.
    * Gives the state the backend tells then. */
   connectBank: () => Promise<State>;
+  /** One GitHub sign-in in the system browser, from the tap to its end. Gives the state the
+   * backend tells then. Without it GitHub is not offered. */
+  connectGithub?: () => Promise<State>;
   /** A site's own sign-in page, from its opening until the user closes it. Gives the state
    * the backend tells then. Without it no such page is offered. */
   signInOnSite?: (site: string) => Promise<State>;
@@ -35,7 +38,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const [problem, setProblem] = useState<string | null>(null);
   // The bar floats over the foot of the screen: the last line stops above it.
   const foot = { paddingBottom: useBar().room };
-  // What is being done: a site key, 'dream', 'google', 'bank' or 'refresh'. The first read starts with the screen.
+  // What is being done: a site key, 'dream', 'google', 'bank', 'github' or 'refresh'. The first read starts with the screen.
   const [busy, setBusy] = useState<string | null>('refresh');
   // What the user has typed into a site's code box. It is on the screen and nowhere else.
   const [typed, setTyped] = useState<Record<string, string>>({});
@@ -200,6 +203,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
     });
   // A user who closed Plaid's page without connecting is told nothing: they know.
   const bank = () => void run('bank', () => connectBank());
+  // The same for a user who closed GitHub's page.
+  const github = connectGithub ? () => void run('github', connectGithub) : null;
 
   const dream = dreamLines(state?.dream ?? null);
   // The first read shows its own spinner, so the pull's spinner stays away until there is a state.
@@ -215,7 +220,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
           <Text accessibilityRole="header" style={styles.dreamingTitle}>{dream.title}</Text>
           {/* What it is doing now, and then every step with where it stands. */}
           <Text style={styles.ends}>{dream.detail}</Text>
-          <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected')} />
+          <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected', state.github?.status === 'connected')} />
           <Text style={[styles.dim, styles.centered]}>You can close the app.</Text>
           <Problem text={problem} />
           {/* A test account only: a founder ends the dream to try something else. */}
@@ -343,7 +348,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
             <Text style={[styles.dim, styles.centered]}>{dream.detail}</Text>
           </View>
           {/* What the last dream did, step by step. */}
-          {state.dream ? <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected')} /> : null}
+          {state.dream ? <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected', state.github?.status === 'connected')} /> : null}
           <Button
             label="Start dreaming"
             onPress={startDream}
@@ -395,6 +400,27 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
               />
             ) : null}
           </Row>
+          {state.github && github ? (
+            <Row
+              icon="chevron.left.forwardslash.chevron.right"
+              tile={TILES.github}
+              title="GitHub"
+              detail={githubLine(state.github)}
+              good={state.github.status === 'connected'}
+            >
+              {githubLabel(state.github) ? (
+                <Button
+                  label={githubLabel(state.github)!}
+                  brief={briefLabel(githubLabel(state.github)!)}
+                  onPress={github}
+                  busy={busy === 'github'}
+                  disabled={busy !== null}
+                  kind="quiet"
+                  small
+                />
+              ) : null}
+            </Row>
+          ) : null}
         </Group>
 
         <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
@@ -472,7 +498,7 @@ function Steps({ steps }: { steps: DreamStep[] }) {
 }
 
 // The colour of each row's tile, from the iPhone's own palette.
-const TILES = { google: '#0a84ff', bank: '#30d158', site: '#ff9f0a' };
+const TILES = { google: '#0a84ff', bank: '#30d158', github: '#5e5ce6', site: '#ff9f0a' };
 
 const styles = StyleSheet.create({
   // It fills the screen, so that the spinner of the first read sits in the middle of what is left.

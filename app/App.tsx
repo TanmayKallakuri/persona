@@ -12,6 +12,7 @@ import { Backdrop } from './src/Backdrop';
 import { configFromBuild, type ConfigProblem } from './src/config';
 import { connectBank } from './src/bank';
 import { makeDoor, type Ask } from './src/door';
+import { connectGithub } from './src/github';
 import { connectGoogle, type AuthBrowser } from './src/google';
 import { signInOnSite, type PageBrowser } from './src/site';
 import { Account } from './src/screens/Account';
@@ -117,17 +118,19 @@ export default function App() {
       return { status: typeof status === 'number' ? status : 0, data: null };
     };
     const door = makeDoor((name, args) => client.rpc(name, args), ask);
-    // The system browser, for a sign-in that is not ours to show: Google's, and Plaid's page for a bank.
+    // The system browser, for a sign-in that is not ours to show: Google's, GitHub's, and Plaid's page for a bank.
     const browser: AuthBrowser = (url, back) => WebBrowser.openAuthSessionAsync(url, back);
     // Google's own sign-in. It comes back to this app's address.
     const google = () => connectGoogle(door, browser, config.supabaseUrl, Linking.createURL('google'));
     // Plaid's page for a bank. It comes back to this app's address.
     const bank = () => connectBank(door, browser, config.supabaseUrl, Linking.createURL('bank'));
+    // GitHub's own sign-in. It comes back to this app's address.
+    const github = () => connectGithub(door, browser, config.supabaseUrl, Linking.createURL('github'));
     // A site's own sign-in page, which the backend's browser shows for a few minutes. The
     // user signs in there themselves and closes it.
     const page: PageBrowser = (url) => WebBrowser.openBrowserAsync(url);
     const site = (key: string) => signInOnSite(door, page, key);
-    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google, bank, site } as const;
+    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google, bank, github, site } as const;
   }, []);
   const [session, setSession] = useState<Session | null | undefined>(undefined); // undefined: not read yet
   // Whether this phone has had an account that was not deleted from it. Undefined: not read yet.
@@ -280,6 +283,7 @@ export default function App() {
               onDreaming={() => setChatOn(true)}
               connectGoogle={built.google}
               connectBank={built.bank}
+              connectGithub={built.github}
               signInOnSite={built.site}
             />
           ) : tab === 'chat' ? (

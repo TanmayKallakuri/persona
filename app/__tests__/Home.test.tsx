@@ -82,6 +82,8 @@ function setUp(first: State | DoorError = RESTING) {
     googleFinish: jest.fn(async (_code: string) => true),
     bankBegin: jest.fn(async (_returnTo: string) => 'b'.repeat(64)),
     bankFinish: jest.fn(async (_code: string) => true),
+    githubBegin: jest.fn(async (_returnTo: string) => 'b'.repeat(64)),
+    githubFinish: jest.fn(async (_code: string) => true),
     chat: jest.fn(async (_message: string, _history: ChatTurn[], _model?: string) => ({ reply: 'made up', model: 'unknown', noted: 0 })),
   };
   const ended = jest.fn();
@@ -1033,4 +1035,36 @@ test('a bank that did not connect is said in one line', async () => {
   bank.mockRejectedValueOnce(new DoorError('bank_failed'));
   await fireEvent.press(screen.getByRole('button', { name: 'Connect a bank' }));
   expect(await screen.findByText('The bank did not connect. Try again.')).toBeOnTheScreen();
+});
+
+// -- GitHub (step GH) --------------------------------------------------------------------
+
+const NO_GITHUB = { status: 'not_connected', login: null } as const;
+
+test('the GitHub row says what is true, and a tap runs one sign-in and shows what the backend tells then', async () => {
+  const github = jest.fn(async (): Promise<State> => ({ ...SETTLED, github: { status: 'connected', login: 'made-up-login' } }));
+  const { door, ended } = setUp({ ...SETTLED, github: NO_GITHUB });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} connectGithub={github} />);
+  expect(screen.getByText(/You sign in on GitHub\u2019s own page/)).toBeOnTheScreen();
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect GitHub' }));
+  expect(github).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText('Connected as made-up-login.')).toBeOnTheScreen();
+  expect(screen.queryByRole('button', { name: /GitHub/ })).toBeNull();
+});
+
+test('a GitHub sign-in that did not go through is said in one line', async () => {
+  const github = jest.fn(async (): Promise<State> => {
+    throw new DoorError('github_failed');
+  });
+  const { door, ended } = setUp({ ...SETTLED, github: NO_GITHUB });
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} connectGithub={github} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Connect GitHub' }));
+  expect(await screen.findByText('GitHub did not connect. Try again.')).toBeOnTheScreen();
+});
+
+test('with a backend that does not know GitHub yet, the app offers none', async () => {
+  const { door, ended } = setUp(SETTLED);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} connectGithub={async () => SETTLED} />);
+  expect(screen.getByText('Bank')).toBeOnTheScreen();
+  expect(screen.queryByText('GitHub')).toBeNull();
 });

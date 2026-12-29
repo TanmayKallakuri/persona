@@ -95,7 +95,7 @@
     app, with a tap on that site: that is one new pass, by the welcome, into the same
     profile. A sign-in the person was to do themselves and that did not end signed in may
     be asked for again by that person from the app: Persona typed nothing in it.
-16. The phone app reaches the backend only as the signed-in user, through the twelve `app_`
+16. The phone app reaches the backend only as the signed-in user, through the fourteen `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app
     only whether it was taken. The eleventh, `app_signin_view`, hands the user the
@@ -106,15 +106,15 @@
     `test_users`: only it starts a dream more than once a day, and only it may end its
     own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    twelve `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    fourteen `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
-    to the user. New libraries have to be ones Expo Go includes. The two backend addresses
-    the app opens outside the door are the start of Google sign-in (`src/google.ts`) and
-    the start of a bank connection (`src/bank.ts`), in the system browser and never in a
-    view of its own. The one other address it opens is a site's own sign-in page that the
-    backend's browser shows (`src/site.ts`): handed out by `app_signin_view`, opened in
-    the system browser, and never kept or written into the app.
+    to the user. New libraries have to be ones Expo Go includes. The three backend addresses
+    the app opens outside the door are the start of Google sign-in (`src/google.ts`), of
+    GitHub sign-in (`src/github.ts`) and of a bank connection (`src/bank.ts`), in the
+    system browser and never in a view of its own. The one other address it opens is a
+    site's own sign-in page that the backend's browser shows (`src/site.ts`): handed out by
+    `app_signin_view`, opened in the system browser, and never kept or written into the app.
 18. Google is connected only on Google's own sign-in page. Persona never sees or types a
     Google password, and no browser of the pipeline signs in to Google. The code is
     traded for tokens in the `google` function. The refresh token is kept only in the
@@ -186,3 +186,15 @@
     the signed-in Kernel reader using page signals and approved action IDs. The navigation
     prompt never includes raw browser state. Code enforces the read-only limits. The key is
     `TINFOIL_API_KEY`, kept like every other key (rule 1).
+22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
+    GitHub password, and no browser of the pipeline signs in to GitHub. No scope is asked
+    for, which lets a token read what is public and nothing else, and a token that comes
+    with a scope is given back and not used. The code is traded for the token in the
+    `github` function. The token is kept only in the Vault: in no table of ours, no log, no
+    reply to the app, the browser or the pipeline, and never passed to a model. It is used
+    only inside the `github` function, and only with GET requests, besides giving it back.
+    An account is connected only when the app, signed in as the user who began the sign-in,
+    hands back the link code. Persona reads the public projects the person made or starred:
+    the name, the language, the topics and the description. No code, commit, issue or
+    message is read. They go to the trait maker (rule 21) and to no other model, and go
+    with the connection. The pipeline is told counts and never a project.
