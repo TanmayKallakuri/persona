@@ -15,12 +15,15 @@ from persona.spend import SpendGuard
 from persona.traits import (
     CALENDAR_MESSAGE,
     INTERESTS_MESSAGE,
+    JOB_SEARCH,
+    JOBS_MESSAGE,
     JOIN_MESSAGE,
     JOIN_SCHEMA,
     JOINED_VERSION,
     LABEL_VERSION,
     LABELS_SCHEMA,
     MAX_EVIDENCE,
+    MAX_INTERESTS,
     NO_TOPIC,
     SUBJECTS_MESSAGE,
     SYSTEM_MESSAGE,
@@ -624,6 +627,60 @@ class WatchedTest(unittest.TestCase):
                          ({0: "animated films", 1: "toys"}, {1: "lego"}, {2}))  # fmt: skip
 
 
+def applied(number: int, title: str, month: str = "2026-01", site: str = "LinkedIn") -> dict:
+    return viewed(number, f"applied for a job on {site}: {title}", month)
+
+
+def alert(number: int, words: str, month: str = "2026-01") -> dict:
+    return viewed(number, f"job alert on Indeed: {words}", month)
+
+
+class JobSearchTest(unittest.TestCase):
+    """What LinkedIn and Indeed mailed about a person's search for work is one trait, with
+    the roles and how often each, counted by code."""
+
+    def test_the_rule_for_a_job_line_is_sent_only_with_one(self):
+        messages = messages_for([bought(0, "Kettle"), applied(1, "Data Engineer")])
+        self.assertEqual([m["content"] for m in messages], [
+            SYSTEM_MESSAGE, JOBS_MESSAGE, "0: Kettle\n1: viewed: applied for a job on LinkedIn: Data Engineer",
+        ])  # fmt: skip
+        for item in (viewed(0, "Zorblat lamp"), search(0, "job alert on x"), said(0, "applied for a job on LinkedIn: x")):
+            self.assertNotIn(JOBS_MESSAGE, [m["content"] for m in messages_for([item])])
+
+    def test_the_subject_is_codes_and_the_role_has_to_stand_in_the_title(self):
+        items = [applied(0, "Senior Data Engineer II"), applied(1, "Data Engineer"), alert(2, "data analyst"), applied(3, "Chef"), applied(4, "Private")]
+        reply = {"labels": [
+            entry(0, "data jobs", "data engineer"), entry(1, "", "linkedin"), entry(2, "work", "software engineer"),
+            entry(3, "job search", None), entry(4, "job search", "private", True),
+        ]}  # fmt: skip
+        labels = labels_from_reply(reply, items)
+        self.assertEqual(labels.subjects, dict.fromkeys(range(4), JOB_SEARCH))
+        self.assertEqual((labels.brands, labels.sensitive), ({0: "data engineer"}, {4}))
+
+    def test_one_trait_says_whether_they_look_for_work_and_for_which_roles(self):
+        items = [
+            applied(0, "Data Engineer", "2026-01"), applied(1, "Data Engineer II", "2026-02"), applied(2, "Data Analyst", "2026-02"),
+            alert(3, "data engineer", "2026-02"), applied(4, "Something", "2026-02"), said(5, "Is looking for a new job."), bought(6),
+        ]  # fmt: skip
+        labels = labelled(dict.fromkeys(range(6), JOB_SEARCH) | {6: "kettles"}, {0: "data engineer", 1: "data engineer", 2: "data analyst", 3: "data engineer"})
+        (trait,) = traits_from_labels(items, labels)  # a role is no brand, however often it comes
+        self.assertEqual((trait["kind"], trait["name"], len(trait["evidence"])), ("interest", "interest:job search", 6))
+        value = trait["value"]
+        self.assertEqual((value["applications"], value["job_alerts"], value["searches"], value["purchases"]), (4, 1, 1, 0))
+        self.assertEqual(list(value["roles"].items()), [("data engineer", 3), ("data analyst", 1)])
+        self.assertEqual((value["first_month"], value["last_month"]), ("2026-01", "2026-02"))
+        # Two are too few, and another interest says nothing of jobs.
+        self.assertEqual(traits_from_labels(items[:2], labelled(dict.fromkeys(range(2), JOB_SEARCH))), [])
+        (other,) = traits_from_labels([bought(n) for n in range(3)], labelled(dict.fromkeys(range(3), "kettles")))
+        self.assertFalse({"applications", "job_alerts", "roles"} & other["value"].keys())
+
+    def test_it_takes_no_interests_place_and_is_not_dropped_for_many_others(self):
+        items = [bought(n) for n in range(4 * MAX_INTERESTS)] + [applied(200 + n, "Chef") for n in range(3)]
+        subjects = {n: f"thing {n // 4}" for n in range(4 * MAX_INTERESTS)} | {4 * MAX_INTERESTS + n: JOB_SEARCH for n in range(3)}
+        names = [trait["name"] for trait in traits_from_labels(items, labelled(subjects))]
+        self.assertEqual((names[0], len(names)), ("interest:job search", MAX_INTERESTS + 1))
+
+
 class NotesAndViewedItemsTest(unittest.TestCase):
     """Step AV: what a person said in the chat, and an item they looked at, are labelled
     like a search and a purchase, and a note can stand behind a trait."""
@@ -822,6 +879,11 @@ class LabelSearchesTest(unittest.TestCase):
         self.assertEqual((call.tokens_in, call.tokens_out), (1000, 200))
         self.assertAlmostEqual(call.cost_usd, self.model.cost_usd(1000, 200))
         self.assertAlmostEqual(self.guard.total_today(), self.model.cost_usd(1000, 200))
+
+    def test_the_search_for_work_is_not_sent_to_be_joined_into_something_broader(self):
+        join_subjects(self.guard, self.model, self.caller("{}"), {JOB_SEARCH: 9, "kettles": 3, "mugs": 2})
+        ((_, messages, _, _),) = self.asked
+        self.assertEqual(messages[-1]["content"], "kettles: 3\nmugs: 2")
 
     def test_a_joining_call_that_fails_gives_its_code_and_never_raises(self):
         for answer, code in ((ModelCallTimeout(), "label_timeout"), (RuntimeError("x"), "label_call_failed"),

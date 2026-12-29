@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
@@ -74,6 +75,16 @@ SUBJECTS_MESSAGE = "Subjects already used for this person. Reuse one when it fit
 # message below is sent only with such a line, so every other call stays as it was.
 WATCHED = "watched on "
 WATCHED_MESSAGE = f"""A line that starts with "viewed: {WATCHED}" is not about shopping. After the name of the service comes the title of a film or a series the person watched. Its subject is the genre or the field of that title, such as "crime dramas", "baking shows" or "space documentaries", and never the title itself. When you do not know the title and its words do not say, its subject is "films and series". Its brand is null."""
+
+# How the words of an event from a job mail begin (persona/mail.py), before the site's name.
+# The message below is sent only with such a line.
+APPLIED = "applied for a job on "
+JOB_ALERT = "job alert on "
+# The one subject of every such line: whether the person looks for work. The role goes
+# where a brand goes in a label, and from there into the trait's value.
+JOB_SEARCH = "job search"
+MAX_ROLES = 10
+JOBS_MESSAGE = f"""A line that starts with "viewed: {APPLIED}" or "viewed: {JOB_ALERT}" is not about shopping. It is part of the person's search for work. After the name of the site comes the title of the job, or the words of the search. Its subject is "{JOB_SEARCH}". In place of a brand give the role: the occupation alone, in one to three words that stand next to each other in the line, without the level, the team, the company or the place, such as "data engineer" for "Senior Data Engineer II, Payments". Use the same role for lines about the same occupation. The role is null when the line names no occupation. That a person looks for work does not make the line sensitive."""
 
 SCHEMA_NAME = "shopping_labels"
 LABELS_SCHEMA = {
@@ -154,6 +165,8 @@ def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
         )
     if any(_watched(item) for item in items):  # what a watched title is
         messages.append({"role": "system", "content": WATCHED_MESSAGE})
+    if any(_job(item) for item in items):  # what a line from a job mail is
+        messages.append({"role": "system", "content": JOBS_MESSAGE})
     messages.append({"role": "user", "content": "\n".join(lines)})
     return messages
 
@@ -161,6 +174,11 @@ def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
 def _watched(item: object) -> bool:
     """A film or a series from a history file: an item looked at whose words say so."""
     return isinstance(item, dict) and item.get("kind") == "viewed" and _words(item).startswith(WATCHED)
+
+
+def _job(item: object) -> bool:
+    """A job the person applied for, or a job alert they get: from a mail, by its words."""
+    return isinstance(item, dict) and item.get("kind") == "viewed" and _words(item).startswith((APPLIED, JOB_ALERT))
 
 
 def most_used(counts: dict[str, int]) -> list[str]:
@@ -218,7 +236,8 @@ def labels_from_reply(reply: object, items: list) -> Labels:
         if sensitive is True and not _said(items[i]):
             labels.sensitive.add(i)
             continue
-        subject = clean_label(entry.get("subject"))
+        # What a job mail is about is known without the model: it is asked for the role.
+        subject = JOB_SEARCH if _job(items[i]) else clean_label(entry.get("subject"))
         if not isinstance(sensitive, bool) or subject is None:
             continue  # not labelled
         labels.subjects[i] = subject
@@ -227,7 +246,9 @@ def labels_from_reply(reply: object, items: list) -> Labels:
         brand = clean_label(entry.get("brand"))
         if _watched(items[i]):
             brand = None  # the service and a title are no brand the person shops for
-        if brand is not None and len(brand) <= MAX_BRAND_CHARS and _brand_in(brand, _words(items[i])):
+        # A role has to stand in the title, not in the words this code put before it.
+        words = _words(items[i]).partition(": ")[2] if _job(items[i]) else _words(items[i])
+        if brand is not None and len(brand) <= MAX_BRAND_CHARS and _brand_in(brand, words):
             labels.brands[i] = brand
     labels.not_labelled = set(range(len(items))) - set(labels.subjects) - labels.sensitive
     return labels
@@ -262,7 +283,9 @@ def _evidence_order(items: list, members: list[int]) -> list[int]:
     return notes + [i for i in reversed(members) if not _said(items[i])]
 
 
-def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: int, total: int) -> list[dict]:
+def _traits(
+    items: list, by_item: dict[int, str], kind: str, least: int, most: int, total: int, roles: dict[int, str] | None = None
+) -> list[dict]:
     groups: dict[str, list[int]] = {}
     for i in sorted(by_item):
         groups.setdefault(by_item[i], []).append(i)
@@ -296,6 +319,13 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
             # Counted apart and each title once: one watched in three months is three items.
             value["searches"] -= len(titles)
             value["watched"] = len(set(titles))
+        jobs = [i for i in members if _job(items[i])]
+        if jobs:
+            applied = sum(1 for i in jobs if _words(items[i]).startswith(APPLIED))
+            named = Counter(roles[i] for i in jobs if roles and i in roles)
+            value["searches"] -= len(jobs)
+            value["applications"], value["job_alerts"] = applied, len(jobs) - applied
+            value["roles"] = dict(sorted(named.items(), key=lambda role: (-role[1], role[0]))[:MAX_ROLES])
         if value["slots"]:
             # The largest count. On a tie, the name that comes first in the alphabet.
             value["busiest_slot"] = min(value["slots"], key=lambda slot: (-value["slots"][slot], slot))
@@ -312,11 +342,18 @@ def _traits(items: list, by_item: dict[int, str], kind: str, least: int, most: i
 
 
 def traits_from_labels(items: list, labelled: Labels) -> list[dict]:
-    """The list for publish: interests, then brands, each with the ids of the items behind it."""
+    """The list for publish: the search for work, the interests, then the brands, each with
+    the ids of the items behind it. The search for work takes no interest's place."""
     subjects = {i: subject for i, subject in labelled.subjects.items() if subject != NO_TOPIC}
     total = max(1, len(subjects))
-    return _traits(items, subjects, "interest", MIN_INTEREST_ITEMS, MAX_INTERESTS, total) + _traits(
-        items, labelled.brands, "brand", MIN_BRAND_ITEMS, MAX_BRANDS, total
+    work = {i: subject for i, subject in subjects.items() if subject == JOB_SEARCH}
+    interests = {i: subject for i, subject in subjects.items() if i not in work}
+    roles = {i: name for i, name in labelled.brands.items() if _job(items[i])}
+    brands = {i: name for i, name in labelled.brands.items() if i not in roles}
+    return (
+        _traits(items, work, "interest", MIN_INTEREST_ITEMS, 1, total, roles)
+        + _traits(items, interests, "interest", MIN_INTEREST_ITEMS, MAX_INTERESTS, total)
+        + _traits(items, brands, "brand", MIN_BRAND_ITEMS, MAX_BRANDS, total)
     )
 
 
@@ -387,7 +424,8 @@ def join_subjects(
     """One model call through the spend guard: which subjects one broader interest explains.
     The model is sent subjects and counts, never an item's words. known are the interests
     found before. It never raises: a call that fails comes back with its code."""
-    sent = [subject for subject in most_used(in_use) if subject != NO_TOPIC][:MAX_SUBJECTS_JOINED]
+    # The search for work stays a trait of its own.
+    sent = [subject for subject in most_used(in_use) if subject not in (NO_TOPIC, JOB_SEARCH)][:MAX_SUBJECTS_JOINED]
     system = JOIN_MESSAGE + (f"\n\n{INTERESTS_MESSAGE}{'; '.join(sorted(known))}" if known else "")
     lines = "\n".join(f"{subject}: {in_use[subject]}" for subject in sent)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": lines}]
