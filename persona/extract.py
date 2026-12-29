@@ -697,11 +697,10 @@ class PageCall:
 
 def extract_page(
     guard: SpendGuard, model: Model, caller: ModelCaller, address: str, page_text: str, today: date,
-    system: str = SYSTEM_MESSAGE, check=None,
+    system: str = SYSTEM_MESSAGE, check=None, schema: dict = ORDER_ITEMS_SCHEMA,
 ) -> PageCall:  # fmt: skip
     """One extractor call for one page, through the spend guard. It never raises: a call
     that fails comes back with its reason code."""
-    schema = ORDER_ITEMS_SCHEMA
     if check is None and names_history(address):
         system, schema = HISTORY_SYSTEM_MESSAGE, HISTORY_ITEMS_SCHEMA
     started = time.monotonic()
@@ -715,7 +714,7 @@ def extract_page(
         call.tokens_in = response.usage.prompt_tokens
         call.tokens_out = response.usage.completion_tokens
         call.cost_usd = model.cost_usd(call.tokens_in, call.tokens_out)
-        # A source that is not a shop's page (a mail) brings its own check of the reply.
+        # A source that is not a shop's page (a mail) brings its own shape and check of the reply.
         call.extraction = (check or events_from_reply)(
             response.choices[0].message.content, page_text, address, today
         )

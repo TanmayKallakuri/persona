@@ -69,6 +69,33 @@ python scripts/import_amazon_searches.py --file <path> --user <uuid> --send
 The export is personal data: the script prints counts and statuses only, never a value from a row, and nothing from a real export goes into the repo, a test or a log.
 It reads 18 columns by exact header name and nothing else, so the IP address, the session id and the device columns never enter an event.
 
+## Netflix viewing history
+
+Netflix has no interface for other programs, so the person downloads their own history and hands Persona the file. Persona never signs in to Netflix. `scripts/import_history.py` turns the file into `viewed` events. It uses no model, no browser and no worker.
+
+How to get the file, in a web browser ([Netflix's own page on it](https://help.netflix.com/en/node/101917)):
+
+1. Sign in at netflix.com and open Account.
+2. Open Profiles and pick your own profile. Each profile has a file of its own, and only your own belongs in your persona.
+3. Open Watch history (older pages call it Viewing activity).
+4. At the bottom of the page choose Download all. The browser saves `NetflixViewingHistory.csv`.
+
+```
+modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv
+modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv --send
+modal run deploy/modal_app.py::make_traits --user-id <uuid> --tz America/Los_Angeles
+```
+
+The first is a dry run that prints counts, the second stores the events, and the third makes the traits (a dream does that too). Where a `.env` holds the keys, `python scripts/import_history.py --source netflix --file <csv> --user <uuid> [--send]` does the same.
+
+The file has two columns, `Title` and `Date`. One event stands for one title in one month, and a season of a series is one title, so a season watched in a week does not outweigh everything else. Titles from the last year are taken, as with the calendar. The order of day and month follows the language of the account: the script reads the whole file in the one order that fits it and stops when none or two do. Importing a newer file later adds only what is new. The event's day is the first of the month, which stands for the month.
+
+The trait maker is told that such a line is something the person watched, and gives the genre or the field as its subject. The words of an event begin with `watched on Netflix:`, so a film named "Drive" is not taken for something in a shop. A title gives no brand, and a trait's value counts titles as `watched`, apart from searches and purchases.
+
+The next service with such a file is one more entry in `SOURCES` in `persona/collectors/history.py`: its columns and what the person did there. A file that is not a CSV (Google Takeout and X's archive are JSON) also needs a few lines that read it into rows. Only Netflix is there today.
+
+The file is personal data: only counts and statuses are printed, and nothing from a real file goes into the repo, a test or a log. Not there yet: handing over the file in the app.
+
 ## The app's door
 
 The phone app holds an account made with Supabase Auth and calls the backend as that user. It never holds the shared token the pipeline uses. A signed-in user reaches four database functions and nothing else, and each one acts for the signed-in user and takes no user id from the caller:
@@ -218,7 +245,7 @@ The home screen does one thing the user asked for at a time: while a site is bei
 
 ## Receipts in the mail
 
-`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of them, and the extractor model reads each one and says what was bought. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model. From the rest are taken out: links, mail addresses, a line that speaks of a code or a password together with the line after it, a line that is only four to eight digits, and text the mail hides from its reader. An item is kept when one line of the mail shows its name as whole words, no more often than the mail shows it, and its key is made from that line, so that a second read gives the same key. Events stored before 16 December carry keys made from the model's wording: clear them before the same mails are read again. A mail is shown to the extractor once (step BN): the backend keeps the ids of the mails dealt with, whichever model read them, an id and nothing else of a mail, and a run opens only the others. When that list cannot be had, is malformed, or does not say that it holds the ids of every model, no mail is opened and the script ends with exit code 1. It also ends with exit code 1 when the ids of the mails it dealt with could not be saved, not even on a last try at its end. The items already stored stay, and the traits are made from them. A mail whose model call failed, or whose items were not stored, is opened again next time. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
+`scripts/read_mail.py --user <uuid> [--limit 150]` reads the receipts in a user's connected Gmail the simple way. Gmail marks which mails are purchases, the script opens the newest of the last year's that were not read before, `--limit` of them at most, and the next run goes on with the older ones. The extractor model reads each one and says what was bought, and whether the mail is about a ride, a meal or a ticket: code puts that word before the item's name (`ticket: <title>`, `meal from <restaurant>: <dish>`), because the name alone does not say it. Of a ride only `ride with <service>` and the price are kept: no address, no place and no driver. The service's name has to be in the sender's domain. What is stored are events from the collector `email` for the site `gmail`, kept only when the mail shows the item's name word for word. A mail about signing in is never shown to the model. From the rest are taken out: links, mail addresses, a line that speaks of a code or a password together with the line after it, a line that is only four to eight digits, and text the mail hides from its reader. An item is kept when one line of the mail shows its name as whole words, no more often than the mail shows it, and its key is made from that line, so that a second read gives the same key. Events stored before 16 December carry keys made from the model's wording: clear them before the same mails are read again. A mail is shown to the extractor once (step BN): the backend keeps the ids of the mails dealt with, whichever model read them, an id and nothing else of a mail, and a run opens only the others. When that list cannot be had, is malformed, or does not say that it holds the ids of every model, no mail is opened and the script ends with exit code 1. It also ends with exit code 1 when the ids of the mails it dealt with could not be saved, not even on a last try at its end. The items already stored stay, and the traits are made from them. A mail whose model call failed, or whose items were not stored, is opened again next time. It prints counts and the cost. On Modal: `modal run deploy/modal_app.py::read_mail --user-id <uuid> --limit 150`.
 
 ## The traits, on Modal
 
@@ -409,7 +436,7 @@ python scripts/traits.py --user <uuid> --tz America/Los_Angeles
 python scripts/persona_page.py --user <uuid> [--out out/persona.html]
 ```
 
-Persona asks no user for an export. What it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
+Persona asks a user for a file of their own only where the service has no other door, which today is Netflix. Everything else it knows about a user comes from what the reader reads inside the user's own account after the one sign-in at the welcome, and so far that is purchases. The searches in the database come from a founder's own Amazon export, loaded as test data before this rule.
 
 The first script makes a user's traits from their stored searches and purchases. An item is one search or one purchase. From step AV an item is also a note the chat kept of what the person said, or an item the person looked at: each goes to the model as one line that starts with `said:` or `viewed:`, and counts in a trait's value with the searches. From step CB an item is also something the person did, by its title in their Google calendar: one item for each title and month, sent as a line that starts with `calendar:` and counted apart, as `calendar` in the trait's value. A title that does not say what it was about ("Meeting") is labelled `no topic`: it is not asked about again and no trait is made of it. A calendar title gives no brand.
 
