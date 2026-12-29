@@ -1183,6 +1183,21 @@ class PersonSignInTest(unittest.TestCase):
         result = self.person(page, view)
         self.assertEqual((result.outcome, result.danger_kind), ("http_403", "http_403"))
 
+    def test_owner_check_distinguishes_failed_pages_without_repeating_login(self):
+        for landed, outcome, reason in (
+            (screen(CHECK_URL, status=401), "user_signin_not_confirmed", "unauthorized"),
+            (screen(CHECK_URL, status=500), "user_signin_not_confirmed", "site_error"),
+            (screen(CHECK_URL, EMAIL, PASSWORD), "user_signin_not_confirmed", "login_form"),
+            (screen(SIGNIN_URL), "user_signin_not_confirmed", "redirect"),
+            (screen(CHECK_URL, captcha=True), "captcha", None),
+        ):
+            with self.subTest(reason=reason):
+                page = waiting(routes={SIGNIN_URL: screen(SIGNIN_URL), CHECK_URL: landed})
+                result = self.person(page, View(True))
+                self.assertEqual(result.outcome, outcome)
+                self.assertEqual(result.steps[-1]["args_redacted"].get("check"), reason)
+                self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL])
+
     def test_an_ask_that_fails_counts_as_not_yet_and_a_close_that_fails_changes_nothing(self):
         page, view = waiting(), View(RuntimeError("made-up"), "yes", 1, True)
         failing = signin.ViewDoor(open=view.open, done=view.done, close=mock.Mock(side_effect=RuntimeError("made-up")))
