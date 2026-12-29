@@ -15,12 +15,16 @@ Without a code door, or with any other code form, the pass ends `unexpected_mfa`
 
 Step BS: user_sign_in is for a site the person signs in to themselves. The site's own
 sign-in page is opened, the browser is shown to the person for a few minutes, and when
-they come back the check address says whether they are signed in. What a site asks after
-a password is different on every site, and only the person can answer it.
+they come back the check address says whether they are signed in. Nothing is pressed: what
+a site asks after a password is different on every site, and only the person can answer it.
+One thing is typed for them: when the page asks for a code and the site mailed it to their
+connected mail, that code is put into the empty field, once (rule 10). A code sent to a
+phone they type themselves.
 
 Step CI: a person can hand over the login of such a site from their own password file.
-Then code types it on the site's page first, once, and the person is shown the page only
-for what the site still asks. Without one nothing is typed and no field is looked for.
+Then code types it on the site's page first, once, and sends a code the site mailed for
+it. The person is shown the page only for what the site still asks. Without a login none
+is typed and no sign-in field is looked for.
 
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
@@ -61,6 +65,9 @@ _CODE = re.compile(r"[0-9]{4,8}")
 # seconds whether they came back, and an ask that hangs uses up the time too.
 VIEW_WAIT_SECONDS = 420
 VIEW_ASK_MS = 3_000
+# After a login that code typed, the site's mail with its code has a minute to come before
+# the person is asked.
+MAIL_WAIT_SECONDS = 60
 
 PASSWORD_FIELD = 'input[type="password"]:visible'
 TEXT_FIELD = 'input[type="text"]:visible, input[type="email"]:visible, input:not([type]):visible'
@@ -322,7 +329,8 @@ def _code_fields(page) -> list[int]:
 class CodeDoor(NamedTuple):
     """How the welcome gets the code a site sent the user (step BR). `want` tells the
     backend that the site asked, so the app shows its box. `take` gives the code the user
-    typed there, or None while none has come. `close` says the code step is over."""
+    typed there or the site mailed them, or None while none has come. `close` says the code
+    step is over."""
 
     want: Callable[[], object]
     take: Callable[[], str | None]
@@ -447,16 +455,54 @@ def check_session(page, address: str, site_host: str) -> SignInResult:
 class ViewDoor(NamedTuple):
     """How the welcome lets the person sign in themselves (step BS). `open` has the browser
     shown and hands its address to the backend, so the app can open it for that person.
-    `done` says whether they came back from it. `close` says the wait is over."""
+    `done` says whether they came back from it. `close` says the wait is over. `code`, when
+    given, looks for a code the site mailed: it is called with the page's host, and gives
+    the code once, or None."""
 
     open: Callable[[], object]
     done: Callable[[], bool]
     close: Callable[[], object]
+    code: Callable[[str], str | None] | None = None
 
 
-def _person_done(page, view: ViewDoor) -> bool:
+# Whether a field is still empty. What stands in it is not handed over. A field that is
+# gone by then is not waited for: the person is on another page.
+_EMPTY_JS = "field => field.value === ''"
+FIELD_LOOK_MS = 1_000
+
+
+def _mailed_code_typed(page, code: Callable[[str], str | None], hosts: list[str]):
+    """When the page asks for a code, look for it in the person's mail and put it into the
+    field. Returns the field, or None with nothing typed. Only on an approved host, only
+    into the one plain code field of a page with no password field, and only while that
+    field is empty: a person who has begun to type goes on by themselves. The page is
+    looked at again before the code is typed. Nothing is pressed here."""
+
+    def empty_code_field():
+        host = host_of(page.url)
+        fields = _code_fields(page)
+        if not covered(host, hosts) or [flag for flag in fields if flag] != [CODE_FIELD]:
+            return None
+        if page.locator(PASSWORD_FIELD).count() > 0:
+            return None
+        field = page.locator(VISIBLE_INPUTS).nth(fields.index(CODE_FIELD))
+        return (host, _port_of(page.url), field) if field.evaluate(_EMPTY_JS, timeout=FIELD_LOOK_MS) is True else None
+
+    asks = empty_code_field()
+    found = code(asks[0]) if asks else None
+    if not isinstance(found, str) or not _CODE.fullmatch(found):
+        return None
+    still = empty_code_field()
+    if still is None or still[:2] != asks[:2]:
+        return None
+    return _type(still[2], found, still[0], still[1])
+
+
+def _person_done(page, view: ViewDoor, hosts: list[str], trace: _Trace) -> bool:
     """Wait until the person says they are done on the site's page, or the time is up. An
-    ask that fails counts as not yet. The page is not looked at meanwhile: it is theirs."""
+    ask that fails counts as not yet. The page is theirs: it is only looked at for a field
+    that waits for a code, and only when their mail can be looked in for one."""
+    code = view.code
     ends = time.monotonic() + VIEW_WAIT_SECONDS
     waited_ms = 0
     while waited_ms < VIEW_WAIT_SECONDS * 1000 and time.monotonic() < ends:
@@ -465,6 +511,13 @@ def _person_done(page, view: ViewDoor) -> bool:
                 return True
         except Exception:
             pass
+        if code is not None:
+            try:
+                if _mailed_code_typed(page, code, hosts):
+                    code = None  # one code a sign-in
+                    trace.note("code", "from_mail")
+            except Exception:
+                pass  # the page moved on, or its error quotes the code: nothing is kept
         page.wait_for_timeout(VIEW_ASK_MS)
         waited_ms += VIEW_ASK_MS
     return False
@@ -474,7 +527,30 @@ def _on_domain(host: str, domains: list[str]) -> bool:
     return any(host == domain or host.endswith(f".{domain}") for domain in domains)
 
 
-def _signed_in_by_code(page, login: Login, domains: list[str], site_host: str, trace: _Trace) -> bool:
+def _send_mailed_code(page, code: Callable[[str], str | None], hosts: list[str]) -> bool:
+    """The site answered a login that code typed with its page for a code. When it mailed the
+    code, put it in and send it, once. Returns whether it was sent. The person is not on the
+    page yet. One the site does not take is left to them: no second one is sent."""
+    ends = time.monotonic() + MAIL_WAIT_SECONDS
+    waited_ms = 0
+    while CODE_FIELD in _code_fields(page) and waited_ms < MAIL_WAIT_SECONDS * 1000 and time.monotonic() < ends:
+        sent_at = _address_for_trace(page)
+        field = _mailed_code_typed(page, code, hosts)
+        if field is not None:
+            field.press("Enter")
+            _settle(page)
+            if _wait_for_answer(page, sent_at, code_sent=True):
+                _settle(page)
+            return True
+        page.wait_for_timeout(VIEW_ASK_MS)
+        waited_ms += VIEW_ASK_MS
+    return False
+
+
+def _signed_in_by_code(
+    page, login: Login, domains: list[str], site_host: str, trace: _Trace,
+    code: Callable[[str], str | None] | None, hosts: list[str],
+) -> bool:  # fmt: skip
     """Type the login the person handed over into the site's own form, once, and say whether
     the site shows them signed in. A no leaves the page as it stands, for the person. The
     login is typed only on a host under a domain it was saved for. A block ends the pass."""
@@ -487,6 +563,10 @@ def _signed_in_by_code(page, login: Login, domains: list[str], site_host: str, t
             raise _Stop("signin_wrong_host")
         trace.end()
         _fill_form(page, login, host, _port_of(page.url), trace)
+        if code is not None and CODE_FIELD in _code_fields(page):
+            trace.begin("signin_fill_code")
+            sent = _send_mailed_code(page, code, [*hosts, site_host])
+            trace.end(None if sent else "signin_code_not_received")
         trace.begin("signin_look")
         if page.locator(PASSWORD_FIELD).count() == 0 and not any(_code_fields(page)):
             # Asked in a tab of its own: should the site still want something of the
@@ -524,17 +604,18 @@ def _person_pass(
     trace.end()
 
     # With a login from the person's password file, code types it first. Often that is all.
-    if login is not None and _signed_in_by_code(page, login, domains, site_host, trace):
+    if login is not None and _signed_in_by_code(page, login, domains, site_host, trace, view.code, hosts):
         return SIGNED_IN
 
-    # The person signs in, or finishes it. Nothing is typed, pressed or read here.
+    # The person signs in, or finishes it. Nothing is pressed here, and nothing typed but a
+    # mailed code.
     trace.begin("signin_by_person")
     try:
         view.open()
     except Exception:
         raise _Stop("signin_view_failed") from None
     try:
-        done = _person_done(page, view)
+        done = _person_done(page, view, [*hosts, site_host], trace)
     finally:
         try:
             view.close()
@@ -574,9 +655,10 @@ def user_sign_in(
 ) -> SignInResult:  # fmt: skip
     """Let the person sign the page's browser in themselves, on the site's own sign-in
     page: on the host of its address, or on another of the approved hosts. Returns the
-    outcome and the trace rows. With no login nothing is typed. With one, which the person
-    handed over from their password file, code types it once (step CI), and the person is
-    asked only when the site does not show them signed in after that."""
+    outcome and the trace rows. With no login nothing is typed but a code the site mailed,
+    when `view` can look for one. With one, which the person handed over from their password
+    file, code types it once (step CI), and the person is asked only when the site does not
+    show them signed in after that."""
     trace = _Trace(page)
     error_class = ""
     try:

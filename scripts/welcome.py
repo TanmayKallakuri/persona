@@ -16,6 +16,10 @@ It never prints a login value, a key, a token or a connection URL.
 One pass. When the site blocks the sign-in or rejects the login, the site is stopped for
 the user and this script is refused until a founder clears the stop.
 
+When the site's page asks for a code, and the site mailed it to the user's connected Gmail,
+the model reads it there and it is typed once (persona/code_mail.py). A code sent to a
+phone is the user's to type.
+
 A pickup (scripts/pickup.py) runs this script too, for a sign-in the app asked for, and
 names its claim with --claim. The backend lets one welcome at a time work on a connection,
 and lets a pickup's welcome start only while its claim is the current one and no pass was
@@ -31,10 +35,12 @@ import os
 import sys
 import uuid
 
+from persona.code_mail import for_welcome
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, dream_url
 from persona.logins import machine_logins
 from persona.mapping import SITES
+from persona.models import ModelsError
 from persona.welcome import run_welcome
 
 
@@ -56,14 +62,17 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config()
-    except ConfigError as error:
+        # Made before the sign-in begins: only a mail that comes after this is looked in.
+        mail_code = for_welcome(config, args.user, SITES[args.site])
+    except (ConfigError, ModelsError) as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
-        config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim
-    )
+        config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
+        mail_code=mail_code,
+    )  # fmt: skip
 
 
 if __name__ == "__main__":

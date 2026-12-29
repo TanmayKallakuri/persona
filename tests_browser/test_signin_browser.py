@@ -488,6 +488,57 @@ class PersonSignInBrowserTest(BrowserCase):
         result = self.person({SIGNIN_URL: ONE_STEP, CHECK_URL: moves_back})
         self.assertEqual(result.outcome, "user_signin_not_confirmed")
 
+    def mailed(self, body, code=CODE, hosts=None, meanwhile=None):
+        """The person's page shows `body`. Returns what stands in its first field when they
+        come back, the trace row, and the hosts the mail was looked in for."""
+        page = self.open({SIGNIN_URL: body})
+        asked: list[str] = []
+        stood: list[str] = []
+
+        def look(host):
+            asked.append(host)
+            if meanwhile:
+                page.evaluate(meanwhile)
+            return code
+
+        def done():
+            if len(asked) < 2 and len(stood) < 4:
+                stood.append(page.locator("input").first.input_value())
+                return False
+            return True
+
+        door = signin.ViewDoor(open=lambda: None, done=done, close=lambda: None, code=look)
+        with mock.patch.object(signin, "VIEW_ASK_MS", 100), mock.patch.object(signin, "SETTLE_PAUSE_MS", 100):
+            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, hosts)
+        self.assertNotIn(CODE, repr(result))
+        self.assertNotIn(CODE, self.everything_sent())  # nothing is pressed: nothing is sent
+        return stood[-1], result.steps[1]["args_redacted"], asked
+
+    def test_a_mailed_code_is_put_into_the_empty_code_field_once_and_not_sent(self):
+        heard = "<p id=heard></p><script>document.querySelector('input').addEventListener('input', (e) => { document.getElementById('heard').textContent += e.target.value; });</script>"
+        stands, noted, asked = self.mailed(f"<form>{CODE_FIELD}<button>Continue</button></form>{heard}")
+        self.assertEqual((stands, noted, asked), (CODE, {"code": "from_mail"}, [HOST]))
+
+    def test_no_mail_is_looked_in_unless_the_page_waits_for_one_code(self):
+        for body in (
+            ONE_STEP, CODE_FIELD + '<input type="password" name="p">', CODE_FIELD.replace("<input", '<input value="48"'),
+            '<input name="promoCode">', '<input name="otp"><input name="otp2">',
+        ):  # fmt: skip
+            stands, noted, asked = self.mailed(body)
+            self.assertNotEqual(stands, CODE, body)
+            self.assertEqual((noted, asked), ({}, []), body)
+
+    def test_a_field_the_person_filled_and_a_page_that_moved_on_get_no_code(self):
+        for meanwhile in ("document.querySelector('input').value = '77'", "document.body.innerHTML = '<input name=search>'"):
+            stands, noted, asked = self.mailed(CODE_FIELD, meanwhile=meanwhile)
+            self.assertNotEqual(stands, CODE, meanwhile)
+            self.assertEqual((noted, asked), ({}, [HOST]), meanwhile)
+
+    def test_what_is_no_code_is_not_typed(self):
+        for code in (None, "12", "abc123", 482913):
+            stands, noted, _ = self.mailed(CODE_FIELD, code=code)
+            self.assertEqual((stands, noted), ("", {}), code)
+
     def test_bs_a_blocked_sign_in_page_is_never_shown_to_anyone(self):
         self.statuses = {SIGNIN_URL: 403}
         page = self.open({SIGNIN_URL: ONE_STEP})
@@ -511,7 +562,7 @@ class OwnLoginTest(BrowserCase):
         self.pages[CHECK_URL] = ACCOUNT if self.takes and self.steps == needed else ONE_STEP
         super().answer(route, request)
 
-    def own(self, pages, takes=True, code=False, domains=("shop.test",), person=None, hosts=(HOST,)):
+    def own(self, pages, takes=True, code=False, domains=("shop.test",), person=None, hosts=(HOST,), mail=None):
         self.takes, self.asks_for_code, self.steps = takes, code, []
         page = self.open(pages)
         self.seen: list[str] = []  # the address the person is shown
@@ -521,9 +572,11 @@ class OwnLoginTest(BrowserCase):
                 person(page)
             return True
 
-        door = signin.ViewDoor(open=lambda: self.seen.append(page.url), done=done, close=lambda: None)
-        result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, list(hosts), LOGIN, list(domains))
+        door = signin.ViewDoor(open=lambda: self.seen.append(page.url), done=done, close=lambda: None, code=mail)
+        with mock.patch.object(signin, "MAIL_WAIT_SECONDS", 0.3), mock.patch.object(signin, "VIEW_ASK_MS", 100):
+            result = signin.user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, door, list(hosts), LOGIN, list(domains))
         self.tools = [row["tool"] for row in result.steps]
+        self.assertNotIn(CODE, repr(result))
         self.assertNotIn(MARKER, repr(result))
         self.assertNotIn(USERNAME, repr(result))
         self.assertEqual(len(page.context.pages), 1)  # the look's own tab is gone
@@ -547,6 +600,21 @@ class OwnLoginTest(BrowserCase):
         self.assertEqual(self.seen, [f"https://{HOST}/done"])
         self.assertEqual(self.steps, ["/done", "/code"])
         self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_ci_a_mailed_code_is_typed_and_sent_once_after_the_login(self):
+        code = f'<form action="/code" method="post">{CODE_FIELD}<button>Go</button></form>'
+        pages = {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": code, f"https://{HOST}/code": ACCOUNT}
+        mails = iter([None, CODE])  # it takes a moment to arrive
+        result = self.own(pages, code=True, mail=lambda host: next(mails, None))
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done", "/code"]))
+        self.assertEqual(self.everything_sent().count(CODE), 1)
+        # No mail in time: nothing is typed, and the person has the page that asks.
+        result = self.own(pages, code=True, mail=lambda host: None)
+        self.assertEqual((self.seen, self.steps), ([f"https://{HOST}/done"], ["/done"]))
+        # A code the site does not take is not followed by a second.
+        pages[f"https://{HOST}/code"] = code
+        result = self.own(pages, takes=False, code=True, mail=lambda host: CODE)
+        self.assertEqual((self.seen, self.steps), ([f"https://{HOST}/code"], ["/done", "/code"]))
 
     def test_ci_a_login_the_site_does_not_take_is_typed_once_and_left_to_the_person(self):
         result = self.own({SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": ONE_STEP}, takes=False)

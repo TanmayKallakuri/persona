@@ -334,7 +334,7 @@ export function pageLines(site: Site): { title: string; detail: string; button: 
   const name = siteName(site);
   return {
     title: `Sign in to ${name}`,
-    detail: `${name}'s own sign-in page waits for you for seven minutes. Sign in there, or finish what it still asks. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". Persona keeps nothing you type there.`,
+    detail: `${name}'s own sign-in page waits for you for seven minutes. Sign in there, or finish what it still asks. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". If ${name} mails you a code, Persona fills it in from your connected Google mail and you send it. A code sent to your phone is yours to type. Persona keeps nothing you type there.`,
     button: `Open ${name}`,
   };
 }
