@@ -27,7 +27,7 @@ from persona.login_store import (
     login_variables,
 )
 from persona.logins import machine_logins, ready_sites
-from persona.mapping import SIGNIN_PAGES, SITES
+from persona.mapping import OWN_SITES, SIGNIN_PAGES, SITES
 from persona.pickup import (
     DIRECT_VARIABLES,
     DREAM_SECONDS,
@@ -1202,6 +1202,7 @@ class PickupScriptTest(unittest.TestCase):
             mock.patch("builtins.print"),
             # The real one would change what a signal does to the test run itself.
             mock.patch.object(self.script, "interrupt_on_stop_signals") as self.signals,
+            mock.patch.object(DreamStore, "sites_put") as self.sites_put,
         ):
             return self.script.main(arguments, pickup=pickup, sleep=sleep or self.fail, sites=sites)
 
@@ -1215,6 +1216,14 @@ class PickupScriptTest(unittest.TestCase):
         self.assertEqual(self.main([], pickup), 0)
         self.assertEqual(order, ["pickup"])
         self.signals.assert_called_once_with()
+
+    def test_it_tells_the_backend_the_list_of_sites_once_and_goes_on_when_it_is_not_taken(self):
+        self.assertEqual(self.main([], lambda *_, **__: 0), 0)
+        self.sites_put.assert_called_once_with([{"site": site, **entry} for site, entry in OWN_SITES.items()])
+        lines: list[str] = []
+        store = mock.Mock(sites_put=mock.Mock(side_effect=DreamStoreError(400, "made-up refusal")))
+        self.script.tell_sites(store, out=lines.append)
+        self.assertEqual(lines, ["The list of sites was not taken (the dream endpoint replied 400)."])
 
     def test_a_single_look_that_is_interrupted_ends_with_an_error_and_no_traceback(self):
         def pickup(store, signin_sites, max_pieces):

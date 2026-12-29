@@ -22,7 +22,7 @@ from persona.spend import SpendGuard
 # a person signs in with a login of their own (steps BS and CI). The welcome opens the
 # site's own sign-in page in its browser, code types the login the person handed over from
 # their password file, and what the site still asks is the person's to answer. With no
-# login handed over the person does all of it. No machine holds a login for such a site.
+# login handed over the person does all of it. No login of a machine is read for such a site.
 OWN_SITES: dict[str, dict] = tomllib.loads((Path(__file__).parent / "sites.toml").read_text(encoding="utf-8"))
 
 SITES = {

@@ -1,7 +1,7 @@
 # The real sites Persona knows. This list is the one place where a site is added: an entry
-# here, merged by a founder, is the founder's approval of its addresses and hosts, and
-# scripts/put_sites.py tells the backend after a deploy. Nothing is written into the
-# database by hand, and the app shows what the backend tells it.
+# here, merged by a founder, is the founder's approval of its addresses and hosts. Once it
+# is deployed the pickup tells the backend, and the app shows the site to every user.
+# Nothing is written into the database by hand. A site that leaves the list is closed.
 #
 #   name      what the app calls the site
 #   summary   what is read there, in a line

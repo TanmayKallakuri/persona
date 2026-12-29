@@ -242,7 +242,7 @@ class DreamStore:
 
     def sites_put(self, sites: list[dict]) -> int:
         """Tell the backend the list of real sites (persona/sites.toml). Returns how many it
-        took. A site that is no longer on the list is closed there."""
+        took. It writes only what is new, and closes a site that is no longer on the list."""
         return self._object({"op": "sites_put", "sites": sites}, "sites")["sites"]
 
     def signin_view_put(self, connection_id: str, url: str) -> None:

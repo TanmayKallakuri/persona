@@ -11,6 +11,9 @@ each in a process of its own. Work that was taken is never taken again. After a 
 runs the reads for that user once each, in order: scripts/read_google_calendar.py,
 scripts/read_mail.py, scripts/sync_plaid.py and scripts/traits.py.
 
+Before it looks, a pickup tells the backend the list of real sites it came with
+(persona/sites.toml), so a site that was merged and deployed is in the app.
+
 A pickup takes sign-ins only for the sites this machine holds a usable login for, so a
 machine with a login missing leaves those sign-ins waiting and takes dreams only.
 
@@ -27,9 +30,9 @@ import sys
 import time
 
 from persona.config import ConfigError, load_config
-from persona.dream_store import DreamStore, dream_url
+from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.logins import machine_logins, ready_sites
-from persona.mapping import SIGNIN_PAGES, SITES
+from persona.mapping import OWN_SITES, SIGNIN_PAGES, SITES
 from persona.pickup import MAX_PIECES, interrupt_on_stop_signals, run_pickup
 
 SHORTEST_WAIT_SECONDS = 10
@@ -69,6 +72,15 @@ def sites_to_sign_in(logins=None, out=print) -> list[str]:
     return sorted({*sites, *SIGNIN_PAGES})
 
 
+def tell_sites(store: DreamStore, out=print) -> None:
+    """Send the list of real sites. The backend writes only what is new in it. One that does
+    not take it goes on with the sites it has, and so does the pickup."""
+    try:
+        store.sites_put([{"site": site, **entry} for site, entry in OWN_SITES.items()])
+    except DreamStoreError as error:
+        out(f"The list of sites was not taken (the dream endpoint replied {error.status}).")
+
+
 def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep, sites=sites_to_sign_in) -> int:
     sys.stdout.reconfigure(errors="replace", line_buffering=True)
     sys.stderr.reconfigure(errors="replace")
@@ -86,6 +98,7 @@ def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep, sit
     # A pickup that is told to end stops the script it is running first.
     interrupt_on_stop_signals()
     try:
+        tell_sites(store)
         if args.every is None:
             return pickup(store, sites(), max_pieces=args.max)
         while True:
