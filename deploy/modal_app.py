@@ -47,6 +47,12 @@ practice store:
 
     modal run deploy/modal_app.py::compare_models --jobs screen --screen-sites practicesoftwaretesting,bestbuy
 
+A seventh stores the viewing history a person downloaded from a service (scripts/import_history.py).
+The file is read on the machine this is started from, handed over in the call and kept
+nowhere. It prints counts, and stores nothing without --send:
+
+    modal run deploy/modal_app.py::import_history --user-id <uuid> --file ~/Downloads/NetflixViewingHistory.csv
+
 This file is read twice: on the machine that deploys it, and again inside the container.
 It imports nothing of the pipeline, so it loads where the pipeline is not installed.
 """
@@ -196,6 +202,26 @@ def sync_plaid(user_id: str) -> None:
     ended = subprocess.run([sys.executable, f"{HOME}/scripts/sync_plaid.py", "--user", user_id], cwd=HOME)
     if ended.returncode != 0:
         raise RuntimeError(f"The read ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name(SECRET)],
+    timeout=READ_SECONDS,
+    retries=0,  # an import that failed is not tried again by code
+)
+def store_history(user_id: str, source: str, data: bytes, send: bool) -> None:
+    # The file goes to the script on its standard input: it is written to no disk here. The
+    # script refuses a user that is not a UUID and a source it does not know.
+    asked = [sys.executable, f"{HOME}/scripts/import_history.py", "--source", source, "--user", user_id, "--file", "-"]
+    ended = subprocess.run(asked + (["--send"] if send else []), cwd=HOME, input=data)
+    if ended.returncode != 0:
+        raise RuntimeError(f"The import ended with exit code {ended.returncode}. Its own lines above say why.")
+
+
+@app.local_entrypoint()
+def import_history(user_id: str, file: str, source: str = "netflix", send: bool = False) -> None:
+    store_history.remote(user_id, source, Path(file).expanduser().read_bytes(), send)
 
 
 @app.function(
