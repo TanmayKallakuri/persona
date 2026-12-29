@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
 
 import { DoorError, signinCodeOf, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
@@ -27,8 +27,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   /** One try at connecting a bank on Plaid's page, from the tap to the closed browser.
    * Gives the state the backend tells then. */
   connectBank: () => Promise<State>;
-  /** One sign-in by the user on a site's own page, from the tap to the closed page. Gives
-   * the state the backend tells then. Without it no such page is offered. */
+  /** A site's own sign-in page, from its opening until the user closes it. Gives the state
+   * the backend tells then. Without it no such page is offered. */
   signInOnSite?: (site: string) => Promise<State>;
 }) {
   const [state, setState] = useState<State | null>(null);
@@ -39,6 +39,11 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const [busy, setBusy] = useState<string | null>('refresh');
   // What the user has typed into a site's code box. It is on the screen and nowhere else.
   const [typed, setTyped] = useState<Record<string, string>>({});
+  // The site whose sign-in the user asked for on this screen: its page opens by itself.
+  const asked = useRef<string | null>(null);
+  // The site whose page was opened and closed: the user can say that they are signed in.
+  const [opened, setOpened] = useState<string | null>(null);
+  const screen = useRef<ScrollViewInstance>(null);
   const alive = useRef(true);
   const turn = useRef(0); // each call's number: only the newest reply is shown
   const working = useRef(false); // something the user asked for is running
@@ -123,6 +128,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const connect = (site: Site) =>
     void run(site.site, async () => {
       await door.connect(site.site);
+      asked.current = site.site;
+      setOpened(null);
       return door.state();
     });
   // One code a sign-in: the box is emptied whatever the backend says, and a code that was
@@ -134,11 +141,35 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       if (!taken) throw new DoorError('code_not_taken');
       return door.state();
     });
-  // The user signs in on the site's own page and comes back. What they did there is the
-  // site's to say: the backend looks, and the state is read again.
+  // The user signs in on the site's own page and closes it. That alone ends nothing: they
+  // may be fetching a code. The card at the top asks what is next.
   const openPage = (site: Site) => {
-    if (signInOnSite) void run(`page:${site.site}`, () => signInOnSite(site.site));
+    if (!signInOnSite) return;
+    void run(`page:${site.site}`, async () => {
+      const next = await signInOnSite(site.site);
+      if (alive.current) {
+        setOpened(site.site);
+        screen.current?.scrollTo({ y: 0 });
+      }
+      return next;
+    });
   };
+  // The user says that they are signed in. Whether they are is the site's to say: the
+  // backend looks, and the state is read again.
+  const signedIn = (site: Site) =>
+    void run(`done:${site.site}`, async () => {
+      await door.signinDone(site.site);
+      return door.state();
+    });
+  // The page waits seven minutes from when it is ready, so it is opened then and not when
+  // the user happens to see the card. Once: after that the card's button opens it.
+  useEffect(() => {
+    if (state === null || busy !== null || dreaming) return;
+    const ready = pagesWaiting(state.sites).find((site) => site.site === asked.current);
+    if (!ready) return;
+    asked.current = null;
+    openPage(ready);
+  });
   // A start or a skip can go through and its answer still be lost on the way back. So
   // when one fails for a reason the backend did not give, the state is looked at once: if
   // it shows what was asked for, that is the answer and nothing is said.
@@ -218,7 +249,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // After a finished dream the screen greets the user and says where things stand.
   const welcome = welcomeLines(state.name, state.dream, state.testing === true);
   return (
-    <ScrollView testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
+    <ScrollView ref={screen} testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
@@ -239,7 +270,16 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
                     onPress={() => openPage(site)}
                     busy={busy === `page:${site.site}`}
                     disabled={busy !== null}
+                    kind={opened === site.site ? 'quiet' : 'main'}
                   />
+                  {opened === site.site ? (
+                    <Button
+                      label="I'm signed in"
+                      onPress={() => signedIn(site)}
+                      busy={busy === `done:${site.site}`}
+                      disabled={busy !== null}
+                    />
+                  ) : null}
                 </Card>
               );
             })

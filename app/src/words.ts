@@ -265,7 +265,7 @@ export function pageLines(site: Site): { title: string; detail: string; button: 
   const name = siteName(site.site);
   return {
     title: `Sign in to ${name}`,
-    detail: `${name}'s own sign-in page is open for you for seven minutes. Sign in there the way you always do, then close the page. Persona types nothing there and keeps no password.`,
+    detail: `${name}'s own sign-in page waits for you for seven minutes. Sign in there the way you always do. You can close it to get a code and open it again. When ${name} shows you signed in, close it and tap "I'm signed in". Persona types nothing there and keeps no password.`,
     button: `Open ${name}`,
   };
 }
