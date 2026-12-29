@@ -14,35 +14,22 @@ from persona.guards import host_of
 from persona.models import Models
 from persona.runner import WorkerRun, run_worker
 from persona.site_record import stamp_site_record, validate_site_record
+from persona.site_sort import is_domain
 from persona.spend import SpendGuard
 
+# The practice sites. Their logins are test accounts a machine holds.
 SITES = {
     "lambdatest-playground": "https://ecommerce-playground.lambdatest.io/",
     "practicesoftwaretesting": "https://practicesoftwaretesting.com/",
     "automationexercise": "https://www.automationexercise.com/",
-    # A real site: the saved login is one person's own account (rule 10). Nothing opens it
-    # until a founder has approved its read addresses and hosts and named its owner. The
-    # address is on the host the site signs in on and keeps its account pages on.
-    "bestbuy": "https://www.bestbuy.com/",
-    "target": "https://www.target.com/",
-    "primevideo": "https://www.primevideo.com/",
 }
 
-# The sites a person signs in to themselves (step BS). The welcome opens the site's own
-# sign-in page in its browser and the person uses that browser for a few minutes. Persona
-# types nothing there but a code the site mailed, and holds no password for the site. For
-# each site: its sign-in address, and an address that stays open only for someone who is
-# signed in. Both are on hosts a founder approved for the site. A real site belongs here:
-# what it asks after a password is different on every site, and only the person can answer it.
-SIGNIN_PAGES = {
-    "bestbuy": ("https://www.bestbuy.com/identity/global/signin", "https://www.bestbuy.com/purchasehistory/purchases"),
-    # Target's sign-in page opens only for a visitor its order list sent there.
-    "target": ("https://www.target.com/orders", "https://www.target.com/orders"),
-    # The watch history sends a visitor who is not signed in to Amazon's sign-in page.
-    "primevideo": (
-        "https://www.primevideo.com/settings/watch-history", "https://www.primevideo.com/settings/watch-history",
-    ),
-}  # fmt: skip
+
+def own_site(site: str) -> bool:
+    """Whether the key is that of a site out of a person's password file: a domain. Such a
+    site is on no list. It is there because somebody imported a login for it (step CI)."""
+    return site not in SITES and is_domain(site)
+
 
 ROLE = "site_mapper"
 

@@ -16,6 +16,9 @@ It never prints a login value, a key, a token or a connection URL.
 One pass. When the site blocks the sign-in or rejects the login, the site is stopped for
 the user and this script is refused until a founder clears the stop.
 
+A site can also be a domain out of a person's password file (step CI). For it no login of
+this machine is read: the person handed theirs over in the app, or signs in themselves.
+
 When the site's page asks for a code, and the site mailed it to the user's connected Gmail,
 the model reads it there and it is typed once (persona/code_mail.py). A code sent to a
 phone is the user's to type.
@@ -38,8 +41,9 @@ import uuid
 from persona.code_mail import for_welcome
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, dream_url
+from persona.find_pages import for_welcome as finder
 from persona.logins import machine_logins
-from persona.mapping import SITES
+from persona.mapping import SITES, own_site
 from persona.models import ModelsError
 from persona.welcome import run_welcome
 
@@ -51,19 +55,26 @@ def uuid_text(value: str) -> str:
         raise argparse.ArgumentTypeError("must be a UUID") from None
 
 
+def site_key(value: str) -> str:
+    if value not in SITES and not own_site(value):
+        raise argparse.ArgumentTypeError(f"must be a site's domain or one of {', '.join(sorted(SITES))}")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     sys.stdout.reconfigure(errors="replace")
     sys.stderr.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--user", required=True, type=uuid_text, help="owner of the connection")
-    parser.add_argument("--site", required=True, choices=sorted(SITES), help="site key")
+    parser.add_argument("--site", required=True, type=site_key, help="site key: a practice site's, or a domain")
     parser.add_argument("--claim", type=uuid_text, help="given by a pickup: the claim this sign-in was handed out with")
     args = parser.parse_args(argv)
 
     try:
         config = load_config()
         # Made before the sign-in begins: only a mail that comes after this is looked in.
-        mail_code = for_welcome(config, args.user, SITES[args.site])
+        mail_code = for_welcome(config, args.user, SITES.get(args.site) or f"https://{args.site}/")
+        find = finder(config) if own_site(args.site) else None
     except (ConfigError, ModelsError) as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
@@ -71,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
         config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
-        mail_code=mail_code,
+        mail_code=mail_code, find=find,
     )  # fmt: skip
 
 

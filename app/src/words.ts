@@ -13,8 +13,42 @@ const SITE_NAMES: Record<string, string> = {
   practicesoftwaretesting: 'Practice store',
 };
 
+/** A site out of the user's password file is its own domain, and is shown as it is. */
 export function siteName(key: string): string {
-  return SITE_NAMES[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
+  return SITE_NAMES[key] ?? (key.includes('.') ? key : key.charAt(0).toUpperCase() + key.slice(1));
+}
+
+/** What the card for the password file says, from the first tap to the end. */
+export const IMPORT = {
+  title: 'Import your passwords',
+  detail:
+    'Choose the password file (CSV) you exported from your browser or password manager. This phone reads it. The AI is sent the names of the sites in it, to pick those worth reading, and never a username or a password. You see its picks before anything else is sent.',
+  needsGoogle: 'Connect Google first.',
+  button: 'Choose password file',
+  found: 'Sites to sign in to',
+  notAPasswordFile: 'That is not a password file. Choose the CSV file your browser or password manager exported.',
+  notRead: 'That file could not be read. Try again.',
+  notSorted: 'The sites in that file could not be looked through just now. Try again later.',
+  noneFound: 'That file has no login for a site Persona can use.',
+  deleteFile: 'Now delete the exported file: anyone who opens it can read your passwords.',
+};
+
+/** The sites the AI did not pick and the user still may. */
+export function moreSitesLabel(more: number): string {
+  return `Show ${more} more ${more === 1 ? 'site' : 'sites'}`;
+}
+
+/** What happens to the logins that are picked, and to those that are not on the list. */
+export function othersLine(others: number): string {
+  const kept = 'Code types each login you pick once, on its own site. They are kept on this phone, encrypted, for the next sign-in.';
+  if (others === 0) return kept;
+  return `${kept} ${others === 1 ? '1 other login in the file is' : `${others} other logins in the file are`} not offered, such as those of banks and mail. They do not leave this phone and are not kept.`;
+}
+
+/** What the button under the logins says. `sites`: those a sign-in can be asked for now. */
+export function importLabel(sites: string[]): string {
+  if (sites.length === 0) return 'Keep for the next sign-in';
+  return sites.length === 1 ? `Sign in to ${siteName(sites[0])}` : `Sign in to ${sites.length} sites`;
 }
 
 export function statusLine(site: Site): string {
@@ -30,6 +64,8 @@ export function statusLine(site: Site): string {
       return 'The sign-in did not finish. You can try again.';
     case 'signin_failed':
       return 'Persona could not sign in to this site.';
+    case 'nothing_found':
+      return 'Signed in, and found no history to read. Nothing was kept.';
     case 'needs_sign_in':
       return 'Persona was signed out of this site.';
     case 'not_connected':
@@ -50,8 +86,8 @@ export function errorLine(code: DoorCode): string {
       return 'This site is paused.';
     case 'one_dream_a_day':
       return 'One dream a day. The next can start 24 hours after the last one began.';
-    case 'dream_needs_google':
-      return DREAM_NEEDS;
+    case 'google_first':
+      return IMPORT.needsGoogle;
     case 'google_failed':
       return 'Google did not connect. Try again.';
     case 'bank_failed':
@@ -274,7 +310,7 @@ export function dreamSteps(dream: Dream, bank: boolean, github = false): DreamSt
 export function connectLabel(site: Site): string | null {
   if (site.paused) return null;
   if (site.status === 'not_connected') return `Connect ${siteName(site.site)}`;
-  if (site.status === 'signin_retry') return `Try ${siteName(site.site)} again`;
+  if (site.status === 'signin_retry' || site.status === 'nothing_found') return `Try ${siteName(site.site)} again`;
   // Persona was signed out: only the user asking starts a new sign-in.
   if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
   return null;
@@ -290,9 +326,11 @@ export function pagesWaiting(sites: Site[]): Site[] {
  * when it was opened for the first time, and always did once it was opened again. */
 const TYPING = 'If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost.';
 
-/** What is said while the page is on its way: it opens by itself, so before it does. */
-export function pageComingLine(site: Site): string {
-  return `If ${siteName(site.site)}'s own sign-in page opens, sign in there. ${TYPING}`;
+/** What is said while sign-ins are on their way: a site's page opens by itself, so before it does. */
+export function pageComingLine(sites: Site[]): string {
+  const [first, ...more] = sites.map((site) => siteName(site.site));
+  if (more.length === 0) return `If ${first}'s own sign-in page opens, finish signing in there. ${TYPING}`;
+  return `Persona signs in to ${sites.length} sites, one after another. That takes a few minutes for each. If a site's own sign-in page opens, finish signing in there. ${TYPING}`;
 }
 
 /** What the card for such a site says: what to do, and what Persona does not do. */
@@ -300,7 +338,7 @@ export function pageLines(site: Site): { title: string; detail: string; button: 
   const name = siteName(site.site);
   return {
     title: `Sign in to ${name}`,
-    detail: `${name}'s own sign-in page waits for you for seven minutes. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". If ${name} mails you a code, Persona fills it in from your connected Google mail and you send it. A code sent to your phone is yours to type. Persona types nothing else there and keeps no password.`,
+    detail: `${name}'s own sign-in page waits for you for seven minutes. Sign in there, or finish what it still asks. ${TYPING} You can also close it to get a code. When ${name} shows you signed in, close it and tap "I'm signed in". If ${name} mails you a code, Persona fills it in from your connected Google mail and you send it. A code sent to your phone is yours to type. Persona keeps nothing you type there.`,
     button: `Open ${name}`,
   };
 }

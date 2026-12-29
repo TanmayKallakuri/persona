@@ -113,6 +113,9 @@ def worker_environment(
     if read_addresses is not None:
         # Reader mode: the worker opens these addresses and no other.
         env["PERSONA_READ_ADDRESSES"] = json.dumps(read_addresses)
+        kinds = getattr(read_addresses, "kinds", None)
+        if kinds is not None:
+            env["PERSONA_READ_KINDS"] = json.dumps(kinds)
     return env
 
 

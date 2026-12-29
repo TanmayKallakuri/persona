@@ -14,12 +14,14 @@ import { connectBank } from './src/bank';
 import { makeDoor, type Ask } from './src/door';
 import { connectGithub } from './src/github';
 import { connectGoogle, type AuthBrowser } from './src/google';
+import { makeKeptLogins } from './src/logins';
+import { pickPasswordFile } from './src/passwordFile';
 import { signInOnSite, type PageBrowser } from './src/site';
 import { Account } from './src/screens/Account';
 import { Chat, type ChatLine } from './src/screens/Chat';
 import { Home } from './src/screens/Home';
 import { Start } from './src/screens/Start';
-import { makeClient } from './src/supabase';
+import { makeClient, phoneStore } from './src/supabase';
 import { BAR_HEIGHT, colors, space, type } from './src/theme';
 import { Button, Glass, Icon, useBar, type IconName } from './src/ui';
 
@@ -130,7 +132,9 @@ export default function App() {
     // user signs in there themselves and closes it.
     const page: PageBrowser = (url) => WebBrowser.openBrowserAsync(url);
     const site = (key: string) => signInOnSite(door, page, key);
-    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google, bank, github, site } as const;
+    // The logins the user picked from their password file, for the next sign-in.
+    const logins = makeKeptLogins(phoneStore());
+    return { client, auth: makeAuth(client.auth, AsyncStorage), door, google, bank, github, site, logins } as const;
   }, []);
   const [session, setSession] = useState<Session | null | undefined>(undefined); // undefined: not read yet
   // Whether this phone has had an account that was not deleted from it. Undefined: not read yet.
@@ -285,6 +289,8 @@ export default function App() {
               connectBank={built.bank}
               connectGithub={built.github}
               signInOnSite={built.site}
+              pickPasswords={pickPasswordFile}
+              logins={built.logins}
             />
           ) : tab === 'chat' ? (
             <Chat door={built.door} lines={talk} onLines={setTalk} onSessionEnded={sessionDoubted} />
@@ -295,6 +301,7 @@ export default function App() {
               onDeleted={() => {
                 gone.current = session.user.id;
                 setDeleted(true);
+                void built.logins.forget().catch(() => undefined);
               }}
               onSessionEnded={sessionDoubted}
             />

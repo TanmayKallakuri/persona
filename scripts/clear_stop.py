@@ -15,7 +15,7 @@ import uuid
 
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
-from persona.mapping import SITES
+from persona.mapping import SITES, own_site
 
 CLEARED_BY = "founder"
 
@@ -28,8 +28,8 @@ def uuid_text(value: str) -> str:
 
 
 def site_key(value: str) -> str:
-    if value not in SITES:
-        raise argparse.ArgumentTypeError(f"must be one of {', '.join(sorted(SITES))}")
+    if value not in SITES and not own_site(value):
+        raise argparse.ArgumentTypeError(f"must be a site's domain or one of {', '.join(sorted(SITES))}")
     return value
 
 

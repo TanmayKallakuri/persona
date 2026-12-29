@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from persona import chat
+from persona import chat, site_sort
 from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
@@ -228,6 +228,34 @@ class ChatTest(ChatCase):
             self.assertEqual(call("POST", body(), "wrong")[0], 401)
             self.assertEqual(call("POST", b"x" * (chat.MAX_BODY_BYTES + 1), TOKEN)[0], 413)
             self.assertEqual(kept, [1])  # kept only after an answer
+
+    def test_the_sites_of_a_password_file_are_sorted_through_the_same_guard(self):
+        sites = ["hulu.com", "bank.example", "forum.example", "twice.example", "left-out.example"]
+        self.answers = [json.dumps({
+            "read": ["hulu.com", "made-up.example", "twice.example", "hulu.com"], "never": ["bank.example", "twice.example"], "other": ["forum.example"],
+        })]  # fmt: skip
+        raw = json.dumps({"sites": sites, "message": MARKER, "context": {"traits": [TRAIT]}}).encode()
+        # One in two groups, one the model left out and one nobody sent are not told back.
+        self.assertEqual(self.send(raw), (200, {"read": ["hulu.com"], "other": ["forum.example"]}))
+        model_id, messages, schema, schema_name = self.asked[0]
+        self.assertEqual((model_id, schema, schema_name), (DEFAULT, site_sort.SCHEMA, site_sort.SCHEMA_NAME))
+        # The domains, and nothing else of the request.
+        self.assertEqual(messages, [{"role": "system", "content": site_sort.INSTRUCTIONS}, {"role": "user", "content": json.dumps(sites)}])
+        self.assertAlmostEqual(self.guard.total_today(), MODELS.models[DEFAULT].cost_usd(1000, 200))
+        self.assertEqual(self.send(raw, token="wrong"), (401, {"error": "not allowed"}))
+
+    def test_only_domains_are_sorted_and_a_reply_that_is_no_sorting_sorts_nothing(self):
+        for sites in (
+            [], ["Hulu.com"], ["https://hulu.com"], ["hulu.com/a"], ["ada@example.com"], ["hulu"], ["hulu.com"] * 2, [7], [["a.com"]],
+            "hulu.com", {"hulu.com": 1}, None, ["a" * 60 + ".com"], [f"a{n}.com" for n in range(site_sort.MAX_SITES + 1)],
+        ):  # fmt: skip
+            self.assertEqual(self.send(json.dumps({"sites": sites}).encode()), (400, {"error": "not a chat request"}), sites)
+        self.assertEqual(self.asked, [])
+        raw = json.dumps({"sites": ["hulu.com"]}).encode()
+        for reply in ("not json", "[]", json.dumps({"read": ["hulu.com"]}), json.dumps({"read": 1, "never": [], "other": []}), json.dumps({"read": [["a"]], "never": [], "other": []})):
+            self.answers = [reply]
+            self.assertEqual(self.send(raw), (502, {"error": chat.REPLY_NOT_VALID}), reply)
+        self.assertEqual(self.send(raw, guard=SpendGuard(0.0, self.guard.path)), (429, {"error": chat.CAP_REACHED}))
 
 
 if __name__ == "__main__":

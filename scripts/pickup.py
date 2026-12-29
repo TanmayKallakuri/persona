@@ -11,8 +11,9 @@ each in a process of its own. Work that was taken is never taken again. After a 
 runs the reads for that user once each, in order: scripts/read_google_calendar.py,
 scripts/read_mail.py, scripts/sync_plaid.py and scripts/traits.py.
 
-A pickup takes sign-ins only for the sites this machine holds a usable login for, so a
-machine with a login missing leaves those sign-ins waiting and takes dreams only.
+A pickup takes sign-ins on a practice site only when this machine holds a usable login for
+it. It takes those on a site out of a person's password file with none: the person handed
+their own login over.
 
 The first form is for a host that starts it on a schedule. The second is for a machine
 that stays on. Its own lines name the kind of each piece and how its script ended, and
@@ -29,7 +30,6 @@ import time
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, dream_url
 from persona.logins import machine_logins, ready_sites
-from persona.mapping import SIGNIN_PAGES, SITES
 from persona.pickup import MAX_PIECES, interrupt_on_stop_signals, run_pickup
 
 SHORTEST_WAIT_SECONDS = 10
@@ -59,14 +59,12 @@ def sites_to_sign_in(logins=None, out=print) -> list[str]:
     """The sites this machine can sign in to now. A login that is there and cannot be used
     is said in one line, with no value in it."""
     logins = machine_logins(os.environ) if logins is None else logins
-    # A site the person signs in to themselves needs no login, and none is looked for.
-    typed = sorted(site for site in SITES if site not in SIGNIN_PAGES)
-    sites, problems = ready_sites(logins, typed)
+    sites, problems = ready_sites(logins)
     for line in problems:
         out(line)
     if not sites:
-        out("This machine holds no usable login: sign-ins by a saved login are left waiting.")
-    return sorted({*sites, *SIGNIN_PAGES})
+        out("This machine holds no usable login: sign-ins on a practice site are left waiting.")
+    return sites
 
 
 def main(argv: list[str] | None = None, pickup=run_pickup, sleep=time.sleep, sites=sites_to_sign_in) -> int:

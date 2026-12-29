@@ -1093,22 +1093,17 @@ class View:
         return (self.opens, self.asks, self.closes)
 
 
-PERSON_TOOLS = ["signin_open", "signin_by_person", "signin_check"]
-
-
-def waiting(**changes):
-    """A site whose sign-in page is open and whose check address shows the account."""
-    values = {"routes": {SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD), CHECK_URL: account()}, "after_enter": []}
-    values.update(changes)
-    return FakePage(**values)
-
-
 class PersonSignInTest(unittest.TestCase):
-    """Step BS: the person signs in themselves, on the site's own page. Nothing is typed."""
+    """Steps BS and CI: the person has the site's own page. How the page is found and what the
+    site says afterwards is tested in a real browser (tests_browser, OwnLoginTest). Here it
+    is the wait for the person, which presses nothing and types nothing."""
 
-    def person(self, page, view):
-        result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door)
-        # Whatever happens: nothing is typed and nothing is pressed by the welcome.
+    def person(self, page, view, says=SIGNED_IN):
+        with (
+            mock.patch.object(signin, "_find_signin", return_value=(SIGNIN_URL, None)),
+            mock.patch.object(signin, "_shows_signed_in", side_effect=lambda *_: says) as self.check,
+        ):
+            result = user_sign_in(page, SIGNIN_URL, HOST, view if isinstance(view, signin.ViewDoor) else view.door, [HOST])
         self.assertEqual((page.typed, page.pressed), ([], []))
         self.assertEqual([row["step"] for row in result.steps], list(range(1, len(result.steps) + 1)))
         for row in result.steps:
@@ -1116,142 +1111,70 @@ class PersonSignInTest(unittest.TestCase):
             self.assertNotIn("model", row)
         return result
 
-    def test_the_person_signs_in_and_the_check_address_says_so(self):
-        page, view = waiting(), View(False, False, True)
+    def test_the_person_is_waited_for_and_the_site_is_asked_afterwards(self):
+        page, view = one_step(), View(False, False, True)
         result = self.person(page, view)
         self.assertEqual((result.outcome, result.danger_kind), (SIGNED_IN, ""))
-        self.assertEqual([row["tool"] for row in result.steps], PERSON_TOOLS)
-        self.assertEqual([row["allowed"] for row in result.steps], [True, True, True])
-        # Shown once, asked until they were back, closed once, and only then is the check opened.
+        self.assertEqual([row["tool"] for row in result.steps], ["signin_by_person", "signin_check"])
+        # Shown once, asked until they were back, closed once, and only then is the site asked.
         self.assertEqual(view.calls, (1, 3, 1))
-        self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL])
-        self.assertEqual(result.steps[0]["args_redacted"], {"url": SIGNIN_URL})
-        self.assertEqual(result.steps[1]["args_redacted"], {})
-        self.assertEqual(result.steps[2]["args_redacted"], {"url": CHECK_URL})
+        self.check.assert_called_once_with(page, SIGNIN_URL, HOST)
+        self.assertEqual(result.steps[1]["args_redacted"], {"url": SIGNIN_URL})
+        result = self.person(one_step(), View(True), says="redirect")
+        self.assertEqual((result.outcome, result.danger_kind), ("user_signin_not_confirmed", ""))
+        self.assertEqual(result.steps[-1]["args_redacted"]["check"], "redirect")
 
     def test_a_code_page_on_a_host_that_is_not_approved_gets_no_code(self):
         look = mock.Mock(return_value=CODE_MARKER)
         for address in (f"{OTHER}/code", SIGNIN_URL.replace("https", "http")):
-            page, view = waiting(), View(False, False, True)
-            page.late = [(1, screen(address, CODE))]
-            result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door._replace(code=look))
-            self.assertEqual((page.typed, page.pressed), ([], []), address)
-            self.assertNotIn(CODE_MARKER, repr(result))
+            page, view = one_step(late=[(1, screen(address, CODE))]), View(False, False, True)
+            self.assertNotIn(CODE_MARKER, repr(self.person(page, view.door._replace(code=look))), address)
         self.assertNotIn(mock.call(OTHER.removeprefix("https://")), look.mock_calls)
 
     def test_a_look_that_fails_changes_nothing(self):
-        page, view = waiting(), View(False, False, True)
-        page.late = [(1, screen(CODE_URL, CODE))]
+        page, view = one_step(late=[(1, screen(CODE_URL, CODE))]), View(False, False, True)
         look = mock.Mock(side_effect=RuntimeError(CODE_MARKER))
-        result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door._replace(code=look))
-        self.assertEqual((result.outcome, page.typed), (SIGNED_IN, []))
+        result = self.person(page, view.door._replace(code=look))
+        self.assertEqual(result.outcome, SIGNED_IN)
         self.assertNotIn(CODE_MARKER, repr(result))
 
     def test_a_person_who_does_not_come_back_in_seven_minutes_ends_the_pass_and_it_may_be_asked_again(self):
-        page, view = waiting(), View()
+        page, view = one_step(), View()
         result = self.person(page, view)
         self.assertEqual((result.outcome, result.danger_kind), ("user_signin_not_finished", ""))
         self.assertIn(result.outcome, REASON_CODES)
         self.assertEqual(view.calls, (1, 140, 1))
         self.assertEqual(page.waits.count(signin.VIEW_ASK_MS) * signin.VIEW_ASK_MS, 420_000)
-        self.assertEqual(page.opened, [SIGNIN_URL])  # the check address is never opened
+        self.check.assert_not_called()
         self.assertEqual(result.steps[-1]["tool"], "signin_by_person")
 
-    def test_a_person_who_comes_back_not_signed_in_is_not_called_signed_in(self):
-        cases = {
-            "the check address shows the sign-in form": screen(CHECK_URL, EMAIL, PASSWORD),
-            "the check address leads to the sign-in page": screen(SIGNIN_URL, EMAIL, PASSWORD),
-            "the check address leads to another host": screen(f"{OTHER}/account"),
-        }
-        for name, landed in cases.items():
-            page, view = waiting(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD), CHECK_URL: landed}), View(True)
-            result = self.person(page, view)
-            self.assertEqual((result.outcome, result.danger_kind), ("user_signin_not_confirmed", ""), name)
-            self.assertEqual(result.steps[-1]["tool"], "signin_check", name)
-
-    def test_a_check_address_that_is_not_on_the_site_is_not_opened(self):
-        page, view = waiting(), View(True)
-        result = user_sign_in(page, SIGNIN_URL, f"{OTHER}/account", HOST, view.door)
-        self.assertEqual(result.outcome, "user_signin_not_confirmed")
-        self.assertEqual(page.opened, [SIGNIN_URL])
-
     def test_a_browser_that_cannot_be_shown_ends_the_pass_before_anyone_is_asked(self):
-        page, view = waiting(), View(True, cannot_open=RuntimeError("made-up failure with https://made-up.invalid/live?token=FAKE"))
-        result = self.person(page, view)
+        view = View(True, cannot_open=RuntimeError("made-up failure with https://made-up.invalid/live?token=FAKE"))
+        result = self.person(one_step(), view)
         self.assertEqual((result.outcome, result.danger_kind), ("signin_view_failed", ""))
         self.assertEqual(view.calls, (1, 0, 0))
         self.assertNotIn("FAKE", repr(result) + json.dumps(result.steps))
 
-    def test_a_site_that_blocks_the_page_is_a_danger_kind_and_the_browser_is_never_shown(self):
-        cases = {
-            "http_403": {SIGNIN_URL: screen(SIGNIN_URL, status=403)},
-            "http_429": {SIGNIN_URL: screen(SIGNIN_URL, status=429)},
-            "captcha": {SIGNIN_URL: screen(SIGNIN_URL, EMAIL, PASSWORD, captcha=True)},
-            "signin_wrong_host": {SIGNIN_URL: screen(f"{OTHER}/login", EMAIL, PASSWORD)},
-        }
-        for outcome, routes in cases.items():
-            page, view = waiting(routes={**routes, CHECK_URL: account()}), View(True)
-            result = self.person(page, view)
-            self.assertEqual(result.outcome, outcome)
-            self.assertEqual(view.calls, (0, 0, 0), outcome)
-            self.assertEqual(result.danger_kind, outcome if outcome != "signin_wrong_host" else "", outcome)
-
-    def test_a_site_may_sign_the_person_in_on_another_approved_host(self):
-        """Prime Video sends a visitor who is not signed in to Amazon's sign-in page."""
-        other = OTHER.removeprefix("https://")
-        for hosts, status, outcome, shown in (
-            ([HOST, other], 200, SIGNED_IN, 1),
-            ([HOST, other], 403, "http_403", 0),
-            ([HOST], 200, "signin_wrong_host", 0),
-            ([HOST, f"not-{other}"], 200, "signin_wrong_host", 0),
-        ):
-            with self.subTest(hosts=hosts, status=status):
-                landed = screen(f"{OTHER}/login", EMAIL, PASSWORD, status=status)
-                page, view = waiting(routes={SIGNIN_URL: landed, CHECK_URL: account()}), View(True)
-                result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, view.door, hosts)
-                self.assertEqual((result.outcome, view.calls[0]), (outcome, shown))
-                self.assertEqual((page.typed, page.pressed), ([], []))
-
-    def test_a_block_on_the_check_address_is_a_danger_kind_too(self):
-        page, view = waiting(routes={SIGNIN_URL: screen(SIGNIN_URL, EMAIL), CHECK_URL: screen(CHECK_URL, status=403)}), View(True)
-        result = self.person(page, view)
-        self.assertEqual((result.outcome, result.danger_kind), ("http_403", "http_403"))
-
-    def test_owner_check_distinguishes_failed_pages_without_repeating_login(self):
-        for landed, outcome, reason in (
-            (screen(CHECK_URL, status=401), "user_signin_not_confirmed", "unauthorized"),
-            (screen(CHECK_URL, status=500), "user_signin_not_confirmed", "site_error"),
-            (screen(CHECK_URL, EMAIL, PASSWORD), "user_signin_not_confirmed", "login_form"),
-            (screen(SIGNIN_URL), "user_signin_not_confirmed", "redirect"),
-            (screen(CHECK_URL, captcha=True), "captcha", None),
-        ):
-            with self.subTest(reason=reason):
-                page = waiting(routes={SIGNIN_URL: screen(SIGNIN_URL), CHECK_URL: landed})
-                result = self.person(page, View(True))
-                self.assertEqual(result.outcome, outcome)
-                self.assertEqual(result.steps[-1]["args_redacted"].get("check"), reason)
-                self.assertEqual(page.opened, [SIGNIN_URL, CHECK_URL])
-
     def test_an_ask_that_fails_counts_as_not_yet_and_a_close_that_fails_changes_nothing(self):
-        page, view = waiting(), View(RuntimeError("made-up"), "yes", 1, True)
+        view = View(RuntimeError("made-up"), "yes", 1, True)
         failing = signin.ViewDoor(open=view.open, done=view.done, close=mock.Mock(side_effect=RuntimeError("made-up")))
-        result = user_sign_in(page, SIGNIN_URL, CHECK_URL, HOST, failing)
-        self.assertEqual(result.outcome, SIGNED_IN)
+        self.assertEqual(self.person(one_step(), failing).outcome, SIGNED_IN)
         self.assertEqual(view.asks, 4)  # only the word True is a yes
 
     def test_slow_asks_end_the_wait_by_the_clock(self):
-        page, view = waiting(), View()
+        view = View()
         ticks = iter(range(0, 100_000, 60))
         with mock.patch.object(signin.time, "monotonic", lambda: next(ticks)):
-            result = self.person(page, view)
+            result = self.person(one_step(), view)
         self.assertEqual(result.outcome, "user_signin_not_finished")
         self.assertLess(view.asks, 140)
         self.assertEqual(view.closes, 1)
 
     def test_an_error_from_the_page_keeps_only_its_class_name_and_may_be_asked_again(self):
-        page, view = waiting(routes={CHECK_URL: account()}), View(True)  # the sign-in address cannot be opened
-        result = self.person(page, view)
+        with mock.patch.object(signin, "_find_signin", side_effect=KeyError(MARKER)):
+            result = user_sign_in(one_step(), SIGNIN_URL, HOST, View(True).door, [HOST])
         self.assertEqual((result.outcome, result.error_class), ("user_signin_error", "KeyError"))
+        self.assertNotIn(MARKER, repr(result))
         self.assertIn(result.outcome, REASON_CODES)
 
 

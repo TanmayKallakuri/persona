@@ -6,7 +6,8 @@ Nothing here imports kernel or tinfoil.
 
 When PERSONA_READ_ADDRESSES (a JSON list) is set, the worker is in reader mode: the browser
 is already signed in, and the agent walks that list of approved addresses and reads
-nothing out of the pages.
+nothing out of the pages. PERSONA_READ_KINDS (a JSON object) says what each of them holds,
+for a site whose pages were found after a sign-in.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ stop_if_settings_held()
 
 from pydantic import BaseModel, ConfigDict, Field  # noqa: E402
 
-from persona.guards import FORBIDDEN_PATTERNS, host_of  # noqa: E402
+from persona.guards import FORBIDDEN_PATTERNS, ReadAddresses, host_of, kinds_ok  # noqa: E402
 from worker.chat_model import GatewayChat  # noqa: E402
 from worker.tools import (  # noqa: E402
     KEEP_ACTIONS,
@@ -184,7 +185,12 @@ def read_addresses_from(environ) -> list[str] | None:
         or not all(isinstance(address, str) for address in addresses)
     ):
         raise ValueError("PERSONA_READ_ADDRESSES is not a list of addresses")
-    return addresses
+    if "PERSONA_READ_KINDS" not in environ:
+        return addresses
+    kinds = json.loads(environ["PERSONA_READ_KINDS"])
+    if not kinds_ok(kinds, addresses):
+        raise ValueError("PERSONA_READ_KINDS does not name a kind for each address")
+    return ReadAddresses(addresses, kinds)
 
 
 def build_agent(

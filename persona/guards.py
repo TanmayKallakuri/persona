@@ -19,7 +19,13 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 
 # Matched against the URL's path, query and fragment with everything but letters and
 # digits removed, so "add-to-cart", "add_to_cart" and "cart/add" are all caught.
-FORBIDDEN_PATTERNS = ("addtocart", "cartadd", "checkout", "logout", "remove", "delete")
+FORBIDDEN_PATTERNS = (
+    "addtocart", "cartadd", "checkout", "logout", "logoff", "signout", "signoff", "remove", "delete",
+    "cancel", "subscribe", "deactivate", "closeaccount", "payment", "paynow", "buynow", "buyagain", "orderagain",
+)  # fmt: skip
+# Matched against the whole words of the same text, because they stand inside other words:
+# "pay" in "repayable", "reorder" in "preorders".
+FORBIDDEN_WORDS = frozenset({"pay", "buy", "reorder"})
 
 # A button may be clicked only when its name is exactly one of these, after the name is
 # lower-cased and reduced to its words of letters joined by single spaces.
@@ -76,6 +82,8 @@ REASON_CODES = (
     "order_page_not_read",  # the walk finished, and an order page it opened was not read
     "page_incomplete",  # the page's orders had not loaded, or a request for them was refused
     "page_unreadable",  # the page showed an error, or nothing that could be made sense of
+    "no_history_found",  # after a sign-in: no page with the person's history was found on the site
+    "find_call_failed",  # after a sign-in: the model gave no answer that could be used, or the cap refused it
     "purchases_rejected",  # the page shows purchases, and none passed the checks
     "access_blocked",  # the page says that access is refused, in a line of its own
     "hosts_not_approved",  # signed in: the job's host list cannot be used
@@ -144,6 +152,11 @@ def check_navigate(url: str, site_host: str) -> Decision:
         if pattern in squashed:
             return Decision(
                 False, f"the URL matches the forbidden pattern '{pattern}'", "url_forbidden_pattern"
+            )
+    for word in re.findall(r"[a-z0-9]+", rest):
+        if word in FORBIDDEN_WORDS:
+            return Decision(
+                False, f"the URL matches the forbidden pattern '{word}'", "url_forbidden_pattern"
             )
     return Decision(True)
 
@@ -266,79 +279,102 @@ def names_history(url: str) -> bool:
     return urlsplit(url).path.casefold().rsplit("/", 1)[-1] in HISTORY_SEGMENTS
 
 
-def order_page(url: object, read_addresses: object) -> bool:
-    """Whether an address is a page purchases are read from: an approved address that
-    matches a pattern entry, one ending in /*, or, on a list with no pattern, an approved
-    purchase history. With a pattern the history only gives the links to the order pages."""
-    if not isinstance(read_addresses, (list, tuple)):
-        return False
-    patterns = [
-        entry
-        for entry in read_addresses
-        if isinstance(entry, str) and entry.endswith(_PATTERN_END)
-    ]
-    if not approved_address(url, read_addresses):
-        return False
-    return approved_address(url, patterns) if patterns else names_history(url)
-
-
 # Path segments that name a list of things a person saved on a shop.
 SAVED_SEGMENTS = frozenset(
     {"favorites", "favourites", "wishlist", "wishlists", "wish-list", "saved", "saved-items", "saved-for-later"}
 )
-
-
-def _names_list(url: str, names: frozenset) -> bool:
-    """Whether a path segment of the address is one of the names."""
-    try:
-        segments = urlsplit(url).path.casefold().split("/")
-    except ValueError:
-        return False
-    return any(segment in names for segment in segments)
-
-
-def saved_page(url: object, read_addresses: object) -> bool:
-    """Whether an address is a saved-items page of the list: an approved address that is
-    not an order page and has a path segment naming a list of saved items."""
-    if not isinstance(url, str) or order_page(url, read_addresses):
-        return False
-    if not approved_address(url, read_addresses):
-        return False
-    return _names_list(url, SAVED_SEGMENTS)
-
-
 # Path segments that name a list of things a person looked at on a shop. The whole
 # segment has to be one of these: "history" alone is an order history on many shops.
 VIEWED_SEGMENTS = frozenset(
     {"recently-viewed", "recently_viewed", "recentlyviewed", "browsing-history", "watch-history"}
 )
+WATCHED_SEGMENTS = frozenset({"watch-history"})
+# What a page that is read can hold: purchases, films, series or music a person watched or
+# heard, things looked at, and things saved. The first are the ones a site is least likely to
+# show to a visitor who is not signed in.
+PAGE_KINDS = ("orders", "watched", "viewed", "saved")
+
+
+class ReadAddresses(list):
+    """A job's approved addresses with the kind of page behind each, for a site whose pages
+    were found after a sign-in (persona/find_pages.py). A plain list has no kinds: there the
+    words of an address say what the page is. A kind approves nothing."""
+
+    def __init__(self, addresses: list[str], kinds: dict[str, str]) -> None:
+        super().__init__(addresses)
+        self.kinds = dict(kinds)
+
+
+def kinds_ok(kinds: object, addresses: list[str]) -> bool:
+    """Whether this names a kind for every address of the list, and nothing else."""
+    return (
+        isinstance(kinds, dict)
+        and set(kinds) == set(addresses)
+        and all(isinstance(kind, str) and kind in PAGE_KINDS for kind in kinds.values())
+    )
+
+
+def _names_list(url: str, names: frozenset) -> bool:
+    """Whether a path segment of the address is one of the names."""
+    return any(segment in names for segment in urlsplit(url).path.casefold().split("/"))
+
+
+def page_kind(url: object, read_addresses: object) -> str:
+    """What is read from a page: one of PAGE_KINDS, or "" for a page that is not read. A
+    page is of one kind only.
+
+    Purchases are read from an approved address that matches a pattern entry, one ending in
+    /*, or, on a list with no such pattern, from the approved purchase history itself. With a
+    pattern the history only gives the links to the order pages."""
+    if not isinstance(url, str) or not approved_address(url, read_addresses):
+        return ""
+    kinds = getattr(read_addresses, "kinds", None)
+    patterns = [entry for entry in read_addresses if isinstance(entry, str) and entry.endswith(_PATTERN_END)]
+    if kinds is None:
+        if approved_address(url, patterns) if patterns else names_history(url):
+            return "orders"
+        if _names_list(url, SAVED_SEGMENTS):
+            return "saved"
+        if _names_list(url, VIEWED_SEGMENTS):
+            return "watched" if _names_list(url, WATCHED_SEGMENTS) else "viewed"
+        return ""
+    if url in kinds:
+        one_by_one = any(kinds.get(pattern) == "orders" for pattern in patterns)
+        return "" if kinds[url] == "orders" and one_by_one else kinds[url]
+    return next((kinds.get(entry, "") for entry in patterns if approved_address(url, [entry])), "")
+
+
+def history_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is a page that lists many orders, and not the page of one."""
+    if page_kind(url, read_addresses) != "orders":
+        return False
+    kinds = getattr(read_addresses, "kinds", None)
+    return names_history(url) if kinds is None else url in kinds
+
+
+def order_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is a page purchases are read from."""
+    return page_kind(url, read_addresses) == "orders"
+
+
+def saved_page(url: object, read_addresses: object) -> bool:
+    """Whether an address is a page of the list with things the person saved."""
+    return page_kind(url, read_addresses) == "saved"
 
 
 def viewed_page(url: object, read_addresses: object) -> bool:
-    """Whether an address is a recently viewed page of the list: an approved address that
-    is not an order page or a saved-items page and has a path segment naming a list of
-    viewed items. A page is of one kind only: an order page first, then a saved-items
-    page, then this."""
-    if not isinstance(url, str) or order_page(url, read_addresses):
-        return False
-    if saved_page(url, read_addresses) or not approved_address(url, read_addresses):
-        return False
-    return _names_list(url, VIEWED_SEGMENTS)
+    """Whether an address is a page of the list with things the person looked at or watched."""
+    return page_kind(url, read_addresses) in ("viewed", "watched")
 
 
 def watched_page(url: object, read_addresses: object) -> bool:
     """Whether a page of viewed items lists the films and series a person watched."""
-    return viewed_page(url, read_addresses) and _names_list(url, frozenset({"watch-history"}))
+    return page_kind(url, read_addresses) == "watched"
 
 
 def read_page(url: object, read_addresses: object) -> bool:
-    """Whether a page's text is read: an order page, a saved-items page or a recently
-    viewed page."""
-    return (
-        order_page(url, read_addresses)
-        or saved_page(url, read_addresses)
-        or viewed_page(url, read_addresses)
-    )
+    """Whether a page's text is read: a page of any kind."""
+    return bool(page_kind(url, read_addresses))
 
 
 def is_link(element: dict) -> bool:

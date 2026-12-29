@@ -1,6 +1,6 @@
 import type { Dream, Site } from '../src/door';
 import {
-  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, importLabel, moreSitesLabel, othersLine, pageComingLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -48,6 +48,30 @@ test('a site has a name people know, or its key with a capital', () => {
   expect(siteName('ebay')).toBe('eBay');
   expect(siteName('bestbuy')).toBe('Best Buy');
   expect(siteName('target')).toBe('Target');
+  // A site out of a password file is its own domain, and needs no line in the app.
+  expect(siteName('hulu.com')).toBe('hulu.com');
+});
+
+test('the password import says how many sites it signs in to, what more there is, and what it left alone', () => {
+  expect([importLabel([]), importLabel(['hulu.com']), importLabel(['hulu.com', 'etsy.com'])]).toEqual([
+    'Keep for the next sign-in', 'Sign in to hulu.com', 'Sign in to 2 sites',
+  ]);
+  expect([moreSitesLabel(1), moreSitesLabel(14)]).toEqual(['Show 1 more site', 'Show 14 more sites']);
+  expect(othersLine(1)).toMatch(/ 1 other login in the file is not offered, /);
+  expect(othersLine(212)).toMatch(/ 212 other logins in the file are not offered, .* do not leave this phone and are not kept\.$/);
+  expect(othersLine(0)).not.toMatch(/other/);
+});
+
+test('a sign-in that found no history is no failure, and can be asked for again', () => {
+  const site: Site = { site: 'hulu.com', status: 'nothing_found', paused: false };
+  expect(statusLine(site)).toBe('Signed in, and found no history to read. Nothing was kept.');
+  expect(connectLabel(site)).toBe('Try hulu.com again');
+});
+
+test('while several sign-ins are on their way the user is told how long that takes, and not every name', () => {
+  const [one, two]: Site[] = ['hulu.com', 'etsy.com'].map((site) => ({ site, status: 'new', paused: false }));
+  expect(pageComingLine([one])).toMatch(/^If hulu\.com's own sign-in page opens, finish signing in there\./);
+  expect(pageComingLine([one, two])).toMatch(/^Persona signs in to 2 sites, one after another\. That takes a few minutes for each\./);
 });
 
 const STATUSES = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'signed_in', 'needs_sign_in', 'unknown'] as const;
@@ -86,7 +110,7 @@ test('a sign-in is on its way while a site is new and not paused', () => {
 });
 
 test('every refusal has its own sentence and none is a backend message', () => {
-  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'dream_needs_google', 'code_not_taken', 'signin_page_gone', 'offline', 'unknown'] as const;
+  const codes = ['sign_in_first', 'not_approved', 'site_stopped', 'one_dream_a_day', 'google_first', 'code_not_taken', 'signin_page_gone', 'offline', 'unknown'] as const;
   const lines = codes.map(errorLine);
   expect(new Set(lines).size).toBe(codes.length);
   for (const line of lines) {
@@ -111,12 +135,12 @@ test('a site that waits for a code says so, and only while its sign-in runs', ()
   expect(statusLine(sites[2])).toBe('Signed in');
 });
 
-test('a site whose own sign-in page waits says so, and says what Persona does not do', () => {
+test('a site whose own sign-in page waits says so, and says what Persona does not keep', () => {
   const waiting: Site = { site: 'bestbuy', status: 'new', paused: false, viewWanted: true };
   expect(statusLine(waiting)).toBe('Waiting for you to sign in to Best Buy. Use the button above.');
   expect(pageLines(waiting)).toEqual({
     title: 'Sign in to Best Buy',
-    detail: "Best Buy's own sign-in page waits for you for seven minutes. If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost. You can also close it to get a code. When Best Buy shows you signed in, close it and tap \"I'm signed in\". If Best Buy mails you a code, Persona fills it in from your connected Google mail and you send it. A code sent to your phone is yours to type. Persona types nothing else there and keeps no password.",
+    detail: "Best Buy's own sign-in page waits for you for seven minutes. Sign in there, or finish what it still asks. If the keyboard does not come up when you tap a field, close the page and open it again. Nothing is lost. You can also close it to get a code. When Best Buy shows you signed in, close it and tap \"I'm signed in\". If Best Buy mails you a code, Persona fills it in from your connected Google mail and you send it. A code sent to your phone is yours to type. Persona keeps nothing you type there.",
     button: 'Open Best Buy',
   });
   const sites: Site[] = [waiting, { ...waiting, site: 'ebay', paused: true }, { ...waiting, site: 'target', status: 'signed_in' }, site('new')];
@@ -127,7 +151,7 @@ test('a site whose own sign-in page waits says so, and says what Persona does no
 
 test('the two refusals about dreaming say what is so', () => {
   expect(errorLine('one_dream_a_day')).toBe('One dream a day. The next can start 24 hours after the last one began.');
-  expect(errorLine('dream_needs_google')).toBe('Dreaming needs your Google account. Connect Google first.');
+  expect(errorLine('google_first')).toBe('Connect Google first.');
 });
 
 test('a moment is written in the phone\'s own time', () => {

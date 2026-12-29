@@ -108,6 +108,7 @@ class FakeBackend:
         self.purchases: set[str] = set()  # the item_ref of every purchase stored
         self.reader_sites: list[str] | None = None  # None: the read-back has no reader_sites
         self.read_addresses: object = list(READ_ADDRESSES)  # what start_job gives a reader job
+        self.read_kinds: object = None  # and, for a site whose pages were found, what each holds
         self.allowed_hosts: object = list(ALLOWED_HOSTS)  # None: the reply has no allowed_hosts
         self.profile_name: object = PROFILE  # None: the reply has no profile_name
         self.waiting_sites: list[str] | None = None  # None: the read-back has no waiting_sites
@@ -237,6 +238,8 @@ class FakeBackend:
         extra = {"job_id": job["job_id"]}
         if role == "account_reader" and self.read_addresses is not None:
             extra["read_addresses"] = self.read_addresses
+            if self.read_kinds is not None:
+                extra["read_kinds"] = self.read_kinds
         if role == "account_reader" and self.allowed_hosts is not None:
             extra["allowed_hosts"] = self.allowed_hosts
         if role == "account_reader" and self.profile_name is not None:
@@ -781,6 +784,19 @@ class ReaderJobTest(DreamCase):
             self.assertEqual(finish["counts"]["steps"], 0)
             self.assertNotIn("trace_steps", finish)
             self.assertNotIn("site_record", finish)
+
+    def test_the_kinds_of_the_pages_go_with_the_addresses(self):
+        kinds = dict.fromkeys(READ_ADDRESSES, "orders")
+        for given, read in ((kinds, 1), ({}, 0), ({READ_ADDRESSES[0]: "bank"}, 0), ("orders", 0), ({"https://x": "orders"}, 0)):
+            self.setUp()
+            self.backend.reader_sites = [SITE_B]
+            self.backend.read_kinds = given
+            self.assertEqual(self.dream(sites=[SITE_B], max_jobs=1), 0, given)
+            self.assertEqual(len(self.read_sites), read, given)
+            if read:
+                self.assertEqual(self.read_sites[0][1].kinds, kinds)
+            else:
+                self.assertEqual(self.jobs(), [(1, SITE_B, 1, "failed", "address_not_approved")])
 
     def test_a_start_reply_without_a_profile_name_fails_the_job_and_opens_nothing(self):
         for name in (None, "", "persona-", "persona-" + "9C3D" * 8, PROFILE + "0", ["x"], 5,

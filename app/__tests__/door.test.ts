@@ -1,4 +1,4 @@
-import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_MESSAGE, parseState, signinCodeOf, type DoorFunction } from '../src/door';
+import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_MESSAGE, MAX_SITES, parseState, signinCodeOf, type DoorFunction } from '../src/door';
 
 const STATE = {
   sites: [
@@ -151,7 +151,7 @@ describe('codeOf', () => {
     expect(codeOf('the site is not approved for a signed-in read')).toBe('not_approved');
     expect(codeOf('this site is stopped')).toBe('site_stopped');
     expect(codeOf('a dream was started less than a day ago')).toBe('one_dream_a_day');
-    expect(codeOf('google is not connected')).toBe('dream_needs_google');
+    expect(codeOf('google is not connected')).toBe('google_first');
     // The backend's older refusal is no longer one the app names.
     expect(codeOf('no site is signed in')).toBe('unknown');
     expect(codeOf('TypeError: Network request failed')).toBe('offline');
@@ -166,7 +166,7 @@ describe('codeOf', () => {
       expect(codeOf('text in some other wording', code)).toBe('sign_in_first');
     }
     // A raised refusal has the code P0001 and is told apart by its words.
-    expect(codeOf('google is not connected', 'P0001', 400)).toBe('dream_needs_google');
+    expect(codeOf('google is not connected', 'P0001', 400)).toBe('google_first');
     expect(codeOf('something else', 'P0001', 400)).toBe('unknown');
   });
 
@@ -396,6 +396,63 @@ describe('a sign-in code', () => {
   test('a refusal of the backend keeps its own code', async () => {
     const rpc = jest.fn(async () => ({ data: null, error: { message: 'sign in first' }, status: 400 }));
     await expect(makeDoor(rpc).signinCode('bestbuy', '482913')).rejects.toMatchObject({ code: 'sign_in_first' });
+  });
+});
+
+describe('a login the user hands over', () => {
+  const LOGIN = { username: 'ada@example.com', password: ' made up, "quoted" ', address: 'https://www.hulu.com/login' };
+
+  test('it goes as it is, for one site, and what is no site is sent nowhere', async () => {
+    const rpc = jest.fn(async () => ({ data: { given: true }, error: null }));
+    await makeDoor(rpc).signinLogin('hulu.com', LOGIN);
+    const sent = { p_site: 'hulu.com', p_username: LOGIN.username, p_password: LOGIN.password };
+    expect(rpc.mock.calls).toEqual([['app_signin_login', { ...sent, p_address: LOGIN.address }]]);
+    await makeDoor(rpc).signinLogin('hulu.com', { ...LOGIN, address: null });
+    expect(rpc).toHaveBeenLastCalledWith('app_signin_login', sent);
+    const none = jest.fn(async () => ({ data: null, error: null }));
+    await expect(makeDoor(none).signinLogin('Hulu', LOGIN)).rejects.toMatchObject({ code: 'not_approved' });
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  test('an error holds nothing of the login', async () => {
+    const rpc = jest.fn(async () => ({ data: null, error: { message: `made-up text with ${LOGIN.password}` }, status: 400 }));
+    const error = await makeDoor(rpc).signinLogin('hulu.com', LOGIN).catch((caught: Error) => caught);
+    expect([String(error), JSON.stringify(error)].join()).not.toContain('made up');
+  });
+});
+
+describe('the sites of a password file, sorted', () => {
+  const never = async () => ({ data: null, error: null });
+
+  test('their domains are sent and nothing else, and only what was sent is told back', async () => {
+    const ask = jest.fn(async (_body: object) => ({
+      status: 200, data: { read: ['hulu.com', 'elsewhere.example', 'etsy.com', 5], other: ['reddit.com', 'chase.example'], more: 'x' },
+    }));
+    const sites = ['etsy.com', 'mybank.example', 'reddit.com', 'hulu.com'];
+    await expect(makeDoor(never, ask).sortSites(sites)).resolves.toEqual({ read: ['hulu.com', 'etsy.com'], other: ['reddit.com'] });
+    expect(ask.mock.calls).toEqual([[{ sites }]]);
+  });
+
+  test('a long file goes in parts, and the most telling of each part come first', async () => {
+    const sites = Array.from({ length: MAX_SITES + 2 }, (_, n) => `site-${n}.example`);
+    const ask = jest.fn(async (body: object) => {
+      const { sites: sent } = body as { sites: string[] };
+      return { status: 200, data: { read: sent.slice(0, 2).reverse(), other: sent.slice(-1) } };
+    });
+    const sorted = await makeDoor(never, ask).sortSites(sites);
+    expect(ask.mock.calls.map(([body]) => (body as { sites: string[] }).sites.length)).toEqual([MAX_SITES, 2]);
+    expect(sorted.read).toEqual(['site-1.example', `site-${MAX_SITES + 1}.example`, 'site-0.example', `site-${MAX_SITES}.example`]);
+    expect(await makeDoor(never, ask).sortSites([])).toEqual({ read: [], other: [] });
+  });
+
+  test('a refusal keeps its own code, and a reply that is none sorts nothing in', async () => {
+    for (const [status, code] of [[409, 'google_first'], [401, 'sign_in_first'], [429, 'chat_cap_reached'], [0, 'offline'], [502, 'chat_failed']] as const) {
+      const ask = async () => ({ status, data: { error: 'made-up text' } });
+      await expect(makeDoor(never, ask).sortSites(['hulu.com'])).rejects.toMatchObject({ code });
+    }
+    for (const data of [null, 'x', {}, { read: 'hulu.com', other: null }]) {
+      await expect(makeDoor(never, async () => ({ status: 200, data })).sortSites(['hulu.com'])).resolves.toEqual({ read: [], other: [] });
+    }
   });
 });
 
