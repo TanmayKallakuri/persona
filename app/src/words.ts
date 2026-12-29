@@ -9,6 +9,7 @@ const SITE_NAMES: Record<string, string> = {
   bestbuy: 'Best Buy',
   amc: 'AMC',
   fandango: 'Fandango',
+  primevideo: 'Prime Video',
   practicesoftwaretesting: 'Practice store',
 };
 

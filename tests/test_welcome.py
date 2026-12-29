@@ -17,7 +17,7 @@ from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError, dream_url
 from persona.login_store import Login, LoginStoreError, MemoryLoginStore
 from persona.signin import SIGNED_IN, SignInResult
-from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, run_welcome
+from persona.welcome import RESTORE_LOOK_SECONDS, RESTORE_LOOKS, SETTLE_SECONDS, _of_site, run_welcome
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 spec = importlib.util.spec_from_file_location("welcome_script", SCRIPTS / "welcome.py")
@@ -70,12 +70,24 @@ def rows(count: int = 5, failed_with: str | None = None) -> list[dict]:
 
 
 class FakeTab:
-    """The welcome's tab: it records where it is sent."""
+    """The welcome's tab: it records where it is sent, and holds its browser's cookies."""
 
     def __init__(self, case, moves: bool = True, raises: bool = False) -> None:
         self.case, self.moves, self.raises = case, moves, raises
         self.url = LOGIN.check_url  # where a confirmed sign-in leaves the tab
-        self.context = SimpleNamespace(pages=[self])
+        self.context = SimpleNamespace(pages=[self], new_cdp_session=lambda page: self)
+        self.cookies: list[dict] = []
+        self.late: list[dict] = []  # set by an answer that comes after the first deletes
+        self.deletes = True  # whether the browser deletes a cookie it is told to
+
+    def send(self, method, named=None):
+        if method == "Network.getAllCookies":
+            return {"cookies": [dict(cookie) for cookie in self.cookies]}
+        self.case.assertEqual(method, "Network.deleteCookies")
+        self.case.events.append("cookie deleted")
+        if self.deletes:
+            self.cookies.remove(named)
+        self.cookies, self.late = [*self.cookies, *self.late], []
 
     def goto(self, address):
         self.case.events.append(f"tab sent to {address}")
@@ -304,9 +316,10 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
-    def person_signin(self, page, signin_url, check_url, site_host, view):
+    def person_signin(self, page, signin_url, check_url, site_host, view, hosts):
         """The made-up sign-in by the person: it uses the door the way the real one does."""
         self.assertIs(page, self.tab)
+        self.assertEqual(hosts, HOSTS)
         self.assertEqual((signin_url, check_url, site_host), (*PERSON_PAGES, SITE_HOST))
         self.events.append("person's sign-in")
         view.open()
@@ -889,6 +902,45 @@ class WelcomeTest(WelcomeCase):
         others = [body for body in self.calls if body["op"] != "signin_view_put"]
         self.assertNotIn("FAKE-VIEW-TOKEN", json.dumps(others))
 
+    def test_only_the_sites_cookies_are_kept_of_a_persons_sign_in(self):
+        """The person's browser has no host list, so other hosts leave cookies in it."""
+        site = [
+            {"name": "s", "domain": f".{SITE_HOST}"},
+            {"name": "s", "domain": SITE_HOST},
+            {"name": "s", "domain": f"api.{SITE_HOST}"},
+        ]
+        others = [
+            {"name": "s", "domain": ".ads.example"},
+            {"name": "s", "domain": ".ads.example", "partitionKey": {"topLevelSite": "made-up"}},
+            {"name": "s", "domain": f"other.{SITE_HOST}"},  # a host nobody approved
+            {"name": "s", "domain": f"not{SITE_HOST}"},
+        ]
+        self.tab.cookies, self.tab.late = [*others, *site], [{"name": "late", "domain": ".ads.example"}]
+        self.assertEqual(self.person_welcome(), 0)
+        self.assertEqual(self.tab.cookies, site)
+        self.assertLess(self.events.index("tab sent to about:blank"), self.events.index("cookie deleted"))
+        self.assertLess(self.events.index("cookie deleted"), self.events.index("session kept"))
+
+        # A browser that keeps such a cookie all the same has its session thrown away.
+        self.setUp()
+        self.tab.cookies, self.tab.deletes = [*others, *site], False
+        with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):
+            self.assertEqual(self.welcome(), 1)
+        self.assertEqual(self.kept, [])
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["session_not_kept"])
+
+    def test_a_cookie_is_the_sites_when_an_approved_host_would_be_sent_it(self):
+        for domain, hosts, expected in (
+            ("www.shop.example", ["www.shop.example"], True),
+            (".shop.example", ["www.shop.example"], True),
+            ("api.shop.example", ["www.shop.example"], False),
+            ("api.shop.example", ["*.shop.example"], True),
+            (".shop.example", ["*.shop.example"], True),
+            ("workshop.example", ["*.shop.example"], False),
+            ("hop.example", ["www.shop.example"], False),
+        ):
+            self.assertIs(_of_site(domain, hosts), expected, (domain, hosts))
+
     @contextlib.contextmanager
     def fresh_browser(self, found=SIGNED_IN, healthy=True, blank=True, error=None):
         """The browser that looks at the session that was just kept, and what it finds."""
@@ -959,7 +1011,7 @@ class WelcomeTest(WelcomeCase):
             self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
 
     def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
-        def dropping(page, signin_url, check_url, site_host, view):
+        def dropping(page, signin_url, check_url, site_host, view, hosts):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
 
         with mock.patch.dict("persona.mapping.SIGNIN_PAGES", {SITE: PERSON_PAGES}):

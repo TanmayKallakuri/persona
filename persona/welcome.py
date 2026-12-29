@@ -41,7 +41,7 @@ from persona.browser import (
 from persona.account_name import read_account_name
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
-from persona.guards import allowed_hosts_ok, host_of
+from persona.guards import allowed_hosts_ok, covered, host_of
 from persona.login_store import LoginStoreError
 from persona.mapping import SIGNIN_PAGES, SITES
 from persona.profile_read import check_kept_session
@@ -61,6 +61,9 @@ _CODE = re.compile(r"[a-z0-9_]{1,40}")
 # After the tab is moved off the site, the browser needs a few seconds to write the tab's
 # new place into its profile. A save made sooner can keep the tab on the site's page.
 SETTLE_SECONDS = 6.0
+# How often the cookies are looked at, this far apart, until only the site's are left.
+COOKIE_LOOKS = 6
+COOKIE_LOOK_SECONDS = 1.0
 # The save restarts the browser with the tabs the profile now holds. The welcome looks at
 # them once, and then this many more times, this far apart.
 RESTORE_LOOKS = 5
@@ -77,16 +80,47 @@ def _code(value: object) -> str:
     return value if isinstance(value, str) and _CODE.fullmatch(value) else "unknown"
 
 
+def _of_site(domain: str, hosts: list[str]) -> bool:
+    """Whether a browser would send a cookie of this domain to one of the approved hosts:
+    the domain is one of them or stands above one."""
+    name = domain.lstrip(".").lower()
+    return covered(name, hosts) or any(f".{host.removeprefix('*.')}".endswith(f".{name}") for host in hosts)
+
+
+def only_the_sites_cookies(page, hosts: list[str], wait: Callable[[float], Any]) -> bool:
+    """Delete every cookie that belongs to no approved host, and say whether only the
+    site's are left. The browser a person signs in with has no host list, so other hosts
+    left theirs. A dream reaches the approved hosts alone and has no use for them. An answer
+    still on its way when the page was left can set one again, so it looks a few times."""
+    try:
+        browser = page.context.new_cdp_session(page)
+        for _ in range(COOKIE_LOOKS):
+            held = browser.send("Network.getAllCookies")["cookies"]
+            others = [cookie for cookie in held if not _of_site(cookie["domain"], hosts)]
+            if not others:
+                return True
+            for cookie in others:
+                named = {key: cookie[key] for key in ("name", "domain", "path", "partitionKey") if key in cookie}
+                browser.send("Network.deleteCookies", named)
+            wait(COOKIE_LOOK_SECONDS)
+    except Exception:
+        pass
+    return False
+
+
 def left_the_site(
-    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS
+    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS, hosts: list[str] | None = None
 ) -> bool:
     """Move the tab to a blank page, give the browser time to write that down, and say
     whether no tab shows a web page any more. The kept session is saved with no page open,
     so a browser that loads it starts on a blank tab and opens the site only after the page
-    block is set. scripts/kept_tab_check.py passes another wait to compare."""
+    block is set. scripts/kept_tab_check.py passes another wait to compare. With hosts, the
+    cookies of every other host are deleted once no page is open to set them again."""
     try:
         page.goto(BLANK_PAGE)
         if web_page_open(page):
+            return False
+        if hosts is not None and not only_the_sites_cookies(page, hosts, wait):
             return False
         wait(settle_seconds)
         return not web_page_open(page)
@@ -192,7 +226,8 @@ def run_welcome(
     refused: DreamStoreError | None = None  # the backend did not take the start mark
     stopped: BaseException | None = None  # the welcome is being stopped from outside
     try:
-        # A browser the person is let into has a screen. Any other has none.
+        # A browser the person is let into has a screen and no host list. Any other has no
+        # screen and reaches the approved hosts alone.
         made = browser(config.kernel_api_key, hosts, shown=True) if by_person else browser(config.kernel_api_key, hosts)
         with made as restricted:
             left = False
@@ -217,6 +252,7 @@ def run_welcome(
                                     done=lambda: store.signin_view_done(connection_id),
                                     close=lambda: store.signin_view_close(connection_id),
                                 ),
+                                hosts,
                             )  # fmt: skip
                         else:
                             signed = signin(
@@ -248,7 +284,9 @@ def run_welcome(
                                 login.username.casefold(), login.password.casefold()
                             ):  # fmt: skip
                                 name = None
-                        left = outcome == SIGNED_IN and left_the_site(signin_page, wait)
+                        left = outcome == SIGNED_IN and left_the_site(
+                            signin_page, wait, hosts=hosts if by_person else None
+                        )
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.
                 if started and outcome is None:
