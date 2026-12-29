@@ -656,6 +656,8 @@ class SigninBrowserTest(KernelBrowserTest):
     def test_show_gives_nothing_that_is_no_https_address_and_no_error_holds_kernels_words(self):
         for name, answer in (
             ("no address", SimpleNamespace(url=None)),
+            ("view only", SimpleNamespace(url="https://made-up.invalid/live", scope="read")),
+            ("no scope", SimpleNamespace(url="https://made-up.invalid/live")),
             ("not https", SimpleNamespace(url="http://made-up.invalid/live")),
             ("two lines", SimpleNamespace(url="https://made-up.invalid/live\nhttps://other.invalid/")),
             ("not a word", SimpleNamespace(url=5)),

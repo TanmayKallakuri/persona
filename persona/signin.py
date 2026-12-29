@@ -502,12 +502,22 @@ def _person_pass(page, signin_url: str, check_url: str, site_host: str, trace: _
     trace.begin("signin_check", check_url)
     if not _on_host(check_url, site_host):
         raise _Stop("user_signin_not_confirmed")  # the check address is not on the site: not opened
+    # The person said they are signed in. A redirect still on its way is let finish first:
+    # opening the check address over it could lose the sign-in it was about to complete.
+    _settle(page)
     response = page.goto(check_url)
     status = response.status if response is not None else 0
     if status in (403, 429):
         raise _Stop(f"http_{status}")
+    # Why it was not confirmed is noted as one of four fixed words, nothing from the page.
+    if status >= 400 or not status:
+        trace.note("check", "unauthorized" if status == 401 else "site_error")
+        raise _Stop("user_signin_not_confirmed")
     _settle(page)
+    if _captcha_visible(page):
+        raise _Stop("captcha")
     if not _stayed_open(page, check_url, site_host):
+        trace.note("check", "login_form" if page.locator(PASSWORD_FIELD).count() else "redirect")
         raise _Stop("user_signin_not_confirmed")
     return SIGNED_IN
 
