@@ -24,15 +24,18 @@ from persona.traits import (
     SUBJECTS_MESSAGE,
     SYSTEM_MESSAGE,
     SLOTS,
+    JoinCall,
     Labels,
     clean_label,
     interests_from_reply,
     join_labels,
     join_subjects,
+    keep_interests,
     label_items,
     labels_from_reply,
     messages_for,
     most_used,
+    sensitive_in_reply,
     traits_from_labels,
 )
 
@@ -835,6 +838,81 @@ class JoinedInterestsTest(unittest.TestCase):
         named = {"running vests": "running", "running shoes": "running"}
         self.assertEqual(join_labels(first, named).subjects, first.subjects)
         self.assertEqual(set(join_labels(first, {**named, "running": "running"}).subjects.values()), {"running"})
+
+    # An earlier joining saw these: running is joined, socks is an interest of one subject,
+    # and a map and a mug stand behind none.
+    SEEN = ["running shoes", "running shoes", "running vests", "socks", "socks", "socks", "maps", "mugs"]
+    RUNNING = {"running shoes": "running", "running vests": "running"}
+
+    def after(self, new: list, *entries, seen=SEEN, broader=RUNNING) -> dict:
+        """The interests after items of the subjects in new and a reply: the subjects of each."""
+        first = labelled(dict(enumerate(seen)))
+        labels = labelled(dict(enumerate([*seen, *new])))
+        reply = {"interests": list(entries)}
+        sent = list(dict.fromkeys(labels.subjects.values()))
+        call = JoinCall(None, interests_from_reply(reply, sent), sensitive_in_reply(reply))
+        joined = join_labels(labels, keep_interests(labels, first, broader, call)).subjects
+        found: dict = {}
+        for i, name in joined.items():
+            found.setdefault(name, []).append(labels.subjects[i])
+        return {name: sorted(set(subjects)) for name, subjects in found.items() if len(subjects) >= 3}
+
+    HELD = {"running": ["running shoes", "running vests"], "socks": ["socks"]}
+
+    def test_a_reply_about_old_items_alone_changes_no_interest(self):
+        for entries in (
+            [interest("race days", ["running shoes", "running vests", "maps"])],
+            [interest("running", ["running shoes", "running vests", "maps"])],
+            [interest("footwear", ["running shoes", "socks"])],
+            [interest("trips", ["maps", "mugs", "socks"])],
+            [],
+        ):
+            self.assertEqual(self.after(["kettles"], *entries), self.HELD, entries)
+
+    def test_a_new_subject_joins_an_interest_under_its_name_and_brings_no_old_item_in(self):
+        entry = interest("running", ["running shoes", "running vests", "fitness watches", "maps", "socks"])
+        found = self.after(["fitness watches"], entry)
+        self.assertEqual(found, {"running": ["fitness watches", "running shoes", "running vests"], "socks": ["socks"]})
+        # The name is enough: the reply need not list the old subjects again.
+        found = self.after(["fitness watches", "race bibs"], interest("running", ["fitness watches", "race bibs"]))
+        self.assertEqual(found["running"], ["fitness watches", "race bibs", "running shoes", "running vests"])
+
+    def test_a_new_subject_widens_an_interest_of_one_subject(self):
+        found = self.after(["hats"], interest("knitwear", ["socks", "hats", "mugs"]))
+        self.assertEqual(found, {"running": self.HELD["running"], "knitwear": ["hats", "socks"]})
+
+    def test_a_new_subject_does_not_rename_a_joined_interest_or_make_one_of_two(self):
+        for entry in (
+            interest("outdoor life", ["running shoes", "running vests", "tents"]),
+            interest("clothing", ["running vests", "socks", "tents"]),
+        ):
+            self.assertEqual(self.after(["tents"], entry), self.HELD, entry)
+        singles = ["socks"] * 3 + ["hats"] * 3
+        found = self.after(["scarves"], interest("knitwear", ["socks", "hats", "scarves"]), seen=singles, broader={})
+        self.assertEqual(found, {"socks": ["socks"], "hats": ["hats"]})
+
+    def test_old_items_that_stood_behind_nothing_make_an_interest_with_a_new_one(self):
+        found = self.after(["tents"], interest("hiking", ["maps", "mugs", "tents"]))
+        self.assertEqual(found, {**self.HELD, "hiking": ["maps", "mugs", "tents"]})
+        found = self.after(["maps"], interest("hiking", ["maps", "mugs"]))
+        self.assertEqual(found, {**self.HELD, "hiking": ["maps", "mugs"]})
+
+    def test_a_new_item_with_the_name_of_a_joined_interest_stands_behind_it(self):
+        self.assertEqual(self.after(["running"])["running"], ["running", "running shoes", "running vests"])
+
+    def test_a_joined_interest_the_reply_marks_as_sensitive_is_taken_apart(self):
+        for entry in (
+            interest("running", ["running shoes", "running vests"], sensitive=True),
+            interest("injury", ["running vests", "maps"], sensitive=True),
+            interest("running", "running shoes", sensitive="no"),
+        ):
+            self.assertEqual(self.after(["kettles"], entry), {"socks": ["socks"]}, entry)
+        ordinary = interest("running", ["running shoes", "running vests"])
+        self.assertEqual(self.after(["kettles"], interest("injury", ["maps", "running shoes"], sensitive=True), ordinary), self.HELD)
+
+    def test_the_first_joining_takes_the_reply_as_it_is(self):
+        found = self.after(self.SEEN, interest("running", ["running shoes", "running vests", "maps"]), seen=[], broader={})
+        self.assertEqual(found, {"running": ["maps", "running shoes", "running vests"], "socks": ["socks"]})
 
     def joined(self, items, subjects, brands=None):
         first = labelled(dict(enumerate(subjects)), brands)

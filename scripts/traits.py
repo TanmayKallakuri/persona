@@ -34,6 +34,7 @@ from persona.traits import (
     clean_label,
     join_labels,
     join_subjects,
+    keep_interests,
     label_items,
     most_used,
     traits_from_labels,
@@ -121,7 +122,8 @@ def join(
     changed. ask makes the call. It is made only when an item has no joined label yet.
     When it fails, no joined label is written: the joined labels stored before are
     published as they are, and an item without one is left out and asked about on the next
-    run. With no interest joined before, the first labels are published."""
+    run. With no interest joined before, the first labels are published. When it works, an
+    interest found before changes only through a new item (keep_interests)."""
     call = JoinCall(None)
     subjects = set(labels.subjects.values()) - {NO_TOPIC}
     if len(subjects) < 2:
@@ -153,7 +155,7 @@ def join(
                 del earlier.subjects[i]
                 earlier.brands.pop(i, None)
             return earlier, JOINED_VERSION, call
-        broader = call.broader
+        broader = keep_interests(labels, first, broader, call)
     joined = join_labels(labels, broader)
     to_store = []
     for i, item in enumerate(items):
