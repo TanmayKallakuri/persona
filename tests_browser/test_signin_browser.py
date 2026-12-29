@@ -12,7 +12,7 @@ import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from playwright.sync_api import sync_playwright
 
@@ -615,6 +615,25 @@ class OwnLoginTest(BrowserCase):
         pages[f"https://{HOST}/code"] = code
         result = self.own(pages, takes=False, code=True, mail=lambda host: CODE)
         self.assertEqual((self.seen, self.steps), ([f"https://{HOST}/code"], ["/done", "/code"]))
+
+    def test_ci_the_look_carries_personas_name_where_a_site_asks_for_it(self):
+        """The look's own tab is named, so the name stays when the site moves that tab on.
+        The page says it itself: what a routed request carries is not shown to a test."""
+        named: list[str] = []
+        real = self.answer
+
+        def answer(route, request):
+            if request.url.startswith(f"https://{HOST}/again"):
+                named.append(unquote(urlsplit(request.url).query))
+            real(route, request)
+
+        moves = f"<script>location.href = 'https://{HOST}/again?' + encodeURIComponent(navigator.userAgent);</script>"
+        pages = {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": "<p>ok</p>", f"https://{HOST}/again": ONE_STEP}
+        with mock.patch("persona.browser.NAMED_TO", (HOST,)), mock.patch.object(self, "answer", answer):
+            with mock.patch(f"{__name__}.ACCOUNT", moves):
+                self.own(pages)
+        self.assertEqual(len(self.seen), 1)  # not signed in there: the person's turn
+        self.assertRegex(named[0], r"^Mozilla/5\.0 .* Agent/Persona$")
 
     def test_ci_a_login_the_site_does_not_take_is_typed_once_and_left_to_the_person(self):
         result = self.own({SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": ONE_STEP}, takes=False)

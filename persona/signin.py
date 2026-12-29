@@ -42,6 +42,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from persona.browser import name_itself
 from persona.guards import covered, host_of, text_for_trace
 from persona.login_store import Login
 
@@ -573,6 +574,7 @@ def _signed_in_by_code(
             # person, the page that asks for it is not left.
             tab = page.context.new_page()
             try:
+                name_itself(tab, hosts)  # where the site asks for it: a new tab can lose the name
                 found = check_session(tab, login.check_url, site_host).outcome
             finally:
                 tab.close()
