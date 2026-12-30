@@ -49,6 +49,10 @@ SIGNED_IN = {
 
 class ImportedLoginBrowserTest(unittest.TestCase):
     def setUp(self):
+        # The made-up pages are short and at once complete. tests/test_find_pages.py has a slow one.
+        quick = mock.patch("persona.find_pages.MORE_BUILDS", 0)
+        quick.start()
+        self.addCleanup(quick.stop)
         self.playwright = sync_playwright().start()
         self.addCleanup(self.playwright.stop)
         port = free_port()

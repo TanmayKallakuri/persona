@@ -828,7 +828,9 @@ class SteeredSignInTest(OwnLoginTest):
                 self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
                 self.assertEqual(self.everything_sent().count(MARKER), 1)
                 row = next(row for row in result.steps if row["tool"] == "signin_steer")
-                self.assertEqual((row["args_redacted"], row["tokens_in"], row["tokens_out"]), ({"step": "login"}, 7, 3))
+                self.assertEqual((row["tokens_in"], row["tokens_out"]), (7, 3))
+                self.assertRegex(row["args_redacted"].pop("shown"), r"^f[12] p[12] c0 b1 l0$")
+                self.assertEqual(row["args_redacted"], {"step": "login", "sent": "login", "answer": "200"})
 
     def test_ck_the_model_finds_the_way_to_the_form(self):
         """No control says "Sign in": a menu opens it, behind a notice, in a tab of its own."""
@@ -881,9 +883,11 @@ class SteeredSignInTest(OwnLoginTest):
         """A press that leads to another site is taken back, and nothing of that site is offered."""
         away = f"""<button onclick="location.href='https://{OTHER}/login'">Continue</button><a href="https://{OTHER}/login">Partner</a>"""
         self.plan = [self.press("Continue"), self.login("email", "pw"), self.press("Continue")]
-        self.own({SIGNIN_URL: away, f"https://{OTHER}/login": OTHER_FORM})
+        result = self.own({SIGNIN_URL: away, f"https://{OTHER}/login": OTHER_FORM})
         self.assert_nothing_typed()
         self.assertEqual([shown["fields"] for shown in self.shown], [[], []])
+        steered = next(row["args_redacted"] for row in result.steps if row["tool"] == "signin_steer")
+        self.assertEqual(steered, {"shown": "f0 p0 c0 b1 l0", "step": "press", "led": "to another site, and back"})
         self.assertNotIn("Partner", json.dumps(self.shown))
         self.assertIn("led", self.shown[1]["done"][0])
 
@@ -927,15 +931,72 @@ class SteeredSignInTest(OwnLoginTest):
     def test_ck_a_mailed_code_with_letters_is_typed_letter_by_letter(self):
         boxes = "".join('<input maxlength="1" aria-label="Place %d">' % (n + 1) for n in range(5))
         joined = "<script>document.forms[0].onsubmit = (e) => { e.target.all.value = [...document.querySelectorAll('[maxlength]')].map((d) => d.value).join(''); }</script>"
+        scrambles = ONE_STEP.replace("<form ", """<form onsubmit="this.pw.value = 'x'" """)
         pages = {
-            SIGNIN_URL: (ONE_STEP, ACCOUNT), f"https://{HOST}/code": ACCOUNT,
+            SIGNIN_URL: (scrambles, ACCOUNT), f"https://{HOST}/code": ACCOUNT,
             f"https://{HOST}/done": f'<form action="/code" method="post">{boxes}<input type="hidden" name="all"><button>Go on</button></form>{joined}',
         }  # fmt: skip
         self.plan = [lambda content: {"step": "code", "code_field": told(content, "Place 1"), "send": told(content, "Go on")}]
         result = self.own(pages, code=True, mail=lambda host: "K7F3Q")
         self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done", "/code"]))
         self.assertIn("all=K7F3Q", self.posted(HOST))
+        self.assertEqual(self.shown[0]["login"], "used")  # the site went on, however it was sent
         self.assertNotIn("K7F3Q", repr(result) + json.dumps(self.shown))
+
+    def test_ck_a_form_in_a_frame_of_the_sites_own_domain_is_filled_in_and_no_other_frame_is_looked_at(self):
+        there = f"https://id.{HOST}/form"
+        frame = '<h1>Shop</h1><iframe src="%s" width="400" height="300"></iframe>'
+        self.plan = [self.login("email", "pw", "Go")]
+        result = self.own({SIGNIN_URL: (frame % there, ACCOUNT), there: ONE_STEP, f"https://id.{HOST}/done": "<p>ok</p>"})
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+        self.assertIn(MARKER, self.posted(f"id.{HOST}"))
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+        # The person does it there themselves: the site still says whether they are signed in.
+        result = self.own({SIGNIN_URL: (frame % there, ACCOUNT), there: ONE_STEP}, person=lambda page: self.steps.append("/done"))
+        self.assertEqual((result.outcome, len(self.seen)), (SIGNED_IN, 1))
+        self.shown = []
+        self.own({SIGNIN_URL: frame % f"https://{OTHER}/form", f"https://{OTHER}/form": OTHER_FORM})
+        self.assert_nothing_typed()
+        self.assertEqual([shown["fields"] for shown in self.shown], [[]])
+
+    def test_ck_a_person_who_goes_on_where_the_model_led_can_be_confirmed(self):
+        """Code found no sign-in. The model came to a form and left it to the person."""
+        odd = '<input name="user"><input name="store"><input type="password" name="pw"><button>Go</button>'
+        self.plan = [self.press("Me")]
+        pages = {FRONT: '<button onclick="location.href=\'/form\'">Me</button>', f"https://{HOST}/form": (odd, ACCOUNT)}
+        result = self.own(pages, start=FRONT, person=lambda page: self.steps.append("/done"))
+        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, [f"https://{HOST}/form"]))
+        self.assertEqual(result.steps[-1]["args_redacted"]["url"], f"https://{HOST}/form")
+
+    # A form of scripts alone: Enter does nothing in it, and its button sends it.
+    BUTTON_ONLY = """<input type="email" id="email"><input type="password" id="pw" aria-label="pw"><button id="go">Log in</button><script>
+      document.getElementById('go').addEventListener('click', async () => { {send} });</script>"""
+
+    def test_ck_a_login_that_enter_did_not_send_is_sent_by_the_button_and_typed_once(self):
+        send = "await fetch('/done', {method: 'POST', body: document.getElementById('pw').value}); location.href = '/login';"
+        self.plan = [self.press("Log in")]
+        result = self.own({SIGNIN_URL: (self.BUTTON_ONLY.replace("{send}", send), ACCOUNT)})
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+        self.assertEqual((self.shown[0]["login"], self.offered[0]["password_field"]), ("typed", ["none"]))
+        self.assertNotIn("login", self.offered[0]["step"])
+        sent = [(row["tool"], row["args_redacted"].get("sent")) for row in result.steps if "sent" in row["args_redacted"]]
+        self.assertEqual(sent, [("signin_submit", "nothing"), ("signin_steer", "login")])
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_ck_a_login_the_site_got_is_not_sent_again_and_a_button_that_sends_nothing_is_pressed_twice_at_most(self):
+        refused = "<script>document.getElementById('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') fetch('/refuse', {method: 'POST', body: JSON.stringify({pw: e.target.value})}); });</script>"
+        self.statuses, self.plan = {f"https://{HOST}/refuse": 401}, [self.press("Log in")] * 3
+        result = self.own({SIGNIN_URL: self.BUTTON_ONLY.replace("{send}", "") + refused, f"https://{HOST}/refuse": "no"})
+        row = next(row for row in result.steps if row["tool"] == "signin_submit")
+        self.assertEqual((row["args_redacted"], len(self.seen), self.shown), ({"sent": "login", "answer": "401"}, 1, []))
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+        self.own({SIGNIN_URL: self.BUTTON_ONLY.replace("{send}", "")})
+        self.assertEqual((len(self.shown), len(self.seen)), (2, 1))
+        self.assertNotIn(MARKER, self.everything_sent())
+        # A write that does not show the login may have carried it: one press, no more.
+        self.shown, self.plan = [], [self.press("Log in")] * 3
+        self.own({SIGNIN_URL: self.BUTTON_ONLY.replace("{send}", "") + refused.replace("{pw: e.target.value}", "{pw: 'scrambled'}")})
+        self.assertEqual((len(self.shown), len(self.seen)), (1, 1))
 
     def test_ck_what_a_sign_in_needs_none_of_is_not_offered(self):
         body = "".join(f"<button>{name}</button>" for name in ("Buy now", "Cancel membership", "Create account", "Reset password", "Help"))

@@ -80,6 +80,11 @@ SUBJECTS_MESSAGE = "Subjects already used for this person. Reuse one when it fit
 WATCHED = "watched on "
 WATCHED_MESSAGE = f"""A line that starts with "viewed: {WATCHED}" is not about shopping. After the name of the service comes the title of a film or a series the person watched. Its subject is the genre or the field of that title, such as "crime dramas", "baking shows" or "space documentaries", and never the title itself. When you do not know the title and its words do not say, its subject is "films and series". Its brand is null."""
 
+# How the words of a game, a course, a group or an event begin that a site lists as the
+# person's own (persona/extract.py). The message below is sent only with such a line.
+ACTIVE = "active on "
+ACTIVE_MESSAGE = f"""A line that starts with "viewed: {ACTIVE}" is not about shopping. After the name of the website comes the name of a game, a course, a group, a team or an event the person has or takes part in there. Its subject is the activity or the field it is about, such as "strategy games", "guitar lessons" or "trail running", and never the name itself. When you do not know it and its words do not say, its subject is "{NO_TOPIC}". Its brand is null."""
+
 # How the words of an event from a job mail begin (persona/mail.py), before the site's name.
 # The message below is sent only with such a line.
 APPLIED = "applied for a job on "
@@ -172,6 +177,8 @@ def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
         )
     if any(_watched(item) for item in items):  # what a watched title is
         messages.append({"role": "system", "content": WATCHED_MESSAGE})
+    if any(_active(item) for item in items):  # what a game, a course or a group is
+        messages.append({"role": "system", "content": ACTIVE_MESSAGE})
     if any(_job(item) for item in items):  # what a line from a job mail is
         messages.append({"role": "system", "content": JOBS_MESSAGE})
     messages.append({"role": "user", "content": "\n".join(lines)})
@@ -181,6 +188,11 @@ def messages_for(items: list, subjects: Iterable = ()) -> list[dict]:
 def _watched(item: object) -> bool:
     """A film or a series from a history file: an item looked at whose words say so."""
     return isinstance(item, dict) and item.get("kind") == "viewed" and _words(item).startswith(WATCHED)
+
+
+def _active(item: object) -> bool:
+    """A game, a course, a group or an event of the person's own on a site, by its words."""
+    return isinstance(item, dict) and item.get("kind") == "viewed" and _words(item).startswith(ACTIVE)
 
 
 def _job(item: object) -> bool:
@@ -251,7 +263,7 @@ def labels_from_reply(reply: object, items: list) -> Labels:
         if _other(items[i]):
             continue  # a name in a calendar title or a project is no brand the person shops for
         brand = clean_label(entry.get("brand"))
-        if _watched(items[i]):
+        if _watched(items[i]) or _active(items[i]):
             brand = None  # the service and a title are no brand the person shops for
         # A role has to stand in the title, not in the words this code put before it.
         words = _words(items[i]).partition(": ")[2] if _job(items[i]) else _words(items[i])
@@ -321,11 +333,12 @@ def _traits(
         sittings = _sittings(items, members)
         if sittings is not None:
             value["sittings"] = sittings
-        titles = [_words(items[i]) for i in members if _watched(items[i])]
-        if titles:
-            # Counted apart and each title once: one watched in three months is three items.
-            value["searches"] -= len(titles)
-            value["watched"] = len(set(titles))
+        for name, is_one in (("watched", _watched), ("active", _active)):
+            titles = [_words(items[i]) for i in members if is_one(items[i])]
+            if titles:
+                # Counted apart and each title once: one watched in three months is three items.
+                value["searches"] -= len(titles)
+                value[name] = len(set(titles))
         jobs = [i for i in members if _job(items[i])]
         if jobs:
             applied = sum(1 for i in jobs if _words(items[i]).startswith(APPLIED))

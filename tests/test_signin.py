@@ -209,6 +209,11 @@ class FakePage:
         self.pressed: list[tuple] = []
         self.chosen: list[str] = []
 
+    def on(self, event, handler):
+        pass  # what a page sends is seen in a real browser (tests_browser)
+
+    remove_listener = on
+
     @property
     def url(self):
         return self.screen.url

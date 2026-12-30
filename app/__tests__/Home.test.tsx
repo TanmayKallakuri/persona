@@ -40,8 +40,9 @@ const SETTLED: State = {
   ...RESTING,
   sites: RESTING.sites.map((site) => (site.status === 'new' ? { ...site, status: 'signed_in' as const } : site)),
 };
+/** A dream with no sign-in on its way. */
 const DREAMING: State = {
-  ...RESTING,
+  ...SETTLED,
   dream: { status: 'open', startedAt: null, finishedAt: null, sites: 1, sitesRead: 0, itemsKept: 0, reads: [], kept: null },
 };
 const FINISHED: State = {
@@ -673,6 +674,36 @@ test('the page of a sign-in the user has just asked for opens by itself once it 
   expect(signIn).toHaveBeenCalledTimes(1);
   expect(door.signinDone).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: "I'm signed in" })).toBeOnTheScreen();
+});
+
+test('a dream that waits for the sign-ins shows their pages above the light, opens the ones asked for, and takes codes', async () => {
+  jest.useFakeTimers();
+  const sites = (more: Partial<Site>): Site[] => SETTLED.sites.map((site) => (site.site === 'ebay' ? { ...site, status: 'new' as const, ...more } : site));
+  const { door, ended } = setUp({ ...SETTLED, sites: SETTLED.sites.map((site) => ({ ...site, status: 'signin_retry' as const })) });
+  const page: State = { ...DREAMING, sites: sites({ viewWanted: true }) };
+  const signIn = jest.fn(async (_site: string): Promise<State> => page);
+  await render(<Home door={door} onSessionEnded={ended} connectGoogle={google} connectBank={bank} signInOnSite={signIn} />);
+  // The dream was started while the sign-in is still on its way.
+  door.state.mockResolvedValue({ ...DREAMING, sites: sites({}) });
+  await fireEvent.press(screen.getByRole('button', { name: 'Try eBay again' }));
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+  expect(screen.getByText('Starting once your sign-ins are done.')).toBeOnTheScreen();
+  door.state.mockResolvedValue(page);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(5_000);
+  });
+  expect(signIn).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('Dreaming')).toBeOnTheScreen();
+  door.state.mockResolvedValue({ ...DREAMING, sites: sites({ codeWanted: true }) });
+  await fireEvent.press(screen.getByRole('button', { name: "I'm signed in" }));
+  expect(door.signinDone).toHaveBeenCalledWith('ebay');
+  expect(screen.getByLabelText('Code from eBay')).toBeOnTheScreen();
+  // With no sign-in left the dream says what it said before.
+  door.state.mockResolvedValue(DREAMING);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(5_000);
+  });
+  expect(screen.getByText('Starting in a minute or two.')).toBeOnTheScreen();
 });
 
 /** What Home shows after a first import: one site that is signed in, and one of before it. */
