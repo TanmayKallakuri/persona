@@ -940,6 +940,31 @@ class SteeredSignInTest(OwnLoginTest):
         self.assertEqual(self.shown[0]["login"], "used")  # the site went on, however it was sent
         self.assertNotIn("K7F3Q", repr(result) + json.dumps(self.shown))
 
+    def test_ck_a_form_in_a_frame_of_the_sites_own_domain_is_filled_in_and_no_other_frame_is_looked_at(self):
+        there = f"https://id.{HOST}/form"
+        frame = '<h1>Shop</h1><iframe src="%s" width="400" height="300"></iframe>'
+        self.plan = [self.login("email", "pw", "Go")]
+        result = self.own({SIGNIN_URL: (frame % there, ACCOUNT), there: ONE_STEP, f"https://id.{HOST}/done": "<p>ok</p>"})
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+        self.assertIn(MARKER, self.posted(f"id.{HOST}"))
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+        # The person does it there themselves: the site still says whether they are signed in.
+        result = self.own({SIGNIN_URL: (frame % there, ACCOUNT), there: ONE_STEP}, person=lambda page: self.steps.append("/done"))
+        self.assertEqual((result.outcome, len(self.seen)), (SIGNED_IN, 1))
+        self.shown = []
+        self.own({SIGNIN_URL: frame % f"https://{OTHER}/form", f"https://{OTHER}/form": OTHER_FORM})
+        self.assert_nothing_typed()
+        self.assertEqual([shown["fields"] for shown in self.shown], [[]])
+
+    def test_ck_a_person_who_goes_on_where_the_model_led_can_be_confirmed(self):
+        """Code found no sign-in. The model came to a form and left it to the person."""
+        odd = '<input name="user"><input name="store"><input type="password" name="pw"><button>Go</button>'
+        self.plan = [self.press("Me")]
+        pages = {FRONT: '<button onclick="location.href=\'/form\'">Me</button>', f"https://{HOST}/form": (odd, ACCOUNT)}
+        result = self.own(pages, start=FRONT, person=lambda page: self.steps.append("/done"))
+        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, [f"https://{HOST}/form"]))
+        self.assertEqual(result.steps[-1]["args_redacted"]["url"], f"https://{HOST}/form")
+
     # A form of scripts alone: Enter does nothing in it, and its button sends it.
     BUTTON_ONLY = """<input type="email" id="email"><input type="password" id="pw" aria-label="pw"><button id="go">Log in</button><script>
       document.getElementById('go').addEventListener('click', async () => { {send} });</script>"""

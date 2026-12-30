@@ -285,7 +285,9 @@ def _wait_for_answer(page, pressed_at: str, code_sent: bool = False) -> bool:
                     or _captcha_visible(page)
                 )
         except PlaywrightError:
-            answered = False  # a page on its way to another cannot be looked at yet
+            # A page on its way to another cannot be looked at yet. A frame that is gone took
+            # its form with it.
+            answered = getattr(page, "is_detached", lambda: False)()
         if answered:
             return not first
         left = deadline - _now_ms()
@@ -667,9 +669,23 @@ def _signin_form(page) -> tuple | None:
     return None if places is None else tuple(None if place is None else fields[place] for place in places)
 
 
-def _asks_to_sign_in(page) -> bool:
-    return bool(
-        page.locator(PASSWORD_FIELD).count() or CODE_FIELD in _code_fields(page) or _signin_control(page) or _signin_form(page)
+def _spots(page, domain: str) -> list:
+    """The page, and the frames of the site's own domain it shows: some sites put their
+    sign-in form into one. A frame of anybody else is not looked at."""
+    spots = [page]
+    for frame in page.frames[1:]:
+        try:
+            if _on_domain(frame.url, domain) and frame.frame_element().is_visible():
+                spots.append(frame)
+        except PlaywrightError:
+            pass  # gone by now
+    return spots
+
+
+def _asks_to_sign_in(page, domain: str) -> bool:
+    return _signin_control(page) or any(
+        spot.locator(PASSWORD_FIELD).count() or CODE_FIELD in _code_fields(spot) or _signin_form(spot)
+        for spot in _spots(page, domain)
     )
 
 
@@ -766,6 +782,10 @@ def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | No
             continue
         opened.append(address)
         form = _signin_form(page)
+        if form is None and any(
+            spot.locator(PASSWORD_FIELD).count() or _signin_form(spot) for spot in _spots(page, domain)[1:]
+        ):
+            return address, None  # the form stands in a frame: the model goes on there
         if form is None and page.locator(PASSWORD_FIELD).count() == 0:
             trace.begin("signin_follow")
             if not _signin_control(page, press=True):
@@ -800,7 +820,7 @@ def _shows_signed_in(page, address: str, domain: str) -> str:
         raise _Stop("captcha")
     if not _on_domain(page.url, domain):
         return "redirect"
-    return "login_form" if _asks_to_sign_in(page) else SIGNED_IN
+    return "login_form" if _asks_to_sign_in(page, domain) else SIGNED_IN
 
 
 def _signed_in_by_code(

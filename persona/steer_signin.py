@@ -161,12 +161,25 @@ class _Steer:
             text = re.sub(re.escape(value), "[theirs]", text, flags=re.I)
         return text
 
+    def spots(self) -> list:
+        """Where a form may stand: the page and the frames of the site's own domain."""
+        return signin._spots(self.page, self.domain)
+
+    def form_spot(self):
+        """Where the site asks for a password, or None."""
+        return next((spot for spot in self.spots() if spot.locator(signin.PASSWORD_FIELD).count()), None)
+
     def look(self) -> dict:
         """What the open page shows. Each thing the model may name gets an id."""
         self.items = {}
-        handles = self.page.locator(ITEMS).element_handles()
         counts = dict.fromkeys(_KINDS, 0)
-        for handle, item in zip(handles, self.page.evaluate(_ITEMS_JS, handles)):
+        found: list[tuple] = []
+        headings: list[str] = []
+        for spot in self.spots():
+            handles = spot.locator(ITEMS).element_handles()
+            found += zip(handles, spot.evaluate(_ITEMS_JS, handles))
+            headings += spot.locator("h1:visible, h2:visible").evaluate_all(_HEADINGS_JS)
+        for handle, item in found:
             if item is None or not self._may_be_used(item):
                 continue
             kind = item["kind"]
@@ -192,7 +205,7 @@ class _Steer:
             "site": self.domain,
             "page": {
                 "path": self.blanked(urlsplit(self.page.url).path[:120]),
-                "headings": [self.blanked(text) for text in self.page.locator("h1:visible, h2:visible").evaluate_all(_HEADINGS_JS)],
+                "headings": [self.blanked(text) for text in headings],
             },
             **shown,
             "username": "given" if self.named else "waiting",
@@ -242,9 +255,10 @@ class _Steer:
 
     def _type(self, handle, value: str) -> None:
         """Type into a field, in a document of the site's domain and in no other."""
-        if not signin._on_domain(self.page.url, self.domain):
+        frame = handle.owner_frame()
+        if frame is None or not all(signin._on_domain(url, self.domain) for url in (self.page.url, frame.url)):
             raise signin._Stop("signin_wrong_host")
-        signin._type(handle, value, host_of(self.page.url), "")
+        signin._type(handle, value, host_of(frame.url), "")
 
     def _send(self, name: str, field) -> None:
         if name in self.items:
@@ -292,11 +306,12 @@ class _Steer:
     def _sent(self, send: Callable[[], None], more: int) -> None:
         """Send the form that holds the login, and wait for the site's answer. more is how
         often a button may be pressed for it after this, when the site did not get it."""
-        before = signin._address_for_trace(self.page)
+        spot = self.form_spot() or self.page
+        before = signin._address_for_trace(spot)
         with signin._Sent(self.page, self.login.password) as sent:
             send()
             signin._settle(self.page)
-            if signin._wait_for_answer(self.page, before):
+            if signin._wait_for_answer(spot, before):
                 signin._settle(self.page)
         self.presses = min(more, sent.presses())
         sent.told(self.trace)
@@ -358,7 +373,7 @@ class _Steer:
         pressed."""
         if not self.used or self.asked_at is None:
             return False
-        return not self.page.locator(signin.PASSWORD_FIELD).count() and signin.CODE_FIELD not in signin._code_fields(self.page)
+        return self.form_spot() is None and not any(signin.CODE_FIELD in signin._code_fields(spot) for spot in self.spots())
 
 
 def steer(
@@ -375,9 +390,9 @@ def steer(
     page.on("response", hand.note)
     try:
         for turn in range(MAX_TURNS):
-            if time.monotonic() >= ends or signin._captcha_visible(page):
+            if time.monotonic() >= ends or any(signin._captcha_visible(spot) for spot in hand.spots()):
                 break
-            form_stays = page.locator(signin.PASSWORD_FIELD).count() > 0
+            form_stays = hand.form_spot() is not None
             if not form_stays:
                 hand.presses = 0  # the site went on: it has the login
             if hand.used and (hand.asked_at is None or form_stays and not hand.presses):
@@ -407,6 +422,10 @@ def steer(
                 trace.end(None if found == signin.SIGNED_IN else found)
                 if found == signin.SIGNED_IN:
                     return True, hand.asked_at
+        if hand.asked_at is None and not hand.used:
+            # The person goes on from here. What asks them now is what shows afterwards
+            # whether they are signed in.
+            hand.asked_at = hand._asks_here()
     except signin._Stop as stop:
         trace.end(str(stop))
         if str(stop) in ("http_403", "http_429"):
