@@ -26,6 +26,10 @@ export const IMPORT = {
   needsGoogle: 'Connect Google first.',
   button: 'Choose password file',
   found: 'Sites to sign in to',
+  whose: 'Which of these are yours?',
+  whoseDetail: 'A password file can hold logins of other people too. Persona picks only sites with a login of yours.',
+  mine: 'These are mine',
+  byUsername: 'Pick by username',
   notAPasswordFile: 'That is not a password file. Choose the CSV file your browser or password manager exported.',
   notRead: 'That file could not be read. Try again.',
   noneFound: 'That file has no login for a site Persona can use.',
@@ -51,6 +55,16 @@ export function sortingLine(stored: Stored): string {
 /** The sites the AI did not pick and the user still may. */
 export function moreSitesLabel(more: number): string {
   return `Show ${many(more, 'more site', 'more sites')}`;
+}
+
+/** How often a username stands in the file. */
+export function usernameLine(sites: number): string {
+  return many(sites, 'site', 'sites');
+}
+
+/** The usernames that are not shown yet. */
+export function moreUsernamesLabel(more: number): string {
+  return `Show ${many(more, 'more username', 'more usernames')}`;
 }
 
 /** The sites that are on no list. */
