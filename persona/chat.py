@@ -9,9 +9,6 @@ the dream is, as times and counts, and the person's traits (a founder's word of 
 December 2026). The model is shown it so that it can say what it is learning. It is
 kept nowhere here either: not stored, not printed, not logged, in no error.
 
-A request can also hold the domains of the sites in a person's password file, to be sorted
-(persona/site_sort.py). It is made and counted like a message, and nothing of it is kept.
-
 The model call is made here, on the pipeline's host, because the private provider's own
 client and the spend guard are here. The chat has a daily cap of its own.
 """
@@ -27,7 +24,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from persona import site_sort
 from persona.gateway import ModelCallTimeout, ModelCaller
 from persona.models import Model, Models
 from persona.spend import SpendCapReached, SpendGuard
@@ -42,6 +38,9 @@ MAX_BODY_BYTES = 400_000
 MAX_KNOWN_CHARS = 20_000  # what Persona holds on the person, as the model is shown it
 CHAT_DAILY_CAP_USD = 1.00
 CHAT_SPEND_FILE = "PERSONA_CHAT_SPEND_FILE"
+# The host and the backend end a request after 150 seconds, whatever is still running. This is
+# the most an answer can have inside that. Every other model call has no such end.
+CALL_SECONDS = 140
 
 CAP_REACHED = "chat_cap_reached"
 TIMEOUT = "chat_timeout"
@@ -188,14 +187,12 @@ def read_reply(text: object) -> tuple[str, list[dict]] | None:
     return reply.strip()[:MAX_REPLY_CHARS], notes
 
 
-def _ask(
-    guard: SpendGuard, model: Model, caller: ModelCaller, asked: tuple[list[dict], dict, str], read: Callable[[object], Any]
-) -> tuple[str | None, Any]:  # fmt: skip
-    """One model call through the spend guard: None and what `read` made of the reply, or one
-    of the four chat codes. It never raises."""
+def _ask(guard: SpendGuard, model: Model, caller: ModelCaller, request: Request) -> tuple[str | None, Any]:
+    """One model call through the spend guard: None and what read_reply made of the answer, or
+    one of the four chat codes. It never raises."""
     try:
-        response: Any = guard.call(model, lambda: caller(model.id, *asked))
-        made = read(response.choices[0].message.content)
+        response: Any = guard.call(model, lambda: caller(model.id, messages_for(request), SCHEMA, SCHEMA_NAME))
+        made = read_reply(response.choices[0].message.content)
         return (REPLY_NOT_VALID if made is None else None), made
     except SpendCapReached:
         return CAP_REACHED, None
@@ -213,24 +210,17 @@ def handle(
     the backend holds the token. Nothing of a message is in an error."""
     if not token or not hmac.compare_digest(token_sent.encode(), token.encode()):
         return 401, {"error": "not allowed"}
-    sites = site_sort.read_request(raw)
-    request = None if sites else read_request(raw, models.chat_models)
-    if not sites and request is None:
+    request = read_request(raw, models.chat_models)
+    if request is None:
         return 400, {"error": "not a chat request"}
-    model = models.models[request.model_id if request else models.chat_models[0]]
+    model = models.models[request.model_id]
     try:
         caller = caller_of(model)
     except Exception:
         return 502, {"error": CALL_FAILED}
-    if sites:
-        asked = (site_sort.messages_for(sites), site_sort.SCHEMA, site_sort.SCHEMA_NAME)
-        code, made = _ask(guard, model, caller, asked, lambda text: site_sort.read_reply(text, sites))
-    else:
-        code, made = _ask(guard, model, caller, (messages_for(request), SCHEMA, SCHEMA_NAME), read_reply)
+    code, made = _ask(guard, model, caller, request)
     if code is not None:
         return (429 if code == CAP_REACHED else 502), {"error": code}
-    if sites:
-        return 200, made
     reply, notes = made
     return 200, {"reply": reply, "notes": notes, "model": model.id}
 
@@ -248,7 +238,7 @@ def asgi_app(after: Callable[[], None] | None = None):
 
     def caller_of(model: Model) -> ModelCaller:
         if model.provider not in callers:
-            callers[model.provider] = caller_for(models.providers[model.provider], config)
+            callers[model.provider] = caller_for(models.providers[model.provider], config, CALL_SECONDS)
         return callers[model.provider]
 
     async def app(scope, receive, send) -> None:

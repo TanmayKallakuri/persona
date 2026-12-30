@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 
 import { EncryptedStore } from '../src/sessionStore';
-import { makeClient, phoneStore } from '../src/supabase';
+import { makeClient } from '../src/supabase';
 
 jest.mock('react-native-url-polyfill/auto', () => ({}));
 jest.mock('@supabase/supabase-js', () => ({
@@ -43,14 +43,6 @@ test('the client keeps the session in the encrypted store and looks for no sessi
   expect(createClient).toHaveBeenCalledWith(CONFIG.supabaseUrl, CONFIG.supabaseKey, {
     auth: { storage: expect.any(EncryptedStore), autoRefreshToken: true, persistSession: true, detectSessionInUrl: false },
   });
-});
-
-test('the logins the user imported are kept the way the session is: encrypted, with the key on this phone', async () => {
-  const store = phoneStore();
-  await store.setItem('persona.logins', 'a made-up login');
-  expect(await store.getItem('persona.logins')).toBe('a made-up login');
-  expect(await AsyncStorage.getItem('persona.logins')).not.toContain('made-up');
-  expect(SecureStore.setItemAsync).toHaveBeenLastCalledWith('persona.logins.key', expect.stringMatching(/^[0-9a-f]{64}$/), ON_THIS_PHONE);
 });
 
 test('the key that reads the session is readable only on this phone and only while it is unlocked', async () => {

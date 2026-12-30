@@ -64,6 +64,7 @@ REASON_CODES = (
     "signin_not_confirmed",  # sign-in: the check address did not stay open
     "signin_error",  # sign-in: the page raised an error
     "signin_code_not_received",  # sign-in: the site asked for a code and the user gave none in time
+    "signin_steer_failed",  # sign-in: the model gave no answer that could be used, or the page raised an error
     "signin_view_failed",  # sign-in by the person: the site's page could not be shown to them
     "user_signin_not_finished",  # sign-in by the person: they did not come back from the page in time
     "user_signin_not_confirmed",  # sign-in by the person: the site did not show them signed in
@@ -125,6 +126,14 @@ def host_of(url: str) -> str:
     return (urlsplit(url.strip()).hostname or "").lower()
 
 
+def forbidden_in(text: str) -> str:
+    """The first forbidden pattern or word the text holds, or ""."""
+    text = text.lower()
+    squashed = re.sub(r"[^a-z0-9]", "", text)
+    words = re.findall(r"[a-z0-9]+", text)
+    return next((p for p in FORBIDDEN_PATTERNS if p in squashed), "") or next((w for w in words if w in FORBIDDEN_WORDS), "")
+
+
 def check_navigate(url: str, site_host: str) -> Decision:
     """A URL may be opened when it is https, on the site's own host, and matches no
     forbidden pattern.
@@ -146,18 +155,9 @@ def check_navigate(url: str, site_host: str) -> Decision:
         return Decision(False, "the URL uses another port", "url_port")
     if (parts.hostname or "").lower() != site_host.lower():
         return Decision(False, f"the URL is not on {site_host}", "url_off_site")
-    rest = unquote(unquote(f"{parts.path}?{parts.query}#{parts.fragment}")).lower()
-    squashed = re.sub(r"[^a-z0-9]", "", rest)
-    for pattern in FORBIDDEN_PATTERNS:
-        if pattern in squashed:
-            return Decision(
-                False, f"the URL matches the forbidden pattern '{pattern}'", "url_forbidden_pattern"
-            )
-    for word in re.findall(r"[a-z0-9]+", rest):
-        if word in FORBIDDEN_WORDS:
-            return Decision(
-                False, f"the URL matches the forbidden pattern '{word}'", "url_forbidden_pattern"
-            )
+    found = forbidden_in(unquote(unquote(f"{parts.path}?{parts.query}#{parts.fragment}")))
+    if found:
+        return Decision(False, f"the URL matches the forbidden pattern '{found}'", "url_forbidden_pattern")
     return Decision(True)
 
 

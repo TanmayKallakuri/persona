@@ -1,7 +1,7 @@
-/** The app's door: the fifteen backend functions a signed-in user may call, and the chat.
+/** The app's door: the nineteen backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
-import type { Login } from './logins';
+import type { FoundSite } from './logins';
 
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
  * `signin_retry`: it never reported an end, and the user may ask again. `signin_failed`: it
@@ -18,11 +18,21 @@ export type SiteStatus =
   | 'unknown';
 /** `codeWanted`: the site asked for a code in the sign-in that is running, and the user
  * has not given one yet. `viewWanted`: the site's own sign-in page is open and waits for
- * the user to sign in there themselves. */
-export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean };
-/** The sites of a password file that are worth a sign-in: those that say the most about the
- * user, the most telling first, and the others. A site that is in neither is never signed in to. */
-export type Sorted = { read: string[]; other: string[] };
+ * the user to sign in there themselves. `loginSaved`: a login of the user's password file is
+ * tied to the site, and the next sign-in uses it. */
+export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean; loginSaved?: boolean };
+/** The user's password file as the backend holds it, as counts: the logins stored, their
+ * sites, and how many of those the model has not looked at yet. `givenUp`: it gave no answer
+ * for them, and the user may have it look again. */
+export type Stored = { saved: number; sites: number; waiting: number; givenUp: boolean };
+/** A stored login the user can pick: by its id, and never with its password. `host`: where it
+ * was saved. */
+export type StoredLogin = { id: string; username: string; host: string | null };
+/** A site of the password file that can be signed in to. `read`: the model found it worth
+ * reading. */
+export type PickSite = { site: string; read: boolean; logins: StoredLogin[] };
+/** The most telling site first. `putAside`: how many sites are never signed in to. */
+export type Picks = { sites: PickSite[]; putAside: number };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
 export type ReadName = 'calendar' | 'mail' | 'bank' | 'github' | 'traits';
@@ -68,8 +78,9 @@ export type Bank = { status: BankStatus; name: string | null };
 export type GithubStatus = GoogleStatus;
 export type Github = { status: GithubStatus; login: string | null };
 /** `testing`: the backend says this is a test account, one a founder marked. It may skip a dream.
- * `github`: missing from a backend that does not know GitHub yet, and then the app offers none. */
-export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank; github?: Github; testing?: boolean };
+ * `github`, `stored`: missing from a backend that does not know them yet, and then the app
+ * offers neither. */
+export type State = { sites: Site[]; dream: Dream | null; name: string | null; google: Google; bank: Bank; github?: Github; stored?: Stored; testing?: boolean };
 
 export type DoorCode =
   | 'sign_in_first'
@@ -95,12 +106,12 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done' | 'app_signin_login';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done' | 'app_logins_put' | 'app_logins' | 'app_logins_forget' | 'app_logins_sort' | 'app_signin_saved';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
 export type RpcReply = { data: unknown; error: RpcError | null; status?: number };
-export type Rpc = (name: DoorFunction, args?: Record<string, string>) => PromiseLike<RpcReply>;
+export type Rpc = (name: DoorFunction, args?: Record<string, unknown>) => PromiseLike<RpcReply>;
 
 /** One line of a conversation. The conversation lives on the phone and nowhere else. */
 export type ChatTurn = { role: 'user' | 'assistant'; text: string };
@@ -109,13 +120,13 @@ export type ChatReply = { reply: string; model: string; noted: number };
 /** What the backend's chat function answered: the HTTP status and the body. Status 0: it
  * was not reached. */
 export type AskReply = { status: number; data: unknown };
-export type Ask = (body: { message: string; history: ChatTurn[]; model?: string } | { sites: string[] }) => PromiseLike<AskReply>;
+export type Ask = (body: { message: string; history: ChatTurn[]; model?: string }) => PromiseLike<AskReply>;
 
 /** The longest message the chat takes, and how much of a conversation goes with one. */
 export const MAX_MESSAGE = 4000;
 export const MAX_HISTORY = 20;
-/** How many sites the backend sorts in one go. */
-export const MAX_SITES = 150;
+/** How many logins the backend stores in one call. */
+export const MAX_LOGINS = 200;
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 
 const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'nothing_found', 'signed_in', 'needs_sign_in'];
@@ -132,6 +143,7 @@ export const GITHUB_RETURN_TO = /^(persona:\/\/github|exp:\/\/(127\.0\.0\.1|loca
 /** A GitHub account's name: letters, digits and single hyphens, 39 at most. An account a
  * company made may have an underscore. */
 const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
+const LOGIN_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const SITE_KEY = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 /** The address of a site's sign-in page as the backend hands it out: https, one line. */
 const PAGE_ADDRESS = /^https:\/\/[^\s]{1,1990}$/;
@@ -234,6 +246,31 @@ function githubOf(value: unknown): Github | undefined {
 const READ_NAMES: readonly string[] = ['calendar', 'mail', 'bank', 'github', 'traits'];
 const READ_STATES: readonly string[] = ['waiting', 'running', 'done', 'failed', 'skipped'];
 
+/** What the backend says about the password file. A reply without it is from a backend that
+ * does not store one yet: there is nothing to offer. */
+function storedOf(value: unknown): Stored | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { saved, sites, waiting, given_up } = value as Record<string, unknown>;
+  return { saved: count(saved), sites: count(sites), waiting: Math.min(count(waiting), count(sites)), givenUp: given_up === true };
+}
+
+/** The stored logins the user can pick from. Anything the app cannot use is left out. */
+function picksOf(value: unknown): Picks {
+  const { sites, put_aside } = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
+  if (!Array.isArray(sites)) throw new DoorError('unknown');
+  const picks = sites.flatMap((entry): PickSite[] => {
+    const { site, pick, logins } = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (typeof site !== 'string' || !SITE_KEY.test(site) || !Array.isArray(logins)) return [];
+    const usable = logins.flatMap((login): StoredLogin[] => {
+      const { id, username, host } = (typeof login === 'object' && login !== null ? login : {}) as Record<string, unknown>;
+      if (typeof id !== 'string' || !LOGIN_ID.test(id) || typeof username !== 'string') return [];
+      return [{ id, username, host: typeof host === 'string' ? host : null }];
+    });
+    return usable.length > 0 ? [{ site, read: pick === 'read', logins: usable }] : [];
+  });
+  return { sites: picks, putAside: count(put_aside) };
+}
+
 /** The reads of a dream. One the app does not know, by its name or its state, is left out. */
 function readsOf(value: unknown): DreamRead[] {
   if (!Array.isArray(value)) return [];
@@ -273,11 +310,11 @@ export function parseState(value: unknown): State {
   if (typeof value !== 'object' || value === null || !Array.isArray((value as { sites?: unknown }).sites)) {
     throw new DoorError('unknown');
   }
-  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown; github?: unknown; testing?: unknown };
+  const reply = value as { sites: unknown[]; dream?: unknown; name?: unknown; google?: unknown; bank?: unknown; github?: unknown; logins?: unknown; testing?: unknown };
   const sites: Site[] = [];
   for (const entry of reply.sites) {
     if (typeof entry !== 'object' || entry === null) continue;
-    const { site, status, paused, code_wanted, view_wanted } = entry as Record<string, unknown>;
+    const { site, status, paused, code_wanted, view_wanted, login_saved } = entry as Record<string, unknown>;
     if (typeof site !== 'string' || !SITE_KEY.test(site)) continue;
     sites.push({
       site,
@@ -285,6 +322,7 @@ export function parseState(value: unknown): State {
       paused: paused === true,
       ...(code_wanted === true ? { codeWanted: true } : {}),
       ...(view_wanted === true ? { viewWanted: true } : {}),
+      ...(login_saved === true ? { loginSaved: true } : {}),
     });
   }
   let dream: Dream | null = null;
@@ -302,22 +340,31 @@ export function parseState(value: unknown): State {
     };
   }
   const github = githubOf(reply.github);
+  const stored = storedOf(reply.logins);
   return {
     sites, dream, name: nameOf(reply.name), google: googleOf(reply.google), bank: bankOf(reply.bank),
     ...(github ? { github } : {}),
+    ...(stored ? { stored } : {}),
     testing: reply.testing === true,
   };
 }
 
 export type Door = {
   state(): Promise<State>;
+  /** Ask for a sign-in to a site that is on Home already. A stored login that is tied to it is
+   * used. */
   connect(site: string): Promise<void>;
-  /** Ask for a sign-in and hand over the user's own login for it. The backend keeps it until
-   * the sign-in takes it, once. */
-  signinLogin(site: string, login: Login): Promise<void>;
-  /** Have the model sort the sites of a password file. It is sent their domains and nothing
-   * else of the file. */
-  sortSites(domains: string[]): Promise<Sorted>;
+  /** Store the logins of the user's password file, encrypted, before anything else is done with
+   * them. Gives how many the backend left out. Stored again, a login gets the new password. */
+  putLogins(found: FoundSite[]): Promise<number>;
+  /** The stored logins the user can pick from, by the names of the sites and the usernames. */
+  logins(): Promise<Picks>;
+  /** Take the stored logins of a site out, or with no site all of them. */
+  forgetLogins(site?: string): Promise<void>;
+  /** Have the model look again at the sites it gave no answer for. */
+  sortAgain(): Promise<void>;
+  /** Ask for a sign-in with a stored login. It is used for the site from then on. */
+  signinSaved(login: string): Promise<void>;
   /** Give the code a site sent the user, for the sign-in that is waiting for it. True: it
    * was taken. One code a sign-in: what is no code is never sent. */
   signinCode(site: string, typed: string): Promise<boolean>;
@@ -355,7 +402,7 @@ export type Door = {
 };
 
 export function makeDoor(rpc: Rpc, ask?: Ask): Door {
-  async function call(name: DoorFunction, args?: Record<string, string>): Promise<unknown> {
+  async function call(name: DoorFunction, args?: Record<string, unknown>): Promise<unknown> {
     let reply: RpcReply;
     try {
       reply = await rpc(name, args);
@@ -366,8 +413,7 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     if (reply.error) throw new DoorError(codeOf(reply.error.message, reply.error.code, reply.status));
     return reply.data;
   }
-  /** One call of the chat function. `early`: what its 409 means, that it is too soon to ask. */
-  async function tell(body: Parameters<Ask>[0], early: DoorCode): Promise<Record<string, unknown>> {
+  async function tell(body: Parameters<Ask>[0]): Promise<Record<string, unknown>> {
     if (!ask) throw new DoorError('chat_failed');
     let answered: AskReply;
     try {
@@ -377,7 +423,7 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
     }
     if (answered.status === 0) throw new DoorError('offline');
     if (answered.status === 401) throw new DoorError('sign_in_first');
-    if (answered.status === 409) throw new DoorError(early);
+    if (answered.status === 409) throw new DoorError('no_dream_yet');
     if (answered.status === 429) throw new DoorError('chat_cap_reached');
     if (answered.status !== 200) throw new DoorError('chat_failed');
     return typeof answered.data === 'object' && answered.data !== null ? (answered.data as Record<string, unknown>) : {};
@@ -390,25 +436,29 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
       await call('app_connect', { p_site: site });
     },
-    async signinLogin(site, { username, password, address }) {
-      if (!SITE_KEY.test(site)) throw new DoorError('not_approved');
-      const login = { p_site: site, p_username: username, p_password: password };
-      await call('app_signin_login', address === null ? login : { ...login, p_address: address });
-    },
-    async sortSites(domains) {
-      const parts: Sorted[] = [];
-      for (let at = 0; at < domains.length; at += MAX_SITES) {
-        const sent = domains.slice(at, at + MAX_SITES);
-        const told = await tell({ sites: sent }, 'google_first');
-        const group = (sites: unknown) => sent.filter((site) => Array.isArray(sites) && sites.includes(site));
-        // In the order the model gave them, the most telling first.
-        const placed = (sites: unknown) => group(sites).sort((a, b) => (sites as string[]).indexOf(a) - (sites as string[]).indexOf(b));
-        parts.push({ read: placed(told.read), other: group(told.other) });
+    async putLogins(found) {
+      const logins = found.flatMap(({ site, logins: these }) =>
+        these.map(({ username, password, address }) => ({ site, username, password, address })));
+      let leftOut = 0;
+      for (let at = 0; at < logins.length; at += MAX_LOGINS) {
+        const reply = await call('app_logins_put', { p_logins: logins.slice(at, at + MAX_LOGINS) });
+        leftOut += count(typeof reply === 'object' && reply !== null ? (reply as { left_out?: unknown }).left_out : 0);
       }
-      // The first of every part comes before the second of any.
-      const longest = Math.max(0, ...parts.map(({ read }) => read.length));
-      const read = Array.from({ length: longest }, (_, place) => parts.flatMap((part) => part.read.slice(place, place + 1))).flat();
-      return { read, other: parts.flatMap((part) => part.other) };
+      return leftOut;
+    },
+    async logins() {
+      return picksOf(await call('app_logins'));
+    },
+    async forgetLogins(site) {
+      if (site !== undefined && !SITE_KEY.test(site)) throw new DoorError('unknown');
+      await call('app_logins_forget', site === undefined ? undefined : { p_site: site });
+    },
+    async sortAgain() {
+      await call('app_logins_sort');
+    },
+    async signinSaved(login) {
+      if (!LOGIN_ID.test(login)) throw new DoorError('unknown');
+      await call('app_signin_saved', { p_login: login });
     },
     async signinCode(site, typed) {
       const code = signinCodeOf(typed);
@@ -482,7 +532,7 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (text.length < 1 || text.length > MAX_MESSAGE) throw new DoorError('chat_failed');
       if (model !== undefined && !MODEL.test(model)) throw new DoorError('chat_failed');
       const turns = history.slice(-MAX_HISTORY).map((turn) => ({ role: turn.role, text: turn.text }));
-      const data = await tell(model === undefined ? { message: text, history: turns } : { message: text, history: turns, model }, 'no_dream_yet');
+      const data = await tell(model === undefined ? { message: text, history: turns } : { message: text, history: turns, model });
       if (typeof data.reply !== 'string' || data.reply.trim().length < 1) throw new DoorError('chat_failed');
       return {
         reply: data.reply,

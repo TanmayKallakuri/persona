@@ -3,9 +3,9 @@
     modal deploy deploy/modal_app.py
 
 Modal starts `pickup` every two minutes. Each start takes one piece of the work the app
-asked for (a sign-in or a dream), runs it with scripts/pickup.py and ends. Only one
-container runs at a time, so two starts never overlap: a start that comes while a dream
-is being run waits for it.
+asked for (the sorting of a password file, a sign-in or a dream), runs it with
+scripts/pickup.py and ends. Only one container runs at a time, so two starts never overlap:
+a start that comes while a dream is being run waits for it.
 
 What the container holds:
 
@@ -75,12 +75,15 @@ FOLDERS = ("persona", "scripts", "worker")
 FILES = ("pyproject.toml", "README.md", "models.toml", "requirements-bu.txt", "requirements-bu.lock")
 
 EVERY_MINUTES = 2
-# A dream has three hours in scripts/pickup.py, and one start runs one piece.
-TIMEOUT_SECONDS = 4 * 60 * 60
+# A dream has six hours in persona/pickup.py and its reads three more, and one start runs one
+# piece.
+TIMEOUT_SECONDS = 10 * 60 * 60
 # One request to the backend, which reads at most four pages from Google.
 READ_SECONDS = 10 * 60
 # One read of the receipts in a mailbox: a model call for each mail.
 MAIL_SECONDS = 2 * 60 * 60
+# The labels and the traits of one user: a model call for 40 items, and one that joins them.
+TRAITS_SECONDS = 3 * 60 * 60
 # The test ground: every candidate on every shop in both ways, a model call for each step.
 COMPARE_SECONDS = 2 * 60 * 60
 
@@ -218,7 +221,7 @@ def import_history(user_id: str, file: str, source: str = "netflix", send: bool 
     # The day's spend total lives on the Volume, as for the pickup: one cap for all.
     env={"PERSONA_SPEND_FILE": f"{STATE}/spend.json"},
     max_containers=1,
-    timeout=60 * 60,
+    timeout=TRAITS_SECONDS,
     retries=0,  # a run that failed is not started again by Modal
 )
 def make_traits(user_id: str, tz: str = "America/Los_Angeles") -> None:

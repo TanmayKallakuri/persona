@@ -7,6 +7,7 @@ client inside the spend guard and returns the reply with its token counts.
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, Callable
 
 import httpx
@@ -43,6 +44,8 @@ class GatewayChat:
     ) -> None:
         self._url = gateway_url.rstrip("/") + "/chat"
         self._token = gateway_token
+        # The gateway gives up on a reply before this, and says so.
+        self._timeout = int(os.environ.get("PERSONA_LLM_TIMEOUT_SECONDS", "300"))
         # Called with the reply text when a reply fails the reply schema, before the raise.
         self._on_invalid_reply = on_invalid_reply
         self.tokens_in = 0
@@ -89,7 +92,7 @@ class GatewayChat:
 
         try:
             # trust_env=False: the gateway is on 127.0.0.1, never through a proxy.
-            async with httpx.AsyncClient(trust_env=False, timeout=300) as client:
+            async with httpx.AsyncClient(trust_env=False, timeout=self._timeout) as client:
                 response = await client.post(
                     self._url, json=payload, headers={TOKEN_HEADER: self._token}
                 )

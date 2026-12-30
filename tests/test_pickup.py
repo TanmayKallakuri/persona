@@ -33,6 +33,7 @@ from persona.pickup import (
     DREAM_SECONDS,
     GRACE_SECONDS,
     READS,
+    SORT_SECONDS,
     STOP_SIGNALS,
     UNWANTED,
     WELCOME_SECONDS,
@@ -59,6 +60,7 @@ PASSWORD = "made-up pass word 9"
 
 WELCOME = {"kind": "welcome", "user_id": USER, "site": SITE, "claim": CLAIM}
 A_DREAM = {"kind": "dream", "dream_id": DREAM, "user_id": USER}
+A_SORT = {"kind": "sort", "user_id": USER}
 
 
 def load_script(name: str):
@@ -404,12 +406,21 @@ class PickupTest(unittest.TestCase):
         )
         self.assertEqual(self.lines[-1], "Pieces of work taken: 2. Not ended well: 0.")
 
+    def test_a_stored_password_file_is_sorted_by_a_script_that_is_given_no_login(self):
+        self.assertEqual(self.pickup(Endpoint(A_SORT, WELCOME)), 0)
+        sort, _ = self.runs
+        self.assertEqual(sort["command"][1:], [str(SCRIPTS / "sort_sites.py"), "--user", USER])
+        self.assertTrue((SCRIPTS / "sort_sites.py").is_file())
+        self.assertEqual(sort["seconds"], SORT_SECONDS)
+        self.assertNotIn(PASSWORD, sort["env"].values())
+        self.assertIn("The sort ended with exit code 0.", self.lines)
+
     def test_a_script_gets_its_deadline_and_its_own_environment(self):
         self.pickup(Endpoint(WELCOME, A_DREAM))
         welcome, dream = self.runs
         self.assertEqual((welcome["seconds"], dream["seconds"]), (WELCOME_SECONDS, DREAM_SECONDS))
-        # The database closes a claimed sign-in after 15 minutes: the script and its grace end before.
-        self.assertLess(WELCOME_SECONDS + 2 * GRACE_SECONDS, 15 * 60)
+        # The database closes a started sign-in after 60 minutes: the script and its grace end before.
+        self.assertLess(WELCOME_SECONDS + 2 * GRACE_SECONDS, 60 * 60)
         for run in self.runs:
             self.assertNotIn("HTTPS_PROXY", run["env"])
         self.assertIn(PASSWORD, welcome["env"].values())
@@ -429,7 +440,7 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(self.pickup(endpoint), 1)
         self.assertEqual([Path(run["command"][1]).name for run in self.runs], ["dream.py", "welcome.py"])
         self.assertIn(
-            "The dream was stopped at its deadline of 180 minutes, with everything it started. It is not run again.",
+            "The dream was stopped at its deadline of 360 minutes, with everything it started. It is not run again.",
             self.lines,
         )
         self.assertEqual(self.lines[-1], "Pieces of work taken: 2. Not ended well: 1.")
@@ -483,7 +494,7 @@ class PickupTest(unittest.TestCase):
             [run["command"][2:] for run in reads],
             [["--user", USER]] * 4 + [["--user", USER, "--tz", "America/Los_Angeles"]],
         )
-        self.assertEqual([run["seconds"] for run in reads], [5 * 60, 25 * 60, 5 * 60, 3 * 60, 15 * 60])
+        self.assertEqual([run["seconds"] for run in reads], [5 * 60, 60 * 60, 5 * 60, 3 * 60, 120 * 60])
         for run in reads:  # what a dream is given: no proxy variable and no part of a login
             self.assertNotIn("HTTPS_PROXY", run["env"])
             self.assertNotIn(PASSWORD, run["env"].values())
@@ -547,9 +558,9 @@ class PickupTest(unittest.TestCase):
             for flag in ("--user", *(part for part in arguments if part.startswith("--"))):
                 self.assertIn(f'"{flag}"', source)
 
-    def test_a_dream_and_its_reads_fit_in_the_four_hours_one_start_has(self):
+    def test_a_dream_and_its_reads_fit_in_the_ten_hours_one_start_has(self):
         scripts = [DREAM_SECONDS, *(seconds for *_, seconds in READS)]
-        self.assertLess(sum(scripts) + len(scripts) * 2 * GRACE_SECONDS, 4 * 60 * 60)
+        self.assertLess(sum(scripts) + len(scripts) * 2 * GRACE_SECONDS, 10 * 60 * 60)
 
     def test_a_read_that_does_not_end_well_is_not_run_again_and_the_next_still_runs(self):
         self.codes["read_google_calendar.py"] = 1
@@ -559,7 +570,7 @@ class PickupTest(unittest.TestCase):
         self.assertEqual(self.names(), ["dream.py", "read_google_calendar.py", "read_mail.py", "sync_plaid.py", "read_github.py", "traits.py"])
         for line in (
             "The calendar read ended with exit code 1.",
-            "The mail read was stopped at its deadline of 25 minutes, with everything it started. It is not run again.",
+            "The mail read was stopped at its deadline of 60 minutes, with everything it started. It is not run again.",
             "The bank read could not be started (FileNotFoundError). It is not run again.",
             "The traits run ended with exit code 0.",
         ):
@@ -1142,12 +1153,12 @@ class WelcomeScriptTest(unittest.TestCase):
         self.ran: list[dict] = []
 
     def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring") -> int:
-        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, find=None):
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, find=None, steer=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({
                 "store": store, "logins": logins, "login": login, "user": user, "site": site, "claim": claim,
-                "find": find, "environment": dict(self.welcome.os.environ),
+                "find": find, "steer": steer, "environment": dict(self.welcome.os.environ),
             })  # fmt: skip
             return 0
 
@@ -1173,6 +1184,7 @@ class WelcomeScriptTest(unittest.TestCase):
         (ran,) = self.ran
         self.assertEqual((ran["store"], ran["logins"], ran["user"], ran["site"], ran["claim"]), ("the store", "the keyring", USER, SITE, None))
         self.assertIsNone(ran["find"])
+        self.assertIsNone(ran["steer"])
 
     def test_a_domain_is_a_site_out_of_a_password_file_and_its_pages_are_looked_for_with_the_one_model(self):
         self.assertEqual(self.main("--claim", CLAIM, site="shop.example"), 0)
@@ -1186,6 +1198,7 @@ class WelcomeScriptTest(unittest.TestCase):
         (page, cdp_url, domain, guard, model, caller), _ = find_pages.call_args
         self.assertEqual((page, cdp_url, domain), ("the page", "the browser's address", "shop.example"))
         self.assertEqual((guard.cap_usd, model.id, caller), (CONFIG.daily_cap_usd, "kimi-k3-1-pro", ("tinfoil", CONFIG)))
+        self.assertTrue(callable(ran["steer"]))  # the model may go on with the sign-in there
         for bad in ("shop", "https://shop.example", "shop.example/orders", "SHOP.example", "co.uk."):
             self.assertEqual(self.main(site=bad), 2, bad)
 

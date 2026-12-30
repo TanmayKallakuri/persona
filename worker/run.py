@@ -232,6 +232,8 @@ def build_agent(
         # Browser Use picks this from the model's name. The worker names no model,
         # so the main process sets it (WORKER_MODEL_TIMEOUT_SECONDS).
         llm_timeout=int(os.environ["PERSONA_LLM_TIMEOUT_SECONDS"]),
+        # A step holds one reply and one action, which has three minutes of its own.
+        step_timeout=int(os.environ["PERSONA_LLM_TIMEOUT_SECONDS"]) + 200,
         calculate_cost=False,
         directly_open_url=False,
         initial_actions=[{"navigate": {"url": start_url, "new_tab": False}}],

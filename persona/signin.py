@@ -1,8 +1,8 @@
 """Step E: sign a browser in to a site with a saved login, by code. Step L: check whether
 a kept session is still signed in.
 
-Signing in runs in the main process with no gateway and no worker started, so no model
-call can happen while a password is typed. It types only on the host of the sign-in
+Signing in runs in the main process with no gateway and no worker started, and no model
+is asked anything while a password is typed. It types only on the host of the sign-in
 address a person saved with the login. One pass: no retry, nothing solved, and no second
 form but the one code field of step BR below.
 It is the welcome's step. A dream never signs in: it calls check_session, which opens one
@@ -28,6 +28,9 @@ that says "Sign in". On the form it finds there it types the login the person ha
 once, and sends a code the site mailed for it. The person is shown the page only for what
 the site still asks. Signed in means that the page that asked for a sign-in, opened again,
 asks for none.
+
+Step CK: where code stops on such a site, at a page it does not know, the model goes on and
+code does what it asks (persona/steer_signin.py). It never sees the login.
 
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
@@ -77,8 +80,9 @@ PASSWORD_FIELD = 'input[type="password"]:visible'
 TEXT_FIELD = 'input[type="text"]:visible, input[type="email"]:visible, input:not([type]):visible'
 SIGNIN_FIELDS = f"{PASSWORD_FIELD}, {TEXT_FIELD}"
 VISIBLE_INPUTS = "input:visible"
+# The badge of a check that runs unseen (size=invisible) asks nothing of anybody and is no puzzle.
 CAPTCHA_FRAME = (
-    'iframe[src*="recaptcha"]:visible, iframe[src*="hcaptcha"]:visible, '
+    'iframe[src*="recaptcha"]:not([src*="size=invisible"]):visible, iframe[src*="hcaptcha"]:visible, '
     'iframe[src*="challenges.cloudflare.com"]:visible'
 )
 
@@ -165,6 +169,7 @@ class _Trace:
         self._tool = ""
         self._args: dict = {}
         self._started = 0.0
+        self.tokens = [0, 0]  # of the open step, when a model was asked in it
 
     def begin(self, tool: str, address: str | None = None) -> None:
         self._tool = tool
@@ -189,11 +194,11 @@ class _Trace:
                 "allowed": reason_code is None,
                 "reason_code": reason_code,
                 "latency_ms": int((time.monotonic() - self._started) * 1000),
-                "tokens_in": 0,
-                "tokens_out": 0,
+                "tokens_in": self.tokens[0],
+                "tokens_out": self.tokens[1],
             }
         )
-        self._tool = ""
+        self._tool, self.tokens = "", [0, 0]
 
 
 def _without_query(address) -> str:
@@ -650,8 +655,10 @@ def _open(page, address: str) -> int:
 def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | None, tuple | None]:
     """Open the page the login was saved on, or else the site's front door, and go to its
     sign-in form. Returns the address that asked for a sign-in and the form's fields, each
-    None when it was not found. A block ends the pass."""
+    None when it was not found. A page with a puzzle is left as it is, for the person. A
+    block ends the pass."""
     front = f"https://{domain}/"
+    opened: list[str] = []  # what showed a page of the site
     for address in dict.fromkeys((start, front)):
         trace.begin("signin_open", address)
         try:
@@ -667,11 +674,13 @@ def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | No
         if status < 400:
             _wait_for(page, SIGNIN_FIELDS)
             _settle(page)
-            if _captcha_visible(page):
-                raise _Stop("captcha")
+            if _on_domain(page.url, domain) and _captcha_visible(page):
+                trace.end("captcha")
+                return address, None
         trace.end()
         if status >= 400 or not _on_domain(page.url, domain):
             continue
+        opened.append(address)
         form = _signin_form(page)
         if form is None and page.locator(PASSWORD_FIELD).count() == 0:
             trace.begin("signin_follow")
@@ -680,11 +689,15 @@ def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | No
                 continue
             _settle(page)
             _wait_for(page, SIGNIN_FIELDS)
+            trace.end("captcha" if _captcha_visible(page) else None)
             if _captcha_visible(page):
-                raise _Stop("captcha")
-            trace.end()
+                return address, None
             form = _signin_form(page) if _on_domain(page.url, domain) else None
         return address, form
+    if opened and opened[0] == start != front:
+        # Neither shows a sign-in code knows. Whoever goes on begins where the login was saved.
+        _open(page, start)
+        _settle(page)
     return None, None
 
 
@@ -742,7 +755,14 @@ def _signed_in_by_code(
     return found == SIGNED_IN
 
 
-def _person_pass(page, start: str, domain: str, trace: _Trace, view: ViewDoor, hosts: list[str], login: Login | None) -> str:
+def _password_used(trace: _Trace) -> bool:
+    """Whether the password was typed. An error while it was counts: it may stand there."""
+    return any(row["tool"] == "signin_fill_password" and row["reason_code"] in (None, "signin_error") for row in trace.rows)
+
+
+def _person_pass(
+    page, start: str, domain: str, trace: _Trace, view: ViewDoor, hosts: list[str], login: Login | None, steer: Callable | None
+) -> str:
     asked_at, form = _find_signin(page, start, domain, trace)
 
     # With a login from the person's password file, code types it first. Often that is all.
@@ -750,6 +770,11 @@ def _person_pass(page, start: str, domain: str, trace: _Trace, view: ViewDoor, h
         page, login, form, asked_at, domain, trace, view.code, hosts
     ):  # fmt: skip
         return SIGNED_IN
+    # Where that stopped the model goes on (persona/steer_signin.py).
+    if login is not None and steer is not None:
+        signed_in, asked_at = steer(page, login, domain, hosts, trace, view.code, asked_at, _password_used(trace))
+        if signed_in:
+            return SIGNED_IN
 
     # The person signs in, or finishes it. Nothing is pressed here, and nothing typed but a
     # mailed code.
@@ -783,18 +808,19 @@ def _person_pass(page, start: str, domain: str, trace: _Trace, view: ViewDoor, h
 
 
 def user_sign_in(
-    page, start: str, domain: str, view: ViewDoor, hosts: list[str], login: Login | None = None
+    page, start: str, domain: str, view: ViewDoor, hosts: list[str], login: Login | None = None,
+    steer: Callable | None = None,
 ) -> SignInResult:  # fmt: skip
     """Sign the page's browser in to the site of this domain, for the person whose account it
     is. `start` is the address their login was saved on, or the site's front door. With a
     login, which the person handed over from their password file, code types it once, on the
-    domain and nowhere else. The person is shown the page when there is none, or when the
-    site does not show them signed in after that. `hosts` are the domain's. Returns the
-    outcome and the trace rows."""
+    domain and nowhere else. `steer` lets the model go on where code stops. The person is
+    shown the page when there is no login, or when the site does not show them signed in
+    after that. `hosts` are the domain's. Returns the outcome and the trace rows."""
     trace = _Trace(page)
     error_class = ""
     try:
-        outcome = _person_pass(page, start, domain, trace, view, hosts, login)
+        outcome = _person_pass(page, start, domain, trace, view, hosts, login, steer)
     except _Stop as stop:
         outcome = str(stop)
     except Exception as error:

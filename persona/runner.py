@@ -21,9 +21,10 @@ from persona.models import Models
 from persona.spend import SpendGuard
 
 WORKER_SCRIPT = REPO_ROOT / "worker" / "run.py"
-WORKER_TIMEOUT_SECONDS = 20 * 60
+# Below the hour of silence after which the database takes a dream for lost.
+WORKER_TIMEOUT_SECONDS = 50 * 60
 # The worker's own wait for one model reply. The gateway's limit is lower.
-WORKER_MODEL_TIMEOUT_SECONDS = 90
+WORKER_MODEL_TIMEOUT_SECONDS = 630
 # How long the main process waits between two questions to the page block's healthy().
 GUARD_CHECK_SECONDS = 0.5
 

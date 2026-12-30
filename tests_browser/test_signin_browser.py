@@ -8,17 +8,22 @@ from the pages below, so nothing reaches a network. No site, no Kernel browser a
 login store. The whole file is skipped when no local Chrome is found.
 """
 
+import json
+import tempfile
 import unittest
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import quote, unquote, urlsplit
 
 from playwright.sync_api import sync_playwright
 
-from persona import profile_read, signin
+from persona import profile_read, signin, steer_signin
 from persona.login_store import Login
+from persona.models import load_models
 from persona.signin import NOT_SIGNED_IN, SIGNED_IN, check_session, sign_in, web_page_open
+from persona.spend import SpendGuard
 from persona.welcome import only_the_sites_cookies, tab_gone
 
 HOST = "shop.test"
@@ -532,6 +537,8 @@ class OwnLoginTest(BrowserCase):
         self.pages.update({url: pair[signed_in] for url, pair in self.pairs.items()})
         super().answer(route, request)
 
+    steer = None  # the model's hand on the sign-in, where a test gives one
+
     def own(self, pages, start=SIGNIN_URL, takes=True, code=False, person=None, mail=None, login=LOGIN, domain=HOST):
         self.takes, self.asks_for_code, self.steps = takes, code, []
         self.pairs = {url: body for url, body in pages.items() if isinstance(body, tuple)}
@@ -549,7 +556,7 @@ class OwnLoginTest(BrowserCase):
             mock.patch.object(signin, "FIELD_WAIT_MS", 500), mock.patch.object(signin, "SETTLE_PAUSE_MS", 300),
             mock.patch.object(signin, "ANSWER_WAIT_MS", 1_000),
         ):  # fmt: skip
-            result = signin.user_sign_in(page, start, domain, door, [domain, f"*.{domain}"], login)
+            result = signin.user_sign_in(page, start, domain, door, [domain, f"*.{domain}"], login, self.steer)
         self.tools = [row["tool"] for row in result.steps]
         self.check = result.steps[-1]["args_redacted"].get("check")
         self.assertNotIn(CODE, repr(result))
@@ -713,7 +720,13 @@ class OwnLoginTest(BrowserCase):
         self.assertNotIn(MARKER, self.everything_sent())
         for pages in ({SIGNIN_URL: ONE_STEP + CAPTCHA_FRAME}, {FRONT: HEADER, SIGNIN_URL: ONE_STEP + CAPTCHA_FRAME}):
             result = self.own(pages, start=next(iter(pages)))
-            self.assertEqual((result.outcome, result.danger_kind, self.seen), ("captcha", "captcha", []))
+            self.assertIn("captcha", [row["reason_code"] for row in result.steps])
+            self.assertEqual(self.seen, [SIGNIN_URL])  # a puzzle is the person's to answer
+            self.assertEqual([text for _, _, text in self.requests if text], [])
+
+    def test_the_badge_of_a_check_that_runs_unseen_is_no_puzzle(self):
+        badge = CAPTCHA_FRAME.replace("api2/anchor", "api2/anchor?k=x&size=invisible&cb=y")
+        self.assertEqual(self.own({SIGNIN_URL: (ONE_STEP + badge, ACCOUNT)}).outcome, SIGNED_IN)
 
     def test_a_site_that_blocks_ends_the_pass_and_nobody_is_let_in(self):
         for status in (403, 429):
@@ -730,6 +743,178 @@ class OwnLoginTest(BrowserCase):
         with mock.patch.object(self, "answer", answer):
             result = self.own({SIGNIN_URL: ONE_STEP})
         self.assertEqual((result.outcome, self.seen, self.everything_sent().count(MARKER)), ("http_403", [], 1))
+
+
+def told(content, name):
+    """The id of what the open page calls `name`, among all that the model was shown."""
+    groups = ("fields", "choices", "buttons", "links")
+    return next(item["id"] for group in groups for item in content[group] if item["name"] == name)
+
+
+class SteeredSignInTest(OwnLoginTest):
+    """Step CK: where code stops, the model says what to do and code does it. The model here
+    is a list of steps, each given what the model was shown. The tests of code alone run once
+    more with it in the room, and may not change."""
+
+    def setUp(self):
+        self.shown: list[dict] = []
+        self.offered: list[dict] = []
+        self.plan = []  # with no step left the model leaves it to the person
+        self.addCleanup(self.nothing_of_the_login_was_told)
+
+    def nothing_of_the_login_was_told(self):
+        self.assertNotRegex(json.dumps(self.shown).lower(), f"{MARKER}|{USERNAME}|{CODE}")
+
+    def ask(self, model, messages, schema, name):
+        content = json.loads(messages[1]["content"])
+        self.shown.append(content)
+        self.offered.append({key: value["enum"] for key, value in schema["properties"].items()})
+        step = self.plan.pop(0) if self.plan else {"step": "person"}
+        answer = {key: "none" for key in schema["properties"]} | (step(content) if callable(step) else step)
+        if isinstance(answer.get("step"), Exception):
+            raise answer["step"]
+        return SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(answer)))],
+        )
+
+    def steer(self, *given):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(steer_signin, "PRESS_MS", 500):
+            guard = SpendGuard(cap_usd=1.0, path=Path(folder) / "spend.json")
+            return steer_signin.steer(*given, guard, load_models().model_for(steer_signin.ROLE), self.ask)
+
+    def press(self, name):
+        return lambda content: {"step": "press", "press": told(content, name)}
+
+    def login(self, name=None, password=None, send=None):
+        def step(content):
+            named = {"name_field": name, "password_field": password, "send": send}
+            return {"step": "login", **{key: told(content, value) for key, value in named.items() if value}}
+
+        return step
+
+    def test_ck_a_form_code_does_not_know_is_filled_in_the_way_the_model_says(self):
+        for name, form in (
+            ("a store number beside it", ONE_STEP.replace("<input type=\"email\"", "<input name=\"store\"><input type=\"email\"")),
+            ("a new password beside it", ONE_STEP + '<form action="/subscribe"><input type="password" name="new"></form>'),
+        ):  # fmt: skip
+            with self.subTest(name):
+                self.plan = [self.login("email", "pw", "Go")]
+                result = self.own({SIGNIN_URL: (form, ACCOUNT)})
+                self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+                self.assertEqual(self.everything_sent().count(MARKER), 1)
+                row = next(row for row in result.steps if row["tool"] == "signin_steer")
+                self.assertEqual((row["args_redacted"], row["tokens_in"], row["tokens_out"]), ({"step": "login"}, 7, 3))
+
+    def test_ck_the_model_finds_the_way_to_the_form(self):
+        """No control says "Sign in": a menu opens it, behind a notice, in a tab of its own."""
+        form = ONE_STEP.replace("<input type=\"email\"", "<input name=\"store\"><input type=\"email\"")
+        front = """<div id=n style="position:fixed;inset:0;background:#fff"><button onclick="n.remove()">Only what is needed</button></div>
+          <div role="button" onclick="m.hidden = false">Me</div><div id=m hidden><a href="/login" target="_blank">My page</a></div>"""
+        self.plan = [self.press("Only what is needed"), self.press("Me"), self.press("My page"), self.login("email", "pw")]
+        result = self.own({FRONT: front, SIGNIN_URL: (form, ACCOUNT)}, start=FRONT)
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+        self.assertEqual([step["step"] for step in self.shown[-1]["done"]], ["press"] * 3)
+
+    def test_ck_a_site_that_asks_how_to_sign_in_gets_the_way_the_model_picks(self):
+        ways = WAYS.replace("{ways}", '["Text me a code", "Use password for my account", "Use password or mail"]')
+        self.plan = [self.press("Use password for my account"), self.login(password="pw", send="Continue")]
+        result = self.own({SIGNIN_URL: (ways, ACCOUNT)})
+        self.assertEqual((result.outcome, self.seen), (SIGNED_IN, []))
+        self.assertNotIn("/send-code", self.everything_sent())
+        self.assertNotIn("Forgot your password?", json.dumps(self.shown))
+
+    def test_ck_a_notice_after_the_login_is_put_away_and_nothing_is_pressed_once_signed_in(self):
+        """The site has the person signed in only once its question is answered."""
+        asks = '<h1>Stay signed in?</h1><form action="/code" method="post"><button>Not now</button></form>'
+        self.plan = [self.press("Not now"), self.press("Not now")]
+        result = self.own({SIGNIN_URL: (ONE_STEP, ACCOUNT), f"https://{HOST}/done": asks, f"https://{HOST}/code": asks}, code=True)
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done", "/code"]))
+        self.assertEqual((len(self.plan), self.shown[0]["login"]), (1, "used"))
+
+    def test_ck_a_mailed_code_is_asked_for_and_typed_where_the_model_says(self):
+        digits = "".join('<input maxlength="1" aria-label="Digit %d">' % (n + 1) for n in range(6))
+        joined = "<script>document.forms[0].onsubmit = (e) => { e.target.all.value = [...document.querySelectorAll('[maxlength]')].map((d) => d.value).join(''); }</script>"
+        for name, field, label in (
+            ("one field", '<input name="x7" aria-label="Your number">', "Your number"),
+            ("a field for each digit", digits + '<input type="hidden" name="all">' + joined, "Digit 1"),
+        ):  # fmt: skip
+            with self.subTest(name):
+                pages = {
+                    SIGNIN_URL: (ONE_STEP, ACCOUNT), f"https://{HOST}/done": '<a href="/mail">Mail me a number</a>',
+                    f"https://{HOST}/mail": f'<form action="/code" method="post">{field}<button>Go on</button></form>',
+                    f"https://{HOST}/code": ACCOUNT,
+                }  # fmt: skip
+                mails = iter([None, CODE, CODE])
+                self.shown, code = [], lambda content: {"step": "code", "code_field": told(content, label), "send": told(content, "Go on")}
+                self.plan = [self.press("Mail me a number"), code]
+                result = self.own(pages, code=True, mail=lambda host: next(mails, None))
+                self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done", "/code"]))
+                self.assertEqual(self.posted(HOST).replace("&", "").count(CODE), 1)
+                self.assertEqual([shown["mailed_code"] for shown in self.shown], [True, True])
+
+    def test_ck_the_login_goes_to_the_sites_own_domain_whatever_the_model_says(self):
+        """A press that leads to another site is taken back, and nothing of that site is offered."""
+        away = f"""<button onclick="location.href='https://{OTHER}/login'">Continue</button><a href="https://{OTHER}/login">Partner</a>"""
+        self.plan = [self.press("Continue"), self.login("email", "pw"), self.press("Continue")]
+        self.own({SIGNIN_URL: away, f"https://{OTHER}/login": OTHER_FORM})
+        self.assert_nothing_typed()
+        self.assertEqual([shown["fields"] for shown in self.shown], [[], []])
+        self.assertNotIn("Partner", json.dumps(self.shown))
+        self.assertIn("led", self.shown[1]["done"][0])
+
+    def test_ck_a_page_that_moves_while_the_model_thinks_gets_nothing(self):
+        two = OTHER_FORM.replace('<input type="email"', '<input name="store"><input type="email"')
+
+        def moves(content):
+            self.page_open.goto(f"https://{OTHER}/login")
+            return self.login("email", "pw")(content)
+
+        real = self.steer
+        self.plan = [moves]
+        with mock.patch.object(self, "steer", lambda page, *more: (setattr(self, "page_open", page), real(page, *more))[1]):
+            self.own({SIGNIN_URL: two, f"https://{OTHER}/login": two})
+        self.assertNotIn(MARKER, self.everything_sent())
+
+    def test_ck_the_password_goes_into_a_password_field_only_and_once(self):
+        store = ONE_STEP.replace("<input type=\"email\"", "<input name=\"store\"><input type=\"email\"")
+        # In a field that shows what stands in it: that id is not among those for a password.
+        self.plan = [lambda content: {"step": "login", "password_field": told(content, "store")}]
+        self.own({SIGNIN_URL: store})
+        self.assertNotIn(MARKER, self.everything_sent())
+        self.assertEqual(self.offered[0]["password_field"], ["p1", "none"])
+        # The site shows its form again: the model is not asked for a second try.
+        self.shown, self.plan = [], [self.login("email", "pw"), self.login("email", "pw")]
+        self.own({SIGNIN_URL: store, f"https://{HOST}/done": store}, takes=False)
+        self.assertEqual((len(self.shown), len(self.seen), self.everything_sent().count(MARKER)), (1, 1, 1))
+
+    def test_ck_what_a_sign_in_needs_none_of_is_not_offered(self):
+        body = "".join(f"<button>{name}</button>" for name in ("Buy now", "Cancel membership", "Create account", "Reset password", "Help"))
+        self.own({SIGNIN_URL: body + '<a href="/account/delete">More</a><a href="/logout">Bye</a><a href="/help">Questions</a>'})
+        self.assertEqual([item["name"] for item in self.shown[0]["buttons"] + self.shown[0]["links"]], ["Help", "Questions"])
+
+    def test_ck_the_model_is_not_shown_the_login_when_the_page_shows_it(self):
+        front = (f"<h1>Hello {USERNAME.upper()}</h1><input value='{MARKER}' aria-label='Word'><button>{USERNAME}</button>"
+                 f"<button>Not {MARKER}?</button>")  # fmt: skip
+        self.own({SIGNIN_URL: front})
+        self.assertEqual(self.shown[0]["page"]["headings"], ["Hello [theirs]"])
+        self.assertEqual([item["name"] for item in self.shown[0]["buttons"]], ["[theirs]", "Not [theirs]?"])
+        self.assertEqual(self.shown[0]["fields"], [{"id": "f1", "name": "Word", "password": False, "filled": True}])
+
+    def test_ck_a_puzzle_a_refusal_and_a_model_that_fails(self):
+        wall = '<button onclick="location.href=\'/wall\'">Continue</button>'
+        # A puzzle: the model is not asked, and the person has the page.
+        self.own({SIGNIN_URL: "<button>Continue</button>" + CAPTCHA_FRAME})
+        self.assertEqual((self.shown, self.seen), ([], [SIGNIN_URL]))
+        # A refusal ends the pass, as everywhere.
+        self.statuses, self.plan = {f"https://{HOST}/wall": 403}, [self.press("Continue"), self.press("Continue")]
+        result = self.own({SIGNIN_URL: wall, f"https://{HOST}/wall": wall})
+        self.assertEqual((result.outcome, self.seen, len(self.plan)), ("http_403", [], 1))
+        # No answer: the person goes on.
+        self.plan = [{"step": RuntimeError("quotes the page")}]
+        result = self.own({SIGNIN_URL: wall})
+        self.assertEqual(len(self.seen), 1)
+        self.assertIn("signin_steer_failed", [row["reason_code"] for row in result.steps])
 
 
 class KeptCookiesTest(BrowserCase):

@@ -1,8 +1,8 @@
-import { loginsFrom, makeKeptLogins, siteOf, type Login, type Store } from '../src/logins';
+import { loginsFrom, siteOf } from '../src/logins';
 
 /** Every login here is made up. */
 const read = (text: string) =>
-  loginsFrom(text)?.found.map(({ site, logins }) => [site, ...logins.map((one) => `${one.username}|${one.password}|${one.host}|${one.address}`)]);
+  loginsFrom(text)?.found.map(({ site, logins }) => [site, ...logins.map((one) => `${one.username}|${one.password}|${one.address}`)]);
 
 test('the exports of browsers and password managers are read, whatever they call the columns', () => {
   for (const text of [
@@ -11,7 +11,7 @@ test('the exports of browsers and password managers are read, whatever they call
     '"url","username","password","httpRealm"\n"https://www.bestbuy.com/identity","ada@example.com","made-up-1",""',
     'folder,type,name,login_uri,login_username,login_password\n,login,Best Buy,https://www.bestbuy.com/identity,ada@example.com,made-up-1',
   ]) {
-    expect(read(text)).toEqual([['bestbuy.com', 'ada@example.com|made-up-1|www.bestbuy.com|https://www.bestbuy.com/identity']]);
+    expect(read(text)).toEqual([['bestbuy.com', 'ada@example.com|made-up-1|https://www.bestbuy.com/identity']]);
   }
 });
 
@@ -27,7 +27,7 @@ test('the file names the sites: each login belongs to the domain it was saved fo
     'https://amazon.com,ada,made-up-2', // the same login once more
     'https://amazon.com.other.example/,ada,made-up-4',
     'https://notamazon.com/?next=https://www.amazon.com,ada,made-up-5',
-    'https://www.amazon.com,,made-up-6', // no username, no password, and one too long: no login
+    'https://www.amazon.com,,made-up-6', // no username, no password, one too long and half a row: counted
     'https://www.amazon.com,ada,',
     `https://www.amazon.com,ada,${'x'.repeat(301)}`,
     'https://www.amazon.com',
@@ -36,7 +36,7 @@ test('the file names the sites: each login belongs to the domain it was saved fo
   expect(found?.found.map(({ site, logins }) => [site, logins.map((one) => one.password)])).toEqual([
     ['amazon.com', ['made-up-2']], ['primevideo.com', ['made-up-3']], ['other.example', ['made-up-4']], ['notamazon.com', ['made-up-5']],
   ]);
-  expect(found?.others).toBe(0);
+  expect(found?.others).toBe(4);
 });
 
 test('the address goes along without what stands behind its path, and only when it is a plain https one', () => {
@@ -70,34 +70,4 @@ test('a file that is no password file is none', () => {
   for (const text of ['', 'a letter to Ada', 'Title,Date\nA film,1/2/26', 'url,username\nhttps://www.bestbuy.com,ada', `url,username,password\n${'x'.repeat(5_000_001)}`]) {
     expect(loginsFrom(text)).toBeNull();
   }
-});
-
-function made() {
-  const kept = new Map<string, string>();
-  const store: Store = {
-    getItem: async (key) => kept.get(key) ?? null,
-    setItem: async (key, value) => void kept.set(key, value),
-    removeItem: async (key) => void kept.delete(key),
-  };
-  return { kept, store, logins: makeKeptLogins(store) };
-}
-const login = (username: string, password: string, address: string | null = null): Login => ({ username, password, address });
-
-test('the picked logins are kept by site, a newer one takes the place of the old, and all go together', async () => {
-  const { kept, logins: keeper } = made();
-  expect(await keeper.get('hulu.com')).toBeNull();
-  await keeper.keep([{ site: 'hulu.com', login: login('ada', 'old') }, { site: 'etsy.com', login: login('ada', 'made-up') }]);
-  await keeper.keep([{ site: 'hulu.com', login: login('bob', 'new', 'https://hulu.com/login') }]);
-  expect(await keeper.get('hulu.com')).toEqual(login('bob', 'new', 'https://hulu.com/login'));
-  expect(await keeper.get('etsy.com')).toEqual(login('ada', 'made-up'));
-  await keeper.forget();
-  expect(await keeper.get('etsy.com')).toBeNull();
-  expect(kept.size).toBe(0);
-});
-
-test('a phone that cannot read what it kept holds no login, and can keep new ones', async () => {
-  const { store } = made();
-  const keeper = makeKeptLogins({ ...store, getItem: async () => { throw new Error('made-up failure'); } });
-  expect(await keeper.get('hulu.com')).toBeNull();
-  await expect(keeper.keep([{ site: 'hulu.com', login: login('ada', 'x') }])).resolves.toBeUndefined();
 });

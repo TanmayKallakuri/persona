@@ -20,8 +20,8 @@ const keychain = {
   deleteItemAsync: (key: string) => SecureStore.deleteItemAsync(key, KEYCHAIN),
 };
 
-/** Keeps a value on this phone, encrypted: the session, and the logins the user imported. */
-export function phoneStore(): EncryptedStore {
+/** Keeps a value on this phone, encrypted: the session. */
+function phoneStore(): EncryptedStore {
   return new EncryptedStore(keychain, AsyncStorage, Crypto.getRandomBytesAsync);
 }
 

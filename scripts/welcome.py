@@ -45,6 +45,7 @@ from persona.find_pages import for_welcome as finder
 from persona.logins import machine_logins
 from persona.mapping import SITES, own_site
 from persona.models import ModelsError
+from persona.steer_signin import for_welcome as steerer
 from persona.welcome import run_welcome
 
 
@@ -75,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         # Made before the sign-in begins: only a mail that comes after this is looked in.
         mail_code = for_welcome(config, args.user, SITES.get(args.site) or f"https://{args.site}/")
         find = finder(config) if own_site(args.site) else None
+        steer = steerer(config) if own_site(args.site) else None
     except (ConfigError, ModelsError) as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
@@ -82,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
         config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
-        mail_code=mail_code, find=find,
+        mail_code=mail_code, find=find, steer=steer,
     )  # fmt: skip
 
 

@@ -30,9 +30,10 @@ from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 TOKEN_HEADER = "x-gateway-token"
 
-# How long the gateway waits for a model reply. Lower than the worker's own limit
+# The model takes the time it needs (a founder's word of 30 December 2026). This only ends a
+# call whose connection hangs. Lower than the worker's own limit
 # (WORKER_MODEL_TIMEOUT_SECONDS in persona/runner.py), so the gateway gives up first.
-MODEL_CALL_TIMEOUT_SECONDS = 75
+MODEL_CALL_TIMEOUT_SECONDS = 600
 
 
 class ModelCallTimeout(Exception):
