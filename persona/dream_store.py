@@ -18,9 +18,7 @@ import httpx
 FINISH_JOB_TRIES = 3
 FINISH_JOB_WAIT_SECONDS = 2.0
 # What a claim hands out, and the fields each kind comes with.
-WORK_FIELDS = {
-    "sort": ("user_id",), "welcome": ("user_id", "site", "claim"), "dream": ("dream_id", "user_id"), "tell": ("dream_id", "user_id"),
-}  # fmt: skip
+WORK_FIELDS = {"sort": ("user_id",), "welcome": ("user_id", "site", "claim"), "dream": ("dream_id", "user_id")}
 
 
 class DreamStoreError(Exception):
@@ -352,9 +350,8 @@ class DreamStore:
     def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
         is the sorting of a stored password file (user_id), a welcome (user_id, site, and the
-        claim that names this handing-out, with alone when nobody is there to finish it), a
-        dream (dream_id, user_id) or the word to its user that one has ended (the same), and the
-        database has marked it as taken. signin_sites are the sites the caller can sign in to: a welcome is
+        claim that names this handing-out) or a dream (dream_id, user_id), and the database has
+        marked it as taken. signin_sites are the sites the caller can sign in to: a welcome is
         handed out for those only. Sent once: a claim whose reply is lost is not
         asked for again, because the work it took would be handed out to nobody a second
         time."""
@@ -366,8 +363,7 @@ class DreamStore:
         fields = WORK_FIELDS[work["kind"]]
         if any(not isinstance(work.get(name), str) or not work[name] for name in fields):
             raise DreamStoreError(200, "the reply holds no work that can be used")
-        alone = {"alone": True} if work["kind"] == "welcome" and work.get("alone") is True else {}
-        return {"kind": work["kind"], **{name: work[name] for name in fields}, **alone}
+        return {"kind": work["kind"], **{name: work[name] for name in fields}}
 
     def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
         """Clear the stop on a site for a user. Returns the number of stops cleared."""

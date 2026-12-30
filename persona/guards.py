@@ -69,7 +69,6 @@ REASON_CODES = (
     "user_signin_not_finished",  # sign-in by the person: they did not come back from the page in time
     "user_signin_not_confirmed",  # sign-in by the person: the site did not show them signed in
     "user_signin_error",  # sign-in by the person: the page raised an error
-    "person_needed",  # a sign-in that ran by itself: what is left only the person can do
     "no_login_stored",  # no login is saved for the site
     "address_not_approved",  # signed in: the address is not on the approved list
     "no_page_opened",  # the reader finished without opening an approved page

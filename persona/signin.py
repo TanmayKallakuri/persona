@@ -523,19 +523,13 @@ class ViewDoor(NamedTuple):
     shown and hands its address to the backend, so the app can open it for that person.
     `done` says whether they came back from it. `close` says the wait is over. `code`, when
     given, looks for a code the site mailed: it is called with the page's host, and gives
-    the code once, or None. `present` says whether the person is there: a sign-in that runs by
-    itself (step CL) shows its page to nobody and waits for nobody."""
+    the code once, or None."""
 
     open: Callable[[], object]
     done: Callable[[], bool]
     close: Callable[[], object]
     code: Callable[[str], str | None] | None = None
-    present: bool = True
 
-
-# Whether the cursor stands in a field.
-_TYPING_JS = "() => Boolean(document.activeElement?.matches('input, textarea, select'))"
-PERSON_LOOKS = 6  # how often another tab is opened at most while the person has the page
 
 # Whether a field is still empty. What stands in it is not handed over. A field that is
 # gone by then is not waited for: the person is on another page.
@@ -570,27 +564,11 @@ def _mailed_code_typed(page, code: Callable[[str], str | None], hosts: list[str]
     return _type(still[2].element_handle(), found, still[0], still[1])
 
 
-def _person_done(page, view: ViewDoor, hosts: list[str], trace: _Trace, asked_at: str | None, domain: str) -> bool:
-    """Wait until the person says they are done on the site's page, until the site shows them
-    signed in, or until the time is up. An ask that fails counts as not yet. The page is
-    theirs: it is only looked at, for a field that waits for a code when their mail can be
-    looked in for one, and for whether it still asks for a sign-in."""
+def _person_done(page, view: ViewDoor, hosts: list[str], trace: _Trace) -> bool:
+    """Wait until the person says they are done on the site's page, or the time is up. An
+    ask that fails counts as not yet. The page is theirs: it is only looked at for a field
+    that waits for a code, and only when their mail can be looked in for one."""
     code = view.code
-    asked = asked_at is not None  # whether the site was seen asking for a sign-in
-    looked: list[str] = []  # where the page stood each time the site was asked in another tab
-
-    def signed_in() -> bool:
-        nonlocal asked
-        if _asks_to_sign_in(page, domain) or _captcha_visible(page):
-            asked = True
-            return False
-        led_to = _landing(page, domain)
-        # Another tab takes the keyboard: none is opened while the person is typing.
-        if not asked or led_to is None or looked.count(led_to) >= 2 or len(looked) >= PERSON_LOOKS or page.evaluate(_TYPING_JS):
-            return False
-        looked.append(led_to)
-        return _look_in_a_tab(page, asked_at, domain, hosts) == SIGNED_IN
-
     ends = time.monotonic() + VIEW_WAIT_SECONDS
     waited_ms = 0
     while waited_ms < VIEW_WAIT_SECONDS * 1000 and time.monotonic() < ends:
@@ -606,15 +584,6 @@ def _person_done(page, view: ViewDoor, hosts: list[str], trace: _Trace, asked_at
                     trace.note("code", "from_mail")
             except Exception:
                 pass  # the page moved on, or its error quotes the code: nothing is kept
-        try:
-            if signed_in():
-                trace.note("seen", "signed_in")
-                return True
-        except _Stop as stop:
-            if str(stop) != "captcha":
-                raise  # a site that refuses ends the pass
-        except Exception:
-            pass  # the page is on its way
         page.wait_for_timeout(VIEW_ASK_MS)
         waited_ms += VIEW_ASK_MS
     return False
@@ -838,19 +807,9 @@ def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | No
     return None, None
 
 
-def _landing(page, domain: str) -> str | None:
-    """Where the open page stands, without its query, when that is on the site's domain."""
-    address = page.url.split("#")[0].split("?")[0]
-    return address if _on_domain(address, domain) else None
-
-
-def _shows_signed_in(page, address: str, domain: str, asked: bool = True) -> str:
+def _shows_signed_in(page, address: str, domain: str) -> str:
     """Open the address that asked for a sign-in again. SIGNED_IN when it asks for none now,
-    or else one fixed word for why not. A block ends the pass. A site can be signed in to
-    without any address that asks for it by itself, in a box over its front page for one.
-    Then asked is False, and the address is where the sign-in led. That says less, so a page
-    with nothing on it does not count. Whether the session is any good is seen afterwards:
-    without pages of the person's history, opened in a new browser, it is not kept."""
+    or else one fixed word for why not. A block ends the pass."""
     status = _open(page, address)
     if status in (403, 429):
         raise _Stop(f"http_{status}")
@@ -861,24 +820,7 @@ def _shows_signed_in(page, address: str, domain: str, asked: bool = True) -> str
         raise _Stop("captcha")
     if not _on_domain(page.url, domain):
         return "redirect"
-    if _asks_to_sign_in(page, domain):
-        return "login_form"
-    return SIGNED_IN if asked or page.locator(_SIGNIN_CONTROLS).count() else "empty_page"
-
-
-def _look_in_a_tab(page, asked_at: str | None, domain: str, hosts: list[str]) -> str:
-    """What the site shows now, in a tab of its own: should it still want something of the
-    person, the page that asks for it is not left. With no address that asked for a sign-in
-    it is the one the open page stands on."""
-    address = asked_at or _landing(page, domain)
-    if address is None:
-        return "redirect"
-    tab = page.context.new_page()
-    try:
-        name_itself(tab, hosts)  # where the site asks for it: a new tab can lose the name
-        return _shows_signed_in(tab, address, domain, asked=asked_at is not None)
-    finally:
-        tab.close()
+    return "login_form" if _asks_to_sign_in(page, domain) else SIGNED_IN
 
 
 def _signed_in_by_code(
@@ -900,7 +842,14 @@ def _signed_in_by_code(
             trace.end(None if sent else "signin_code_not_received")
         trace.begin("signin_look")
         if page.locator(PASSWORD_FIELD).count() == 0 and CODE_FIELD not in _code_fields(page):
-            found = _look_in_a_tab(page, asked_at, domain, hosts)
+            # Asked in a tab of its own: should the site still want something of the
+            # person, the page that asks for it is not left.
+            tab = page.context.new_page()
+            try:
+                name_itself(tab, hosts)  # where the site asks for it: a new tab can lose the name
+                found = _shows_signed_in(tab, asked_at, domain)
+            finally:
+                tab.close()
         trace.end(None if found == SIGNED_IN else found)
     except _Stop as stop:
         found = str(stop)
@@ -934,16 +883,14 @@ def _person_pass(
             return SIGNED_IN
 
     # The person signs in, or finishes it. Nothing is pressed here, and nothing typed but a
-    # mailed code. One that runs by itself ends here, and stands among those that wait for them.
+    # mailed code.
     trace.begin("signin_by_person")
-    if not view.present:
-        raise _Stop("person_needed")
     try:
         view.open()
     except Exception:
         raise _Stop("signin_view_failed") from None
     try:
-        done = _person_done(page, view, hosts, trace, asked_at, domain)
+        done = _person_done(page, view, hosts, trace)
     finally:
         try:
             view.close()
@@ -956,13 +903,10 @@ def _person_pass(
     # The site says whether they are signed in. The person said so: a redirect still on its
     # way is let finish first, because opening an address over it could lose the sign-in it
     # was about to complete.
+    trace.begin("signin_check", asked_at)
     _settle(page)
-    address = asked_at or _landing(page, domain)
-    trace.begin("signin_check", address)
-    if asked_at:
-        found = _shows_signed_in(page, asked_at, domain)
-    else:
-        found = _shows_signed_in(page, address, domain, asked=False) if address else "redirect"
+    # A site that never asked for a sign-in cannot show that it no longer does.
+    found = _shows_signed_in(page, asked_at, domain) if asked_at else "never_asked"
     if found != SIGNED_IN:
         trace.note("check", found)  # a fixed word, nothing from the page
         raise _Stop("user_signin_not_confirmed")

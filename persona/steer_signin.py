@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as PlaywrightError
 
 from persona import signin
+from persona.browser import name_itself
 from persona.config import Config
 from persona.gateway import ModelCaller, caller_for
 from persona.guards import check_navigate, forbidden_in, host_of
@@ -320,8 +321,18 @@ class _Steer:
     def _asks_here(self) -> str | None:
         """The open page's address, when it asks for a sign-in opened by itself too. It is
         what is opened again to see whether the person is signed in."""
-        here = signin._landing(self.page, self.domain)
-        return here if signin._look_in_a_tab(self.page, None, self.domain, self.hosts) == "login_form" else None
+        address = self.page.url.split("#")[0].split("?")[0]
+        return address if self.opened(address) == "login_form" else None
+
+    def opened(self, address: str) -> str:
+        """What the address shows, opened in a tab of its own: the open page may still want
+        something and is not left."""
+        tab = self.page.context.new_page()
+        try:
+            name_itself(tab, self.hosts)
+            return signin._shows_signed_in(tab, address, self.domain)
+        finally:
+            tab.close()
 
     def _type_code(self, field, send: str) -> None:
         """The code the site mailed, once it is there. A code is typed once."""
@@ -362,7 +373,7 @@ class _Steer:
         """Whether the login is used and the open page asks for no more of it. The site may be
         showing the person signed in by then, and that is looked at before anything else is
         pressed."""
-        if not self.used:
+        if not self.used or self.asked_at is None:
             return False
         return self.form_spot() is None and not any(signin.CODE_FIELD in signin._code_fields(spot) for spot in self.spots())
 
@@ -386,8 +397,8 @@ def steer(
             form_stays = hand.form_spot() is not None
             if not form_stays:
                 hand.presses = 0  # the site went on: it has the login
-            if hand.used and form_stays and not hand.presses:
-                break  # the site did not take it: the person's to see
+            if hand.used and (hand.asked_at is None or form_stays and not hand.presses):
+                break  # the site did not take it, or nothing could show that it did: the person's to see
             trace.begin("signin_steer")
             shown = hand.look()
             trace.note("shown", " ".join(f"{kind}{count}" for kind, count in hand.counts.items()))
@@ -413,7 +424,7 @@ def steer(
                 break
             if hand.nothing_asked():
                 trace.begin("signin_look")
-                found = signin._look_in_a_tab(page, hand.asked_at, domain, hosts)
+                found = hand.opened(hand.asked_at)
                 trace.end(None if found == signin.SIGNED_IN else found)
                 if found == signin.SIGNED_IN:
                     return True, hand.asked_at

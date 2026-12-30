@@ -539,18 +539,19 @@ class OwnLoginTest(BrowserCase):
 
     steer = None  # the model's hand on the sign-in, where a test gives one
 
-    def own(self, pages, start=SIGNIN_URL, takes=True, code=False, person=None, mail=None, login=LOGIN, domain=HOST, present=True):
+    def own(self, pages, start=SIGNIN_URL, takes=True, code=False, person=None, mail=None, login=LOGIN, domain=HOST):
         self.takes, self.asks_for_code, self.steps = takes, code, []
         self.pairs = {url: body for url, body in pages.items() if isinstance(body, tuple)}
         page = self.open({url: body for url, body in pages.items() if isinstance(body, str)})
         self.seen: list[str] = []  # the address the person is shown
 
         def done():
-            return person is None or person(page) is not False  # False: they said nothing yet
+            if person is not None:
+                person(page)
+            return True
 
-        door = signin.ViewDoor(lambda: self.seen.append(page.url), done, lambda: None, mail, present)
+        door = signin.ViewDoor(open=lambda: self.seen.append(page.url), done=done, close=lambda: None, code=mail)
         with (
-            mock.patch.object(signin, "VIEW_WAIT_SECONDS", 4),
             mock.patch.object(signin, "MAIL_WAIT_SECONDS", 0.3), mock.patch.object(signin, "VIEW_ASK_MS", 100),
             mock.patch.object(signin, "FIELD_WAIT_MS", 500), mock.patch.object(signin, "SETTLE_PAUSE_MS", 300),
             mock.patch.object(signin, "ANSWER_WAIT_MS", 1_000),
@@ -655,56 +656,9 @@ class OwnLoginTest(BrowserCase):
         self.own({FRONT: lone}, start=FRONT)
         self.assert_nothing_typed()
 
-    def test_a_site_that_never_asked_for_a_sign_in_is_looked_at_where_the_sign_in_led(self):
-        for there, says in (('<a href="/bye">Bye, Ada</a>', None), (ACCOUNT, "empty_page"), (HEADER, "login_form"), (ONE_STEP, "login_form")):
-            with self.subTest(says or SIGNED_IN):
-                result = self.own(
-                    {FRONT: "<h1>Bienvenue</h1>", f"https://{HOST}/mine": there}, start=FRONT, login=None,
-                    person=lambda page: page.goto(f"https://{HOST}/mine?from=signin#top"),
-                )  # fmt: skip
-                self.assertEqual((result.outcome, self.check), (SIGNED_IN if says is None else "user_signin_not_confirmed", says))
-                self.assertEqual(result.steps[-1]["args_redacted"]["url"], f"https://{HOST}/mine")
-
-    def test_a_sign_in_that_runs_by_itself_shows_its_page_to_nobody(self):
-        self.assertEqual(self.own({SIGNIN_URL: (ONE_STEP, ACCOUNT)}, present=False).outcome, SIGNED_IN)
-        for name, pages, more in (
-            ("a login that is not taken", {SIGNIN_URL: ONE_STEP, f"https://{HOST}/done": ONE_STEP}, {"takes": False}),
-            ("a puzzle", {SIGNIN_URL: ONE_STEP + CAPTCHA_FRAME}, {}),
-            ("no login", {SIGNIN_URL: ONE_STEP}, {"login": None}),
-        ):  # fmt: skip
-            with self.subTest(name):
-                result = self.own(pages, present=False, person=lambda page: self.fail("nobody is there to ask"), **more)
-                self.assertEqual((result.outcome, result.danger_kind, self.seen), ("person_needed", "", []))
-                self.assertEqual((self.tools[-1], result.steps[-1]["reason_code"]), ("signin_by_person", "person_needed"))
-                self.assertLessEqual(self.everything_sent().count(MARKER), 1)
-
-    def test_a_person_who_signed_in_need_not_say_so(self):
-        front = (HEADER, HEADER.replace("Sign in", "Hello, Ada"))
-        pages = {FRONT: front, SIGNIN_URL: ONE_STEP}
-
-        def signs_in(page):
-            if not self.steps:
-                page.fill('[type="email"]', "me@made-up.invalid")
-                page.fill('[type="password"]', "mine")
-                self.assertEqual(len(page.context.pages), 1)
-                page.click("button")
-                page.wait_for_url("**/done")
-            return False
-
-        result = self.own(pages, start=FRONT, login=None, person=signs_in)
-        self.assertEqual((result.outcome, self.tools[-1]), (SIGNED_IN, "signin_check"))
-        self.assertEqual(result.steps[-2]["args_redacted"], {"seen": "signed_in"})
-        # While the page asks, and while they type on one that does not, no other tab is opened.
-        tabs: list[int] = []
-
-        def types(page):
-            page.context.on("page", lambda tab: tabs.append(1))
-            page.evaluate("document.querySelector('input').focus()")
-            return False
-
-        for body in (ONE_STEP, '<input name="number">'):
-            result = self.own({**pages, SIGNIN_URL: body}, start=FRONT, login=None, person=types)
-            self.assertEqual((result.outcome, tabs), ("user_signin_not_finished", []))
+    def test_a_site_that_never_asked_for_a_sign_in_cannot_confirm_one(self):
+        result = self.own({FRONT: "<h1>Bienvenue</h1>"}, start=FRONT, person=lambda page: page.goto(CHECK_URL))
+        self.assertEqual((result.outcome, self.check), ("user_signin_not_confirmed", "never_asked"))
 
     def test_with_no_login_the_person_does_it_all_and_the_site_says_whether_they_did(self):
         def signs_in(page):
@@ -1013,20 +967,6 @@ class SteeredSignInTest(OwnLoginTest):
         result = self.own(pages, start=FRONT, person=lambda page: self.steps.append("/done"))
         self.assertEqual((result.outcome, self.seen), (SIGNED_IN, [f"https://{HOST}/form"]))
         self.assertEqual(result.steps[-1]["args_redacted"]["url"], f"https://{HOST}/form")
-
-    def test_ck_a_box_over_the_front_page_signs_in_and_the_site_is_looked_at_where_it_led(self):
-        """No address of such a site asks for a sign-in by itself."""
-        box = """<a href="/help">Help</a><button onclick="b.hidden = false">Me</button><div id=b hidden><input name="email"><input type="password" id="pw" aria-label="pw">
-          <button onclick="fetch('/done', {method: 'POST', body: pw.value}).then(() => { b.hidden = true; location.href = '/home?new=1'; })">Go</button></div>"""
-        home = f"https://{HOST}/home"
-        for shows in ("Hello, Ada", "Sign in"):
-            with self.subTest(shows):
-                self.plan = [self.press("Me"), self.login("email", "pw", "Go")]
-                result = self.own({FRONT: box, home: HEADER.replace("Sign in", shows)}, start=FRONT, present=False)
-                self.assertEqual(result.outcome, SIGNED_IN if shows != "Sign in" else "person_needed")
-                self.assertEqual((self.steps, self.everything_sent().count(MARKER)), (["/done"], 1))
-                looked = next(row for row in result.steps if row["tool"] == "signin_look")
-                self.assertEqual(looked["reason_code"], None if shows != "Sign in" else "login_form")
 
     # A form of scripts alone: Enter does nothing in it, and its button sends it.
     BUTTON_ONLY = """<input type="email" id="email"><input type="password" id="pw" aria-label="pw"><button id="go">Log in</button><script>
