@@ -39,11 +39,12 @@ because a browser error can quote what was being typed.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, NamedTuple
-from urllib.parse import urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
@@ -170,6 +171,7 @@ class _Trace:
         self._args: dict = {}
         self._started = 0.0
         self.tokens = [0, 0]  # of the open step, when a model was asked in it
+        self.presses = 0  # what _Sent.presses said of the login that code typed
 
     def begin(self, tool: str, address: str | None = None) -> None:
         self._tool = tool
@@ -291,6 +293,60 @@ def _wait_for_answer(page, pressed_at: str, code_sent: bool = False) -> bool:
             return False  # no answer in time: the page is read as it stands
         page.wait_for_timeout(min(ANSWER_LOOK_MS, left))
         first = False
+
+
+class _Sent:
+    """Whether the page sent the password after it was typed, and the status the site answered
+    with. A form that stays as it is can mean three things: the site refused the login, it
+    refused the browser, or nothing was sent at all. Only the kind and the status are kept,
+    never an address or a text."""
+
+    def __init__(self, page, password: str) -> None:
+        self._page = page
+        self._forms = {password, quote(password), quote(password, safe=""), quote_plus(password), json.dumps(password)[1:-1]}
+        self._carried: list = []  # the requests that carried it
+        self.what = "nothing"  # "login" once one did, "other" for a write that did not show it
+        self.status = 0
+
+    def __enter__(self) -> _Sent:
+        self._page.on("request", self._request)
+        self._page.on("response", self._response)
+        return self
+
+    def __exit__(self, *_) -> None:
+        self._page.remove_listener("request", self._request)
+        self._page.remove_listener("response", self._response)
+
+    def _request(self, request) -> None:
+        try:
+            if request.method == "GET" or request.resource_type not in ("document", "xhr", "fetch"):
+                return
+            if any(form in (request.post_data or "") for form in self._forms):
+                self._carried.append(request)
+                self.what = "login"
+            elif self.what == "nothing":
+                self.what = "other"  # a site may scramble the password before it sends it
+        except Exception:
+            pass  # a body that is no text
+
+    def _response(self, response) -> None:
+        try:
+            if response.request in self._carried:
+                self.status = response.status
+        except Exception:
+            pass  # the page is gone
+
+    def presses(self) -> int:
+        """How often the form's own button may still be pressed for the login that stands in
+        it. A site that got the login is not sent it again. Where a write went out that did
+        not show it, the site may have it all the same."""
+        return {"nothing": 2, "other": 1}.get(self.what, 0)
+
+    def told(self, trace: _Trace) -> None:
+        trace.presses = self.presses()
+        trace.note("sent", self.what)
+        if self.status:
+            trace.note("answer", str(self.status))
 
 
 def _wait_for(page, selector: str) -> None:
@@ -931,10 +987,13 @@ def _fill_form(
 
     trace.begin("signin_submit")
     pressed_at = _address_for_trace(page)
-    password_field.press("Enter")
-    _settle(page)
-    if _wait_for_answer(page, pressed_at):
-        _settle(page)  # the answer came late: its page is read once it is quiet, as above
+    with _Sent(page, login.password) as sent:
+        password_field.press("Enter")
+        _settle(page)
+        if _wait_for_answer(page, pressed_at):
+            _settle(page)  # the answer came late: its page is read once it is quiet, as above
+    if form is not None:
+        sent.told(trace)  # a site nobody described: afterwards this says why its form stayed
     trace.end()
 
 
