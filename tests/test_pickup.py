@@ -10,10 +10,12 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from persona import pickup as pickup_module
+from persona.browser import signin_browser
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import host_of
@@ -1152,18 +1154,18 @@ class WelcomeScriptTest(unittest.TestCase):
         self.welcome = load_script("welcome")
         self.ran: list[dict] = []
 
-    def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring") -> int:
-        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None):
+    def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring", config=CONFIG) -> int:
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({
                 "store": store, "logins": logins, "login": login, "user": user, "site": site, "claim": claim,
-                "agent": agent, "environment": dict(self.welcome.os.environ),
+                "agent": agent, "browser": browser, "environment": dict(self.welcome.os.environ),
             })  # fmt: skip
             return 0
 
         with (
-            mock.patch.object(self.welcome, "load_config", lambda: CONFIG),
+            mock.patch.object(self.welcome, "load_config", lambda: config),
             mock.patch.object(self.welcome, "DreamStore", lambda url, token: "the store"),
             mock.patch.object(self.welcome, "run_welcome", run_welcome),
             mock.patch("persona.logins.KeyringLoginStore", (lambda: keyring) if keyring else (lambda: self.fail("the keyring was asked"))),
@@ -1201,6 +1203,23 @@ class WelcomeScriptTest(unittest.TestCase):
         self.assertEqual((keywords["cdp_url"], keywords["role_caller"]), ("the browser's address", ("tinfoil", CONFIG)))
         for bad in ("shop", "https://shop.example", "shop.example/orders", "SHOP.example", "co.uk."):
             self.assertEqual(self.main(site=bad), 2, bad)
+
+    def test_the_browser_is_kernels_unless_the_setting_names_the_other_one(self):
+        """A founder's test of Browser Use's cloud, on sites out of a password file alone."""
+        on = replace(CONFIG, signin_browser="browser-use", browser_use_api_key="made-up")
+        for config, site, kernels in (
+            (CONFIG, "shop.example", True),
+            (replace(on, signin_browser=""), "shop.example", True),
+            (replace(on, signin_browser="kernel"), "shop.example", True),
+            (on, "shop.example", False),
+            (on, SITE, True),  # a practice site
+        ):
+            self.ran = []
+            self.assertEqual(self.main(site=site, config=config), 0)
+            self.assertEqual(self.ran[0]["browser"] is signin_browser, kernels, (config.signin_browser, site))
+        self.ran = []
+        self.assertEqual(self.main(site="shop.example", config=replace(on, browser_use_api_key="")), 1)
+        self.assertEqual(self.ran, [])
 
     def test_a_pickup_names_its_claim_and_the_welcome_passes_it_on(self):
         self.assertEqual(self.main("--claim", CLAIM.upper()), 0)

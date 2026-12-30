@@ -1335,7 +1335,7 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None, mail_code=None, agent=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
                     signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code, agent=agent,
                 ),

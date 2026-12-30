@@ -86,8 +86,8 @@ class ModalAppTest(unittest.TestCase):
         self.assertNotIn("print(", SOURCE)
         keywords = function_keywords()
         # The keys and the practice store's login. No secret holds a login of a real site.
-        self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET)]")
-        self.assertEqual(constant("SECRET"), "persona")
+        self.assertEqual(ast.unparse(keywords["secrets"]), "[modal.Secret.from_name(SECRET), modal.Secret.from_name(TEST_SECRET)]")
+        self.assertEqual((constant("SECRET"), constant("TEST_SECRET")), ("persona", "persona-browser-use"))
 
     def test_the_function_runs_alone_on_a_schedule_and_is_never_run_twice(self):
         keywords = function_keywords()

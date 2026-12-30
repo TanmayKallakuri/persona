@@ -15,6 +15,9 @@ What the container holds:
 - the Modal secret `persona`: the four keys and the practice store's test login. A
   person puts it there with deploy/make_modal_secret.py. This file never reads a value.
   No login of a real site is among them;
+- the Modal secret `persona-browser-use`: the key of Browser Use's cloud, and SIGNIN_BROWSER,
+  which says whether a founder's test of its browsers is on (persona/cloud_browser.py). A
+  person makes it in Modal's dashboard. It has to be there before this is deployed;
 - a Volume for the spend guard's daily total, so the cap holds from one start to the next.
 
 One more function is started by a founder by hand and has no schedule:
@@ -69,6 +72,7 @@ STATE = "/state"  # where the Volume is mounted
 CHAT_IDLE_SECONDS = 300
 CHAT_SECONDS = 150
 SECRET = "persona"
+TEST_SECRET = "persona-browser-use"
 
 # Everything that goes into the image, by name. Nothing else in the folder is sent.
 FOLDERS = ("persona", "scripts", "worker")
@@ -121,7 +125,7 @@ image = build_image() if modal.is_local() else modal.Image.debian_slim(python_ve
 @app.function(
     image=image,
     schedule=modal.Period(minutes=EVERY_MINUTES) if DEPLOYING else None,
-    secrets=[modal.Secret.from_name(SECRET)],
+    secrets=[modal.Secret.from_name(SECRET), modal.Secret.from_name(TEST_SECRET)],
     volumes={STATE: state},
     env={
         # The welcome reads the login from the secret: there is no credential store here.
