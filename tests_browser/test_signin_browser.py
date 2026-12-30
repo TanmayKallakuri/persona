@@ -829,6 +829,7 @@ class SteeredSignInTest(OwnLoginTest):
                 self.assertEqual(self.everything_sent().count(MARKER), 1)
                 row = next(row for row in result.steps if row["tool"] == "signin_steer")
                 self.assertEqual((row["tokens_in"], row["tokens_out"]), (7, 3))
+                self.assertRegex(row["args_redacted"].pop("shown"), r"^f[12] p[12] c0 b1 l0$")
                 self.assertEqual(row["args_redacted"], {"step": "login", "sent": "login", "answer": "200"})
 
     def test_ck_the_model_finds_the_way_to_the_form(self):
@@ -882,9 +883,11 @@ class SteeredSignInTest(OwnLoginTest):
         """A press that leads to another site is taken back, and nothing of that site is offered."""
         away = f"""<button onclick="location.href='https://{OTHER}/login'">Continue</button><a href="https://{OTHER}/login">Partner</a>"""
         self.plan = [self.press("Continue"), self.login("email", "pw"), self.press("Continue")]
-        self.own({SIGNIN_URL: away, f"https://{OTHER}/login": OTHER_FORM})
+        result = self.own({SIGNIN_URL: away, f"https://{OTHER}/login": OTHER_FORM})
         self.assert_nothing_typed()
         self.assertEqual([shown["fields"] for shown in self.shown], [[], []])
+        steered = next(row["args_redacted"] for row in result.steps if row["tool"] == "signin_steer")
+        self.assertEqual(steered, {"shown": "f0 p0 c0 b1 l0", "step": "press", "led": "to another site, and back"})
         self.assertNotIn("Partner", json.dumps(self.shown))
         self.assertIn("led", self.shown[1]["done"][0])
 

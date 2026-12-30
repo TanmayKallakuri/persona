@@ -143,6 +143,7 @@ class _Steer:
         self.presses = trace.presses
         self.done: list[dict] = []
         self.items: dict[str, dict] = {}  # id -> what the page shows, with its handle
+        self.counts: dict[str, int] = {}  # how many of each kind the page shows, for the trace
         self.blocked = 0  # the status of a page the site refused
 
     def note(self, response) -> None:
@@ -189,6 +190,7 @@ class _Steer:
                 continue
             counts[kind] += 1
             self.items[f"{_KINDS[kind]}{counts[kind]}"] = {**item, "handle": handle}
+        self.counts = {_KINDS[kind]: count for kind, count in counts.items()}
         shown: dict[str, list] = {"fields": [], "choices": [], "buttons": [], "links": []}
         for name, item in self.items.items():
             told = {"id": name, "name": self.blanked(item["name"])}
@@ -398,7 +400,9 @@ def steer(
             if hand.used and (hand.asked_at is None or form_stays and not hand.presses):
                 break  # the site did not take it, or nothing could show that it did: the person's to see
             trace.begin("signin_steer")
-            answer = hand.ask(guard, model, caller, hand.look())
+            shown = hand.look()
+            trace.note("shown", " ".join(f"{kind}{count}" for kind, count in hand.counts.items()))
+            answer = hand.ask(guard, model, caller, shown)
             trace.note("step", answer["step"])
             if answer["step"] in ("person", NONE):
                 trace.end()
@@ -411,6 +415,8 @@ def steer(
             except PlaywrightError:
                 hand.done[-1]["led"] = "to an error"  # an element that is gone, or a page on its way
             stays = hand.back_on_the_site(before)
+            if "led" in hand.done[-1]:
+                trace.note("led", hand.done[-1]["led"])
             if hand.blocked:
                 raise signin._Stop(f"http_{hand.blocked}")
             trace.end(None if stays else "left_site")
