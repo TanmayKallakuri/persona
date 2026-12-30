@@ -16,7 +16,7 @@ What the container holds:
   person puts it there with deploy/make_modal_secret.py. This file never reads a value.
   No login of a real site is among them;
 - the Modal secret `persona-browser-use`: the key of Browser Use's cloud, and SIGNIN_BROWSER,
-  which says whether a founder's test of its browsers is on (persona/cloud_browser.py). A
+  which says whether its browsers are used (persona/cloud_browser.py). A
   person makes it in Modal's dashboard. It has to be there before this is deployed;
 - a Volume for the spend guard's daily total, so the cap holds from one start to the next.
 

@@ -1,14 +1,14 @@
-"""Step N: delete, at Kernel, the kept sessions of connections that are gone.
+"""Step N: delete, at Kernel and at Browser Use, the kept sessions of connections that are gone.
 
 When a connection's row is deleted (its user deleted everything), the database queues the
-name of the connection's Kernel profile. The database cannot reach Kernel, so the runner
-does this part: it deletes each queued profile at Kernel and marks it done.
+name of the connection's profile. The database cannot reach Kernel or Browser Use, so the
+runner does this part: it deletes each queued profile at both and marks it done.
 
 An entry cannot be marked done in its first hour. A welcome that was already running when
 the user deleted everything could still write the profile after this run's delete, so the
 entry waits and a later run deletes once more.
 
-A profile Kernel does not hold counts as gone. A profile Kernel fails to delete stays
+A profile Kernel does not hold counts as gone. A profile one of the two fails to delete stays
 queued for the next run. Nothing but counts is printed: a profile name is not a secret,
 but it has no reader either.
 """
@@ -29,10 +29,12 @@ MAX_BATCHES = 50  # the queue is read 100 entries at a time
 def forget_kept_sessions(
     config: Config,
     store: DreamStore,
+    at_browser_use: Callable[[str], bool],
     make_kernel: Callable[..., Any] = Kernel,
     out: Callable[[str], Any] = print,
 ) -> int:
-    """Delete every queued kept session at Kernel. Returns the exit code: 1 when a delete
+    """Delete every queued kept session. at_browser_use deletes the ones of a name there and says
+    whether none is left. deleted and already gone are Kernel's. Returns the exit code: 1 when a delete
     or a mark failed, an entry was refused or the queue could not be read to its end, and
     0 otherwise. An entry that is waiting out its first hour is not a failure."""
     counts = dict.fromkeys(
@@ -73,6 +75,9 @@ def forget_kept_sessions(
             except NotFoundError:
                 counts["already gone"] += 1
             except Exception:  # whatever Kernel or the network raised: it stays queued
+                counts["failed"] += 1
+                continue
+            if not at_browser_use(name):
                 counts["failed"] += 1
                 continue
             try:

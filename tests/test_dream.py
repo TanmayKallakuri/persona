@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 import uuid
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -1004,6 +1005,7 @@ def run_main(script, *arguments: str) -> tuple[int, str]:
 class DreamScriptTest(DreamCase):
     def setUp(self):
         super().setUp()
+        self.reads_with: list = []  # the browser each reading job was given, and what its second read gets
         for patch in (
             mock.patch.object(dream_script, "load_config", lambda: CONFIG),
             mock.patch.object(dream_script, "caller_for", return_value=self.pick),
@@ -1015,9 +1017,9 @@ class DreamScriptTest(DreamCase):
             mock.patch.object(
                 dream_script,
                 "run_reading",
-                lambda config, guard, models, site, addresses, hosts, profile_name: self.reading(
-                    site, addresses, hosts, profile_name
-                ),
+                lambda config, guard, models, site, addresses, hosts, profile_name, browser, read_order: self.reads_with.append(
+                    (browser, read_order.keywords)
+                ) or self.reading(site, addresses, hosts, profile_name),
             ),
         ):
             patch.start()
@@ -1037,6 +1039,17 @@ class DreamScriptTest(DreamCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
         self.assertIn("chosen by kimi-k3-1-pro, fallback no", printed)
+
+    def test_a_job_reads_with_the_browser_of_its_site_from_its_first_page_to_its_last(self):
+        self.backend.reader_sites = [SITE_B]
+        with mock.patch.object(dream_script, "for_reading", lambda config: lambda site: f"the browser of {site}"):
+            self.assertEqual(self.main("--sites", f"{SITE_A},{SITE_B}", "--stop-after", "1")[0], 0)
+        self.assertEqual(self.reads_with, [(f"the browser of {SITE_B}", {"browser": f"the browser of {SITE_B}"})])
+
+    def test_browser_use_named_without_its_key_starts_no_dream(self):
+        with mock.patch.object(dream_script, "load_config", lambda: replace(CONFIG, signin_browser="browser-use")):
+            self.assertEqual(self.main("--sites", SITE_A)[0], 1)
+        self.assertEqual(self.backend.ops("open"), [])
 
     def make_store(self, url: str, token: str) -> DreamStore:
         self.assertEqual(url, "https://backend.invalid/functions/v1/dream")

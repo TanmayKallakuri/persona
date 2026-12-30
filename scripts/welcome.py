@@ -41,6 +41,7 @@ import uuid
 
 from persona.agent import for_welcome as agent_for
 from persona.browser import signin_browser
+from persona.cloud_browser import for_reading
 from persona.cloud_browser import for_welcome as browser_for
 from persona.code_mail import for_welcome
 from persona.config import ConfigError, load_config
@@ -79,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         mail_code = for_welcome(config, args.user, SITES.get(args.site) or f"https://{args.site}/")
         agent = agent_for(config) if own_site(args.site) else None
         browser = browser_for(config) if own_site(args.site) else signin_browser
+        kept_browser = for_reading(config)(args.site)
     except (ConfigError, ModelsError) as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
@@ -86,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
         config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
-        mail_code=mail_code, agent=agent, browser=browser,
+        mail_code=mail_code, agent=agent, browser=browser, kept_browser=kept_browser,
     )  # fmt: skip
 
 

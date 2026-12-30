@@ -11,13 +11,12 @@
    the pages it opens, always the same (a founder's word of 29 December 2026 asks for 5 to
    10), and on Amazon's hosts, Prime Video's among them, each request of a signed-in browser
    carries `Agent/Persona` in its user agent (`NAMED_TO` in `persona/guards.py`).
-   The one exception is a founder's test of Browser Use's cloud browsers
-   (`persona/cloud_browser.py`; a founder's word of 30 December 2026: "lets do one testing of
-   each"). They hide that they are automated, which cannot be turned
-   off there, and reach a site from an address in the person's country. The test is on only
-   while `SIGNIN_BROWSER` names it, only for a sign-in on a site out of a password file, and
-   only for the founder's own accounts. The solver stays off, and a puzzle, a 403 or a 429
-   ends the visit there too. No session is kept there, and the person is not let in.
+   The one exception is Browser Use's cloud browsers (`persona/cloud_browser.py`; a founder's
+   word of 30 December 2026). They hide that they are automated, which cannot be turned
+   off there, and reach a site from an address in the person's country. They are used only
+   while `SIGNIN_BROWSER` names them, only for a site out of a password file, to sign in
+   there and to read there with the kept session, and only for the founder's own accounts.
+   The solver stays off, and a 403 or a 429 ends the visit there too.
 4. Every model call goes through the spend guard. The chat's calls go through a guard
    and a daily cap of their own.
 5. The model never sees a password, and of verification codes only the sign-in code a site
@@ -76,12 +75,12 @@
     being human, and a control that buys, pays, cancels, deletes, signs out, opens an account
     or resets a password. A press that leads to another site is taken back. A 403 or a 429 ends
     the visit. Browser Use's screenshots, its own extraction and its usage data are off, and
-    nothing goes to its cloud outside the test of rule 3. The agent works on any browser with a CDP address: which one is
+    nothing goes to its cloud outside the exception of rule 3. The agent works on any browser with a CDP address: which one is
     the welcome's affair (`signin_browser`), and Kernel's is the only one approved, besides
-    the test of rule 3.
+    the exception of rule 3.
     Where only the person can go on, at a puzzle, a code sent to their phone or a question to
     them, and with no login tied to the sign-in, it is their turn: Kernel gives an address at which that
-    browser can be used for a few minutes, and the app opens that address for the signed-in
+    browser can be used for a few minutes (Browser Use's works until the browser ends), and the app opens that address for the signed-in
     user whose connection it is. The person signs in there by their own hand, and what the
     site asks of them, a code or a puzzle among it, is theirs to answer. The welcome waits,
     and then the agent goes on, with nothing left to type. Meanwhile the welcome looks only for one plain,
@@ -116,9 +115,11 @@
     is one person's own account: a welcome starts there, and a dream reads there, only for
     the user `site_login_owners` names for the site. Only a founder writes that table and
     says which sites are practice sites. Coding agents never do either.
-11. Outside the test of rule 3, a signed-in browser is created only with Kernel's egress allowlist set to the hosts of
+11. A signed-in browser is created only with Kernel's egress allowlist set to the hosts of
     that site, and only after Kernel's reply confirms the list, no proxy, no stealth and no
-    CAPTCHA solver. On a practice site a founder approved those hosts. On a site out of a
+    CAPTCHA solver. At Browser Use (rule 3) the list is a network policy that blocks every
+    other domain, a name on it stands for the hosts under it too, and the replies have to
+    confirm the list, the solver off and the profile. On a practice site a founder approved those hosts. On a site out of a
     person's password file they are the site's own domain and the hosts its history pages
     asked for when the welcome found them, 20 at most, kept with that one connection. The
     allowlist only refuses destinations. Rule 3 stands. The one browser without a list is
@@ -142,12 +143,16 @@
 14. A stop on a site is cleared only by a founder running scripts/clear_stop.py.
     Coding agents never run it. A job that ends blocked, with a rejected sign-in or
     with a lost page block is never tried again by code.
-15. A kept session lives only in the Kernel profile named for its connection. It is loaded
+15. A kept session lives only in the Kernel profile named for its connection, or, when the
+    sign-in was made at Browser Use (rule 3), in the profile of that name there. It is loaded
     only into a browser restricted to the site's hosts (rule 11), and Kernel's reply has to
     confirm the profile. It is written only by the welcome, after a sign-in the site
     confirmed and with no page of the site left open. It is never downloaded, printed,
-    logged or copied anywhere else. It is deleted at Kernel only by
-    `scripts/forget_kept_sessions.py`, for a connection whose row is gone. When a
+    logged or copied anywhere else. It is deleted only by
+    `scripts/forget_kept_sessions.py`, for a connection whose row is gone, at both places,
+    and at Browser Use by the welcome that puts a newer one in its place. A browser there
+    writes what a site changes in the session back into it while a dream reads, which cannot
+    be turned off. A sign-in that ends before that leaves no profile there. When a
     kept session is no longer signed in, the job fails and the site waits for the user:
     code never signs in again in its place. A welcome sign-in is one pass and is never
     repeated by code. The code step of rule 10 is part of that one pass: a code the site

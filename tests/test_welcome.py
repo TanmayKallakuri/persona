@@ -377,12 +377,12 @@ class WelcomeCase(unittest.TestCase):
         self.visits.append((start, login))
         return copy.deepcopy(self.visited.pop(0) if len(self.visited) > 1 else self.visited[0])
 
-    def welcome(self, logins=None, site=SITE) -> int:
+    def welcome(self, logins=None, site=SITE, kept_browser=None) -> int:
         return run_welcome(
             CONFIG, self.store, self.logins if logins is None else logins, USER, site,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
             out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
-            person_signin=self.person_signin, mail_code=self.mail_code, agent=self.agent,
+            person_signin=self.person_signin, mail_code=self.mail_code, agent=self.agent, kept_browser=kept_browser,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -1023,6 +1023,24 @@ class OwnSiteWelcomeTest(WelcomeCase):
         self.assertEqual([row["tool"] for row in recorded["trace_steps"]], ["login", "read_page"])
         self.assertIn("Pages found: 2", self.printed)
 
+    def test_the_kept_session_is_looked_at_in_the_kind_of_browser_a_dream_reads_with(self):
+        asked = []
+
+        def kept_browser(key, hosts, name):
+            asked.append((hosts, name))
+            return contextlib.nullcontext("another kind")
+
+        blocked = SimpleNamespace(healthy=lambda: True, refused=[], refused_count=0)
+        with (
+            mock.patch("persona.profile_read.kernel_browser", side_effect=AssertionError("Kernel was asked")),
+            mock.patch("persona.profile_read.page_guard", return_value=contextlib.nullcontext(blocked)) as block,
+            mock.patch("persona.profile_read.open_page", return_value=contextlib.nullcontext(SimpleNamespace(url="about:blank"))),
+            mock.patch("persona.profile_read.check_session", return_value=SignInResult(SIGNED_IN)),
+        ):
+            self.assertEqual(self.welcome(NoLogins(), OWN, kept_browser=kept_browser), 0)
+        self.assertEqual(asked, [(OWN_HOSTS, PROFILE)])
+        block.assert_called_once_with("another kind")
+
     def test_what_only_the_person_can_answer_is_shown_to_them_and_the_agent_goes_on_after_it(self):
         for needs in ("puzzle", "phone_code", "question"):
             with self.subTest(needs=needs):
@@ -1072,9 +1090,9 @@ class OwnSiteWelcomeTest(WelcomeCase):
         front = f"https://{OWN}/"
         for address, start in (
             (None, front),
-            (f"https://www.{OWN}/", front),
-            (f"https://www.{OWN}/my/address-book", front),  # where the browser happened to save it
-            (f"https://www.{OWN}/register", front),
+            (f"https://www.{OWN}/", f"https://www.{OWN}/"),
+            (f"https://www.{OWN}/my/address-book", f"https://www.{OWN}/"),  # where the browser happened to save it
+            (f"https://school.{OWN}/register", f"https://school.{OWN}/"),  # a login that is good on that host only
             (f"https://id.{OWN}/", f"https://id.{OWN}/"),
             (f"https://www.{OWN}/account/sign-in", f"https://www.{OWN}/account/sign-in"),
         ):
@@ -1335,7 +1353,7 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None, kept_browser=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
                     signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code, agent=agent,
                 ),

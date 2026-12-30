@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = REPO_ROOT / ".env"
 
 REQUIRED_KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY", "INGEST_URL", "INGEST_TOKEN")
-# For a founder's test of another browser for sign-ins (persona/cloud_browser.py).
+# For Browser Use's cloud browsers (persona/cloud_browser.py).
 OPTIONAL_KEYS = ("SIGNIN_BROWSER", "BROWSER_USE_API_KEY")
 DEFAULT_DAILY_CAP_USD = 15.0
 
