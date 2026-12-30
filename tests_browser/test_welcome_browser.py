@@ -11,7 +11,6 @@ page block and the look at the kept session are the real ones.
 import contextlib
 import json
 import unittest
-import urllib.request
 from functools import partial
 from types import SimpleNamespace
 from unittest import mock
@@ -53,19 +52,15 @@ class ImportedLoginBrowserTest(MadeUpSite):
         leave = welcome.left_the_site
 
         def left(page, wait, **given):
-            """What the browser holds when the site is to be left: said when the test fails."""
-            def note(when):
-                try:
-                    cookies = page.context.new_cdp_session(page).send("Network.getAllCookies")["cookies"]
-                    seen.append((when, page.is_closed(), [tab.url for tab in page.context.pages], [cookie["domain"] for cookie in cookies]))
-                except Exception as error:
-                    seen.append((when, page.is_closed(), str(error)[:300]))
-                with urllib.request.urlopen(f"{self.cdp_url}/json/list") as reply:
-                    seen.append([(tab["type"], tab["url"][:80]) for tab in json.load(reply)])
-
-            note("before")
+            """Says what the browser holds when the site could not be left."""
             done = leave(page, wait, **given)
-            note(f"after: {done}")
+            if not done:
+                for look in (lambda: page.goto("about:blank"), lambda: [tab.url for tab in page.context.pages],
+                             lambda: page.context.new_cdp_session(page).send("Network.getAllCookies"), self.tabs):  # fmt: skip
+                    try:
+                        seen.append(str(look())[:600])
+                    except Exception as error:
+                        seen.append(f"{type(error).__name__}: {str(error)[:600]}")
             return done
 
         @contextlib.contextmanager

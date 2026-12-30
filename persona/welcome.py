@@ -123,22 +123,30 @@ def only_the_sites_cookies(page, hosts: list[str], wait: Callable[[float], Any])
 
 
 def left_the_site(
-    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS, hosts: list[str] | None = None
+    page,
+    wait: Callable[[float], Any],
+    settle_seconds: float = SETTLE_SECONDS,
+    hosts: list[str] | None = None,
+    out: Callable[[str], Any] = lambda _: None,
 ) -> bool:
     """Move the tab to a blank page, give the browser time to write that down, and say
     whether no tab shows a web page any more. The kept session is saved with no page open,
     so a browser that loads it starts on a blank tab and opens the site only after the page
     block is set. scripts/kept_tab_check.py passes another wait to compare. With hosts, the
-    cookies of every other host are deleted once no page is open to set them again."""
+    cookies of every other host are deleted once no page is open to set them again. out is
+    told in one fixed word what stood in the way."""
     try:
         page.goto(BLANK_PAGE)
         if web_page_open(page):
+            out("Site not left: a page is open")
             return False
         if hosts is not None and not only_the_sites_cookies(page, hosts, wait):
+            out("Site not left: cookies of other hosts")
             return False
         wait(settle_seconds)
         return not web_page_open(page)
-    except Exception:
+    except Exception as error:
+        out(f"Site not left: {type(error).__name__}")
         return False
 
 
@@ -356,7 +364,7 @@ def run_welcome(
                             ):  # fmt: skip
                                 name = None
                         left = outcome == SIGNED_IN and left_the_site(
-                            signin_page, wait, hosts=hosts if by_person else None
+                            signin_page, wait, hosts=hosts if by_person else None, out=out
                         )
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.
@@ -387,6 +395,7 @@ def run_welcome(
         return 1
     except BaseException as error:
         # The disconnect or the browser's exit failed, or the welcome is being stopped.
+        out(f"The browser was not left as it should be: {type(error).__name__}")
         if outcome is None:
             raise  # the sign-in never ended, so there is nothing to record
         if outcome == SIGNED_IN and not kept:
