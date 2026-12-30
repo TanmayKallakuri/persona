@@ -1445,12 +1445,13 @@ class FoundSiteTest(ReadingCase):
         self.assertEqual(self.browser_calls, [(CONFIG.kernel_api_key, self.hosts, PROFILE)])
 
     def test_each_kind_has_its_own_question(self):
-        from persona.extract import SAVED_SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE, WATCHED_SYSTEM_MESSAGE
+        from persona.extract import ACTIVE_SYSTEM_MESSAGE, SAVED_SYSTEM_MESSAGE, VIEWED_SYSTEM_MESSAGE, WATCHED_SYSTEM_MESSAGE
 
         for kind, question, stored in (
             ("saved", SAVED_SYSTEM_MESSAGE, ("saved", "Thor Hammer")),
             ("viewed", VIEWED_SYSTEM_MESSAGE, ("viewed", "Thor Hammer")),
             ("watched", WATCHED_SYSTEM_MESSAGE, ("viewed", "watched on shop: Thor Hammer")),
+            ("active", ACTIVE_SYSTEM_MESSAGE, ("viewed", "active on shop: Thor Hammer")),
         ):
             self.setUp()
             self.pages_given = [(self.LIST, self.TEXT)]

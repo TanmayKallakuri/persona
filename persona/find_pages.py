@@ -1,5 +1,5 @@
 """After a sign-in the site confirmed: find the pages where the site shows the person what
-they bought, saved, looked at or watched, and work out which hosts a dream needs for them.
+they bought, saved, looked at, watched or take part in, and work out which hosts a dream needs for them.
 
 Nobody lists a site beforehand. The model picks, and code decides what may be picked. The
 welcome calls this with the signed-in browser still open. The page block (CLAUDE.md, rule 12)
@@ -53,6 +53,8 @@ MAX_LOADS = 8  # pages opened, the start page among them
 MAX_TURNS = 16  # answers of the model
 MAX_SECONDS = 15 * 60  # after this no further page is opened
 BUILD_MS = 3_000  # for a page that puts itself together after it has loaded
+SHORT_PAGE = 200  # characters. A page that shows less may still be at it, and gets
+MORE_BUILDS = 3  # as many more waits as this
 FIRST_LINKS, LAST_LINKS = 100, 40  # of one page: its menus stand at the top and at the end
 MAX_LINKS = 150  # offered at once
 MAX_GROUPS = 5
@@ -61,7 +63,7 @@ _NEEDED = frozenset({"script", "stylesheet", "fetch", "xhr"})
 # No browser of the pipeline signs in to Google (CLAUDE.md, rule 18).
 _NEVER_A_HOST = "accounts.google.com"
 
-SUGGEST_MESSAGE = """You are given the name of a website. Name the addresses where it shows a signed-in person their own history: what they bought, ordered or booked, what they saved (favourites, a wish list, my list), what they looked at, and what they watched or listened to.
+SUGGEST_MESSAGE = """You are given the name of a website. Name the addresses where it shows a signed-in person their own history: what they bought, ordered or booked, what they saved (favourites, a wish list, my list), what they looked at, what they watched or listened to, and what they have or take part in there (their games, courses, groups, events).
 
 Rules:
 - Full https addresses on the site's own domain or a name under it, with no query. At most 6.
@@ -72,6 +74,7 @@ Reply with JSON only: {"addresses": ["https://..."]}."""
 CHOOSE_MESSAGE = """You steer a read-only browser on a website a person is signed in to. Find the pages where the site shows what this person did there:
 - orders: what they bought, ordered, booked or rented
 - watched: films, series, videos or music they watched or listened to
+- active: what they have or take part in there, such as the games in their library, their courses, or the groups, teams, events and tournaments they joined
 - viewed: products they looked at before
 - saved: what they saved, such as favourites, a wish list or my list
 
@@ -79,11 +82,11 @@ You get JSON. page is the page that is open: its path, its headings, and how man
 
 Reply with exactly one of these ids:
 - the id of a link: open it
-- orders, watched, viewed or saved, when offered: the open page is this person's own list of that kind. Never say it of the site's offers, a help page, a settings page or an overview.
+- orders, watched, active, viewed or saved, when offered: the open page is this person's own list of that kind. Never say it of the site's offers, a list of people, a help page, a settings page or an overview.
 - orders_ and the id of a group, when offered: the open page lists orders, and each link of that group opens one of them
 - finish: nothing more is worth opening
 
-Look for orders and watched first, then saved and viewed. An account page often leads to them. Do not open the same kind of page twice.
+Look for orders, watched and active first, then saved and viewed. An account page often leads to them. Do not open the same kind of page twice.
 
 Reply with JSON only: {"choice": "<id>"}."""
 
@@ -282,6 +285,11 @@ class _Look:
             _settle(self.page)
             self.page.wait_for_timeout(BUILD_MS)
             probe = self.page.evaluate(PROBE_JS)
+            for _ in range(MORE_BUILDS):
+                if probe.get("text_chars", 0) >= SHORT_PAGE:
+                    break
+                self.page.wait_for_timeout(BUILD_MS)
+                probe = self.page.evaluate(PROBE_JS)
             status = (response.status if response is not None else 0) or probe.get("status") or 0
             danger = block_kind({**probe, "status": status})
             if danger:
@@ -303,7 +311,7 @@ class _Look:
             pass  # its text may quote the page: the row says that the page raised an error
         finally:
             self.last_load = time.monotonic()
-        self._row("find_open", {"links": len(self.here)}, reason, started)
+        self._row("find_open", {"links": len(self.here), "chars": len(self.text)}, reason, started)
         plain = _openable(landed, self.domain) if reason is None else ""
         if plain and plain != landed and plain not in self.opened and self.loads < MAX_LOADS:
             # The site moved on to an address with a query. A dream can only open the page

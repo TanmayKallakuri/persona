@@ -48,12 +48,14 @@ from persona.config import Config
 from persona.extract import ROLE as EXTRACTOR_ROLE
 from persona.extract import (
     ACCEPTED,
+    ACTIVE_SYSTEM_MESSAGE,
     EMPTY,
     INCOMPLETE,
     SAVED_SYSTEM_MESSAGE,
     VIEWED_SYSTEM_MESSAGE,
     WATCHED_SYSTEM_MESSAGE,
     PageCollector,
+    active_from_reply,
     extract_page,
     saved_from_reply,
     viewed_from_reply,
@@ -61,6 +63,7 @@ from persona.extract import (
 )
 from persona.gateway import ModelCaller, ModelCallTimeout, caller_for, job_rule_caller
 from persona.guards import (
+    active_page,
     allowed_hosts_ok,
     approved_address,
     check_navigate,
@@ -518,6 +521,12 @@ def run_reading(
                     guard, extractor, caller, address, text, today,
                     system=WATCHED_SYSTEM_MESSAGE,
                     check=partial(watched_from_reply, domain="" if site in SITES else site),
+                )  # fmt: skip
+            elif active_page(address, read_addresses):
+                # So has a list of what the person takes part in: games, courses, groups.
+                call = extract_page(
+                    guard, extractor, caller, address, text, today,
+                    system=ACTIVE_SYSTEM_MESSAGE, check=partial(active_from_reply, domain=site),
                 )  # fmt: skip
             elif viewed_page(address, read_addresses):
                 # So has a list of items the person looked at.

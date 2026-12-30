@@ -5,14 +5,18 @@ import json
 import re
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
 from persona.collectors.history import SOURCES
+from persona.extract import active_from_reply
 from persona.gateway import ModelCallTimeout
 from persona.models import load_models
 from persona.spend import SpendGuard
 from persona.traits import (
+    ACTIVE,
+    ACTIVE_MESSAGE,
     CALENDAR_MESSAGE,
     GITHUB_MESSAGE,
     INTERESTS_MESSAGE,
@@ -632,6 +636,25 @@ class WatchedTest(unittest.TestCase):
         labels = labels_from_reply(reply, items)
         self.assertEqual((labels.subjects, labels.brands, labels.sensitive),
                          ({0: "animated films", 1: "toys"}, {1: "lego"}, {2}))  # fmt: skip
+
+
+class ActiveTest(unittest.TestCase):
+    """A game, a course or a group of the person's own on a site is one more item looked at
+    whose words say so."""
+
+    def test_it_has_a_rule_of_its_own_is_counted_apart_and_gives_no_brand(self):
+        items = [viewed(0, f"{ACTIVE}shop: Lego Climbers"), viewed(1, f"{ACTIVE}shop: Lego Climbers", "2026-02"),
+                 viewed(2, f"{ACTIVE}shop: Boulder Course"), bought(3, "Climbing shoes")]  # fmt: skip
+        self.assertEqual([m["content"] for m in messages_for(items[2:])][1:],
+                         [ACTIVE_MESSAGE, f"0: viewed: {ACTIVE}shop: Boulder Course\n1: Climbing shoes"])  # fmt: skip
+        self.assertNotIn(ACTIVE_MESSAGE, [m["content"] for m in messages_for([viewed(0, "Rope"), watched(1, "Drive")])])
+        labels = labels_from_reply({"labels": [entry(i, "climbing", "lego") for i in range(4)]}, items)
+        self.assertEqual(labels.brands, {})
+        (trait,) = traits_from_labels(items, labels)
+        self.assertEqual({key: trait["value"][key] for key in ("active", "purchases", "searches")},
+                         {"active": 2, "purchases": 1, "searches": 0})  # fmt: skip
+        self.assertTrue(active_from_reply('{"items": [{"name": "Rope"}]}', "Rope", "https://a.example/x", date(2026, 1, 1), "a.example")
+                        .events[0]["payload"]["name"].startswith(ACTIVE))  # fmt: skip
 
 
 def applied(number: int, title: str, month: str = "2026-01", site: str = "LinkedIn") -> dict:

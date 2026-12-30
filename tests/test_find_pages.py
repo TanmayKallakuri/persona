@@ -210,6 +210,29 @@ class FindPagesTest(unittest.TestCase):
         self.assertEqual(found.hosts, ["shop.example", "*.shop.example", "cdn.example.net", "data.example.net"])
         self.assertGreater(self.guard.total_today(), 0)
 
+    def test_a_site_with_no_shop_has_a_history_too(self):
+        """Courses, groups or games of the person's own are a page of their own kind."""
+        page = FakePage({f"{SHOP}/": page_of(SECRET, [(f"{SHOP}/groups", "Groups")]), f"{SHOP}/groups": page_of("Made-Up Climbers")})
+        found = self.find(page, FakeModel(["/groups", "active", "finish"]))
+        self.assertEqual((found.outcome, found.pages), (None, [{"address": f"{SHOP}/groups", "kind": "active"}]))
+
+    def test_a_page_that_still_puts_itself_together_gets_more_time(self):
+        class Slow(FakePage):
+            def evaluate(self, script):
+                if script == PROBE_JS and len([ms for ms in self.waits if ms == module.BUILD_MS]) == 3:
+                    self.open_page = page_of("x" * module.SHORT_PAGE, [(f"{SHOP}/orders", "Orders")])
+                return super().evaluate(script)
+
+        page, model = Slow({f"{SHOP}/": page_of("Loading")}), FakeModel(["finish"])
+        found = self.find(page, model)
+        self.assertEqual([link["path"] for link in model.shown()[0]["links"]], ["/orders"])
+        self.assertEqual(found.steps[1]["args_redacted"], {"links": 1, "chars": module.SHORT_PAGE})
+        self.assertEqual(page.waits.count(module.BUILD_MS), 3)
+        # One that stays short is taken as it is after a while.
+        page = FakePage({f"{SHOP}/": page_of("Hello")})
+        self.find(page, FakeModel(["finish"]))
+        self.assertEqual(page.waits.count(module.BUILD_MS), 1 + module.MORE_BUILDS)
+
     def test_the_first_page_is_one_a_visitor_is_least_likely_to_be_shown(self):
         model = FakeModel(["/account", "/lists/mine", "saved", "/account/orders", "orders_g1"], reads=NOTHING_READ)
         found = self.find(FakePage(shop()), model)
@@ -230,7 +253,7 @@ class FindPagesTest(unittest.TestCase):
         ])  # fmt: skip
         # Nothing can be said of the start page: it is no list of anything.
         self.assertEqual(first["may_say"], ["finish"])
-        self.assertEqual(model.shown()[1]["may_say"], ["orders", "watched", "viewed", "saved", "finish"])
+        self.assertEqual(model.shown()[1]["may_say"], ["orders", "watched", "active", "viewed", "saved", "finish"])
 
     def test_a_list_that_does_not_name_what_was_bought_leads_to_its_orders(self):
         for reads, pages in (

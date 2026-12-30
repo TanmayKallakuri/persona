@@ -290,9 +290,9 @@ VIEWED_SEGMENTS = frozenset(
 )
 WATCHED_SEGMENTS = frozenset({"watch-history"})
 # What a page that is read can hold: purchases, films, series or music a person watched or
-# heard, things looked at, and things saved. The first are the ones a site is least likely to
-# show to a visitor who is not signed in.
-PAGE_KINDS = ("orders", "watched", "viewed", "saved")
+# heard, what they take part in (games, courses, groups, events), things looked at, and things
+# saved. The first are the ones a site is least likely to show to a visitor who is not signed in.
+PAGE_KINDS = ("orders", "watched", "active", "viewed", "saved")
 
 
 class ReadAddresses(list):
@@ -363,13 +363,20 @@ def saved_page(url: object, read_addresses: object) -> bool:
 
 
 def viewed_page(url: object, read_addresses: object) -> bool:
-    """Whether an address is a page of the list with things the person looked at or watched."""
-    return page_kind(url, read_addresses) in ("viewed", "watched")
+    """Whether an address is a page of the list with things the person looked at, watched or
+    takes part in. They are stored alike."""
+    return page_kind(url, read_addresses) in ("viewed", "watched", "active")
 
 
 def watched_page(url: object, read_addresses: object) -> bool:
     """Whether a page of viewed items lists the films and series a person watched."""
     return page_kind(url, read_addresses) == "watched"
+
+
+def active_page(url: object, read_addresses: object) -> bool:
+    """Whether a page of viewed items lists the games, courses, groups or events a person has
+    or takes part in. Only a page found after a sign-in is ever called one."""
+    return page_kind(url, read_addresses) == "active"
 
 
 def read_page(url: object, read_addresses: object) -> bool:
