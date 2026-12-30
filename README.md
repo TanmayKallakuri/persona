@@ -386,7 +386,7 @@ The script stores nothing and reads no user's data. Every call goes through the 
 
 What it does not tell: how a model does on a real site or on a real person's data, and a handful of calls is a small sample, so a close result is not a result.
 
-Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 5, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored. `PERSONA_SPEND_FILE` names another file for it, for a host whose machine starts clean each time.
+Model calls stop once the day's spend reaches `DAILY_CAP_USD` (default 15, set it in `.env` to change it). The day's total is kept in `.spend.json`, which is git-ignored. `PERSONA_SPEND_FILE` names another file for it, for a host whose machine starts clean each time.
 
 ## Dreaming phase
 
