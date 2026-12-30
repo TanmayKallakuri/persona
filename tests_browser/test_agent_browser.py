@@ -9,6 +9,7 @@ that decides from the page it is shown, as the real one does. The whole file is 
 no local Chrome or no worker environment is found.
 """
 
+import contextlib
 import json
 import re
 import socket
@@ -24,7 +25,9 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright
 
 from persona.agent import type_into, visit
+from persona.agent_reading import run_agent_reading
 from persona.config import Config
+from persona.guards import ReadAddresses
 from persona.login_store import Login
 from persona.models import load_models
 from persona.runner import worker_python
@@ -369,6 +372,66 @@ class AgentBrowserTest(MadeUpSite):
         self.refuse = 403
         self.decide = lambda text: {"wait": {"seconds": 1}}
         self.assertEqual(self.visit().outcome, "http_403")
+
+
+class DreamBrowserTest(MadeUpSite):
+    """The same agent in a dream: signed in already, and the browser only reads."""
+
+    def read(self, addresses, kinds):
+        config = Config(**{name: "not-a-real-one" for name in ("tinfoil_api_key", "kernel_api_key", "ingest_token", "ingest_url")}, daily_cap_usd=5.0)
+
+        @contextlib.contextmanager
+        def browser(_key, hosts, profile_name):
+            self.asked_for = (hosts, profile_name)
+            yield self.cdp_url
+
+        return run_agent_reading(
+            config, self.guard, load_models(), SITE, ReadAddresses(addresses, kinds), [SITE, f"*.{SITE}"], "persona-" + "0" * 32,
+            browser, make_caller=lambda provider, config: self.model, today=TODAY,
+        )  # fmt: skip
+
+    def test_the_agent_goes_on_from_the_pages_it_was_told_and_only_reads(self):
+        self.stage = "in"
+        orders, games = f"{WWW}/my/orders", f"{WWW}/my/games"
+        self.members["/my/orders"] = """<h1>Purchases</h1><table><tr><th>Date</th><th>Item</th><th>Qty</th><th>Price</th></tr>
+<tr><td>Dec 5, 2026</td><td>Blue Kettle</td><td>1</td><td>$30.00</td></tr></table>
+<button onclick="fetch('/api/again', {method: 'POST', body: 'x'}).catch(() => {})">Load more</button><button>Buy it again</button>
+<button onclick="location.href='/my/orders/2025'">Older</button><a href="/my/games">Your games</a>"""
+        self.members["/my/orders/2025"] = """<h1>Purchases of 2025</h1><table><tr><th>Date</th><th>Item</th><th>Qty</th><th>Price</th></tr>
+<tr><td>Nov 2, 2026</td><td>Trail Shoes</td><td>2</td><td>$80.00</td></tr></table><a href="/my/games">Your games</a><a href="/logout">Sign out</a>"""
+        self.members["/my/games"] = "<h1>Your games</h1><ul><li>Blue Kettle</li></ul>"
+        plan = iter(["orders", "Load more", "Buy it again", "Older", "orders", "Sign out", "Your games", "active", "done"])
+
+        def decide(text: str) -> dict:
+            step, page = next(plan), text[text.rindex("<browser_state>") :]
+            if step == "done":
+                self.assertIn("Read as orders: 1 items (purchases_accepted), 1 of them new.", text)
+                return {"done": {"data": {"outcome": "read"}}}
+            return {"read_page": {"kind": step}} if step in ("orders", "active") else {"click": {"index": self.index_of(page, step)}}
+
+        self.decide = decide
+        job = self.read([orders], {orders: "orders"})
+        self.assertEqual((job.state, job.reason_code), ("done", None), job.trace_steps)
+        self.assertEqual([event["payload"]["name"] for event in job.events], ["Blue Kettle", "Trail Shoes", "active on shop: Blue Kettle"])
+        self.assertEqual([(row["tool"], row["reason_code"]) for row in job.trace_steps if not row["allowed"]],
+                         [("click", "button_not_listed")] * 2 + [("page_request", "write_blocked")])  # fmt: skip
+        self.assertEqual([method for method, _ in self.requests if method != "GET"], [])
+        self.assertNotIn(("GET", f"www.{SITE}/logout"), self.requests)
+        # It was told where to begin, and offered nothing that types.
+        first = self.sent[0]
+        self.assertIn(f"- orders: {orders}", first)
+        self.assertNotIn("login {", first)
+        # From one page to the next it waits as it always does.
+        loads = [row for row in job.trace_steps if row["tool"] in ("navigate", "click") and row["allowed"]]
+        self.assertTrue(all(row["latency_ms"] >= 5000 for row in loads[1:2]), loads)
+        self.assertEqual((job.counts["pages_read"], job.counts["items_kept"]), (3, 3))
+
+    def test_a_session_that_is_over_sends_no_agent(self):
+        orders = f"{WWW}/my/orders"
+        self.pages["/my/orders"] = PASSWORD_PAGE
+        self.decide = lambda text: self.fail("the model was asked")
+        job = self.read([orders], {orders: "orders"})
+        self.assertEqual((job.state, job.reason_code, job.events), ("failed", "session_not_signed_in", []))
 
 
 class TypingTest(unittest.TestCase):

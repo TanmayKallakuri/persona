@@ -105,7 +105,7 @@ _TYPE_JS = r"""function (what, value, domain) {
 }"""
 
 # What the extractor is asked for each kind of page, and how its answer is checked.
-_ASKED = {
+ASKED = {
     "saved": lambda site: {"system": extract.SAVED_SYSTEM_MESSAGE, "check": extract.saved_from_reply},
     "viewed": lambda site: {"system": extract.VIEWED_SYSTEM_MESSAGE, "check": extract.viewed_from_reply},
     "watched": lambda site: {
@@ -222,6 +222,8 @@ class Hosts:
 
 class Hands:
     """What the agent of one visit can ask the main process for. Close it when the visit ends."""
+
+    known = None  # the pages to begin with: only a dream has them (persona/agent_reading.py)
 
     def __init__(
         self,
@@ -357,7 +359,7 @@ class Hands:
         self._seen.add((kind, text))
         call = self._read(kind, address, text[: extract.MAX_PAGE_CHARS])
         found = call.extraction
-        self.rows.append(_row(
+        self.rows.append(trace_row(
             "extract_items", {"kind": kind, "items_kept": found.items_kept, "items_dropped": found.items_dropped} if found else {},
             address, call.code, call.latency_ms, call.tokens_in, call.tokens_out,
         ))  # fmt: skip
@@ -375,7 +377,7 @@ class Hands:
         return {"items": found.items_kept, "page": found.outcome}
 
 
-def _row(tool: str, args: dict, url: str, code: str | None, latency_ms: int = 0, tokens_in: int = 0, tokens_out: int = 0) -> dict:
+def trace_row(tool: str, args: dict, url: str, code: str | None, latency_ms: int = 0, tokens_in: int = 0, tokens_out: int = 0) -> dict:
     return {
         "step": 0, "tool": tool, "args_redacted": args, "url": url, "allowed": code is None, "reason_code": code,
         "latency_ms": latency_ms, "tokens_in": tokens_in, "tokens_out": tokens_out,
@@ -455,7 +457,7 @@ def visit(
         ask = caller or caller_for(provider, config)
 
         def read(kind: str, address: str, text: str) -> extract.PageCall:
-            return extract.extract_page(guard, model, ask, address, text, today, **_ASKED[kind](site))
+            return extract.extract_page(guard, model, ask, address, text, today, **ASKED[kind](site))
 
         hands = Hands(cdp_url, site, login, code, read)
         run = run_worker(
@@ -474,7 +476,7 @@ def visit(
     outcome = _outcome(str(said.get("outcome", "")), hands, held)
     rows = [*said.get("trace_steps", []), *hands.rows]
     ended = {"said": str(said.get("outcome", "nothing"))[:60], "pages": len(hands.pages)}
-    rows.append(_row("agent_end", ended, "", None if outcome == SIGNED_IN else outcome, int((time.monotonic() - started) * 1000)))
+    rows.append(trace_row("agent_end", ended, "", None if outcome == SIGNED_IN else outcome, int((time.monotonic() - started) * 1000)))
     steps = [{**row, "step": number} for number, row in enumerate(rows, 1)]
     if outcome != SIGNED_IN:
         return Visited(outcome, steps=steps)

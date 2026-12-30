@@ -1,6 +1,6 @@
 """Step D: run a dreaming phase, or pick one up again.
 
-    python scripts/dream.py --user <uuid> --sites lambdatest-playground,practicesoftwaretesting
+    python scripts/dream.py --user <uuid> --sites one.example,two.example
     python scripts/dream.py --user <uuid> --dream <dream id>
 
 Code builds the jobs that may run next, the main slot picks one, the job runs, and its
@@ -10,7 +10,9 @@ stopped sites. When an approved site has no signed-in connection for the user, o
 line names the sites that wait for a sign-in. It never prints a site record's text, a key
 or a token.
 
-A dream never signs in. The user's sign-in is the welcome: scripts/welcome.py.
+A dream reads the sites out of a person's password file, each with the person's agent
+(persona/agent_reading.py). Any other site it is given ends with site_not_read, and no browser
+is started for it. A dream never signs in: that is the welcome's (scripts/welcome.py).
 """
 
 from __future__ import annotations
@@ -18,17 +20,16 @@ from __future__ import annotations
 import argparse
 import sys
 import uuid
-from functools import partial
 
+from persona.agent_reading import run_agent_reading
 from persona.cloud_browser import for_reading
 from persona.config import ConfigError, load_config
 from persona.dream import job_runner, run_dream
 from persona.dream_store import DreamStore, dream_url
 from persona.gateway import caller_for
-from persona.mapping import SITES, run_mapping
+from persona.mapping import own_site
 from persona.models import ModelsError, load_models
-from persona.profile_read import read_kept_session
-from persona.reading import run_reading
+from persona.reading import failed_reading
 from persona.spend import SpendGuard
 
 MAIN_ROLE = "main"
@@ -43,9 +44,8 @@ def uuid_text(value: str) -> str:
 
 def site_list(value: str) -> list[str]:
     sites = [name.strip() for name in value.split(",") if name.strip()]
-    unknown = [name for name in sites if name not in SITES]
-    if not sites or unknown:
-        raise argparse.ArgumentTypeError(f"each site must be one of {', '.join(sorted(SITES))}")
+    if not sites or not all(own_site(name) for name in sites):
+        raise argparse.ArgumentTypeError("each site must be the domain a login was saved for")
     return sites
 
 
@@ -98,19 +98,17 @@ def main(argv: list[str] | None = None) -> int:
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
 
     def read(site, addresses, hosts, profile_name):
-        browser = browser_for(site)
-        return run_reading(
-            config, guard, models, site, addresses, hosts, profile_name,
-            browser=browser, read_order=partial(read_kept_session, browser=browser),
-        )  # fmt: skip
+        if not own_site(site):
+            return not_read(site)
+        return run_agent_reading(config, guard, models, site, addresses, hosts, profile_name, browser_for(site))
+
+    def not_read(_site):
+        return failed_reading("site_not_read")
 
     print(f"Dream id: {dream_id}")
     return run_dream(
         store,
-        job_runner(
-            lambda site: run_mapping(config, guard, models, site),
-            read,
-        ),
+        job_runner(not_read, read),
         guard,
         main_model,
         main_caller,
