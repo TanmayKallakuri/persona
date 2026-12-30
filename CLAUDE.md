@@ -24,9 +24,10 @@
    SSL_CERT_DIR, REQUESTS_CA_BUNDLE and CURL_CA_BUNDLE for that command's process only.
    Never turn off TLS verification and never add a certificate to a trust store. If a
    connection fails with a certificate or proxy error, stop and report it.
-10. Sign-in is done only by the welcome (`scripts/welcome.py`), by code in the main
-    process, with no worker and no gateway, and no model but for the mailed code and the
-    steering below. A dream never signs in. A password is typed only on the host of the sign-in address saved
+10. Sign-in is done only by the welcome (`scripts/welcome.py`). On a site out of a person's
+    password file the person's agent does it (below). On every other site code in the main
+    process does it, with no worker and no gateway, and no model but for the mailed code. A
+    dream never signs in. A password is typed only on the host of the sign-in address saved
     with the login, and one from a person's password file only on the domain it was saved
     for. It is never printed, logged, stored, put in an error or passed to a model. Coding
     agents never run `scripts/set_login.py`, never pipe input into it, never open a file of
@@ -53,36 +54,35 @@
     on that domain, the page block (rule 12) holds while Persona looks and reads, and a
     dream gets the pages found for that one connection and the hosts they needed, and no
     others (rule 11).
-    The welcome opens the page the login was saved on, or the site's front door, in its
-    browser, and follows the site's own "Sign in" by code. When a login of the person's
-    password file is tied to this sign-in (`app_signin_saved`), code types it into the site's
-    form: once, only on that domain, and never where the page leaves a doubt about its form.
-    When the site then asks for a code and mails it, code types and sends that too, once. It
-    then opens the address that asked for the sign-in in a tab of its own. When that asks for
-    none any more, the person is signed in and that is all.
-    Wherever that stops, the model goes on with the sign-in (`persona/steer_signin.py`; a
-    founder's word of 30 December 2026: the sign-in program does not say no to it). It says
-    what to press, which fields take the login and which one takes a mailed code, and code
-    does it without weighing it again. It answers with ids. It is told the names of the
-    page's headings, fields, buttons and links, with the username and the password blanked
-    out where the page shows them, and never what stands in a field: rule 5 stands. No id
-    stands for these, so it cannot ask for them: anything on a page that is not on the site's
-    own domain, the password in a field that would show it or a second time in one sign-in,
-    a puzzle that asks for proof of being human, and a control that buys, pays, cancels,
-    deletes, signs out, opens an account or resets a password. A press that leads to another
-    site is taken back. A 403 or a 429 ends the sign-in.
-    In every other case, and with no login tied to it, it is the person's turn: Kernel gives an address at which that
+    On such a site the person's agent signs them in: Browser Use's open-source agent with the
+    one model (`worker/agent.py`; a founder's word of 30 December 2026: "Browser Use agent,
+    Kernel for now"). It runs in the worker, with no login and no key. The model sees each page
+    as it stands, its text included, and decides the next step. Code looks at that one step
+    and does it or refuses it (`persona/agent_rules.py`). It types nothing itself: it names the
+    fields, and the main process types the login of the person's password file that is tied to
+    this sign-in (`app_signin_saved`), or a mailed code, over the model gateway
+    (`persona/agent.py`). The password is typed once in a sign-in, only into a password field
+    whose own document is on that domain, and not before the site was given the username. A
+    code is typed once. The gateway takes the username, the password and the code out of
+    everything the model is sent: rule 5 stands. Refused are, whatever the model says: an
+    address or an element that is not on the site's own domain, a puzzle that asks for proof of
+    being human, and a control that buys, pays, cancels, deletes, signs out, opens an account
+    or resets a password. A press that leads to another site is taken back. A 403 or a 429 ends
+    the visit. Browser Use's screenshots, its own extraction and its usage data are off, and
+    nothing goes to its cloud. The agent works on any browser with a CDP address: which one is
+    the welcome's affair (`signin_browser`), and Kernel's is the only one approved.
+    Where only the person can go on, at a puzzle, a code sent to their phone or a question to
+    them, and with no login tied to the sign-in, it is their turn: Kernel gives an address at which that
     browser can be used for a few minutes, and the app opens that address for the signed-in
     user whose connection it is. The person signs in there by their own hand, and what the
     site asks of them, a code or a puzzle among it, is theirs to answer. The welcome waits,
-    and then opens the address that asked again. Meanwhile it looks only for one plain,
+    and then the agent goes on, with nothing left to type. Meanwhile the welcome looks only for one plain,
     empty field for a code, on that domain. It puts a mailed code into it, once, and
     presses nothing: the person sends it. The address of the browser is a key to it while it
     lasts: it is never printed, logged or put in an error, it goes to that one user, and the
     backend wipes it when the wait ends.
-    Once the site has the person signed in, the welcome looks for the pages of their own
-    history (rules 12 and 21, `persona/find_pages.py`). When it finds none, the session is
-    not kept.
+    Once the site has the person signed in, the agent looks for the pages of their own
+    history (rules 12 and 21). When it finds none, the session is not kept.
     After a sign-in the site confirmed, the welcome may read the name the site shows for
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
@@ -125,9 +125,9 @@
     process fails every request that is not GET, HEAD or OPTIONS. In a reading job it is
     set before any page is opened. If it cannot be set, or is not in place when the read
     ends, the job fails. It is never switched off, loosened or worked around to make a
-    site read. The welcome also looks for the history pages in the person's own sign-in
-    browser, right after the sign-in, with the page block set before it opens the first
-    page. If the block cannot be set or is lost, nothing is kept.
+    site read. The person's agent looks for the history pages in the browser it signed in
+    with. It has to say first that the person is signed in: the page block is set then, and from
+    there on nothing is typed. If the block cannot be set or is lost, nothing is kept.
 13. A trait is stored only with the ids of the events behind it. A model may label an
     event; it never writes a trait's numbers. Scripts that make or show a persona print
     counts only, and the page they write stays out of git.
@@ -253,11 +253,10 @@
     model. It has to be on a private provider. Rule 5 stands: no password is among what it
     is given, and no verification code but a mailed sign-in code. It picks among eligible
     Dream jobs and directs the signed-in Kernel reader using page signals and approved
-    action IDs. The navigation prompt never includes raw browser state. Code enforces the
-    read-only limits. It goes on with a sign-in where code stops (rule 10). On a site out of a person's password file it also finds the history
-    pages. It is told the site's name and shown link names, paths, headings and counts of
-    signed-in pages, never their text (only the extractor gets that), and picks one id among
-    links code allows on that site's domain. It sorts the sites of a stored password file by
+    action IDs. In a dream the navigation prompt never includes raw browser state. Code enforces the
+    read-only limits. On a site out of a person's password file it is the
+    person's agent (rule 10): it signs them in and finds the history pages, and sees the text of
+    the pages it is on, with the login blanked out. It sorts the sites of a stored password file by
     their domains (`persona/site_sort.py`): the domains are not printed or logged. No founder approves those addresses or hosts
     beforehand. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1).
 22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a

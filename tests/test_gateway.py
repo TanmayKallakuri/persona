@@ -87,6 +87,30 @@ class GatewayTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body, {"content": "hello", "tokens_in": 10, "tokens_out": 5})
 
+    def test_the_agents_hands_are_there_only_when_given_and_blank_what_the_model_gets(self):
+        def ask(gateway: Gateway, token: str, body: str) -> tuple[int, dict]:
+            connection = http.client.HTTPConnection("127.0.0.1", int(gateway.address.rsplit(":", 1)[1]), timeout=10)
+            try:
+                connection.request("POST", "/hands", body, {TOKEN_HEADER: token})
+                response = connection.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                connection.close()
+
+        with self.gateway(cap_usd=1.0) as gateway:
+            self.assertEqual(ask(gateway, gateway.token, "{}")[0], 404)
+        asked, sent = [], []
+        gateway = self.gateway(cap_usd=1.0)
+        gateway.hands = SimpleNamespace(take=lambda one: asked.append(one) or {"done": True}, blanked=lambda messages: [*messages, "blanked"])
+        gateway.call_model = lambda model_id, messages, *_: sent.append(messages) or self.fake_model(model_id, messages, None, "")
+        with gateway:
+            self.assertEqual(ask(gateway, "wrong-token", "{}")[0], 401)
+            self.assertEqual(ask(gateway, gateway.token, '{"do": "signed_in"}'), (200, {"done": True}))
+            self.assertEqual(ask(gateway, gateway.token, "no json")[0], 200)
+            self.assertEqual(asked, [{"do": "signed_in"}, None])
+            self.assertEqual(post(gateway, gateway.token)[0], 200)
+        self.assertEqual(sent, [[{"role": "user", "content": "hi"}, "blanked"]])
+
     def test_refuses_once_the_cap_is_reached_and_does_not_call_the_model(self):
         with self.gateway(cap_usd=0.0) as gateway:
             status, body = post(gateway, gateway.token)

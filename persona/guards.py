@@ -64,7 +64,9 @@ REASON_CODES = (
     "signin_not_confirmed",  # sign-in: the check address did not stay open
     "signin_error",  # sign-in: the page raised an error
     "signin_code_not_received",  # sign-in: the site asked for a code and the user gave none in time
-    "signin_steer_failed",  # sign-in: the model gave no answer that could be used, or the page raised an error
+    "puzzle",  # sign-in by the agent: the site asks for proof of being human
+    "phone_code",  # sign-in by the agent: the site wants a code sent to a phone, or one that did not come
+    "question",  # sign-in by the agent: the site asks what only the person can answer
     "signin_view_failed",  # sign-in by the person: the site's page could not be shown to them
     "user_signin_not_finished",  # sign-in by the person: they did not come back from the page in time
     "user_signin_not_confirmed",  # sign-in by the person: the site did not show them signed in
@@ -84,7 +86,8 @@ REASON_CODES = (
     "page_incomplete",  # the page's orders had not loaded, or a request for them was refused
     "page_unreadable",  # the page showed an error, or nothing that could be made sense of
     "no_history_found",  # after a sign-in: no page with the person's history was found on the site
-    "find_call_failed",  # after a sign-in: the model gave no answer that could be used, or the cap refused it
+    "find_call_failed",  # after a sign-in: the agent did not get to an end, or the cap refused its model
+    "limit_spend",  # the day's spend cap is reached
     "purchases_rejected",  # the page shows purchases, and none passed the checks
     "access_blocked",  # the page says that access is refused, in a line of its own
     "hosts_not_approved",  # signed in: the job's host list cannot be used
@@ -297,7 +300,7 @@ PAGE_KINDS = ("orders", "watched", "active", "viewed", "saved")
 
 class ReadAddresses(list):
     """A job's approved addresses with the kind of page behind each, for a site whose pages
-    were found after a sign-in (persona/find_pages.py). A plain list has no kinds: there the
+    were found after a sign-in (persona/agent.py). A plain list has no kinds: there the
     words of an address say what the page is. A kind approves nothing."""
 
     def __init__(self, addresses: list[str], kinds: dict[str, str]) -> None:

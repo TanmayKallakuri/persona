@@ -10,7 +10,9 @@ here, and every caller takes and gives the same shapes, so a model is changed in
 models.toml and nowhere else.
 
 When it is started with a page collector, it also takes the text of the pages the worker
-read, at POST /page. Without one that path is 404.
+read, at POST /page. Without one that path is 404. The same goes for the hands of the person's
+agent (persona/agent.py), at POST /hands: with them, what they blank out is taken out of every
+message before the model gets it.
 """
 
 from __future__ import annotations
@@ -120,9 +122,11 @@ class Gateway:
         callers: dict[str, ModelCaller],  # provider name -> caller
         redact: tuple[str, ...] = (),
         pages: Any = None,  # a page collector: anything with take(url, text) -> bool
+        hands: Any = None,  # what the person's agent can ask for: take(asked) -> dict, blanked(messages)
     ):
         self.guard = guard
         self.pages = pages
+        self.hands = hands
         self.role = role
         self.model = models.model_for(role)
         if self.model.provider not in callers:
@@ -160,6 +164,8 @@ class Gateway:
 
     def chat(self, messages: list, schema: dict | None, schema_name: str) -> tuple[int, dict]:
         """One model call inside the spend guard. Returns (HTTP status, reply body)."""
+        if self.hands is not None:
+            messages = self.hands.blanked(messages)
         with self._lock:
             try:
                 response = self.guard.call(
@@ -221,6 +227,13 @@ class Gateway:
                         self._reply(200, {"taken": True})
                     else:
                         self._reply(409, {"error": "the page was not taken"})
+                    return
+                if self.path == "/hands" and gateway.hands is not None:
+                    try:
+                        asked = json.loads(raw)
+                    except ValueError:
+                        asked = None
+                    self._reply(200, gateway.hands.take(asked))
                     return
                 if self.path != "/chat":
                     self._reply(404, {"error": "not found"})

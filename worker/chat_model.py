@@ -66,6 +66,19 @@ class GatewayChat:
             return 0
         return response.status_code
 
+    async def ask_hands(self, asked: dict) -> dict:
+        """Have the main process do one thing (persona/agent.py): type, end the sign-in or
+        read a page. It may wait for a mailed code or for a model call of its own."""
+        try:
+            async with httpx.AsyncClient(trust_env=False, timeout=self._timeout) as client:
+                response = await client.post(
+                    self._url.removesuffix("/chat") + "/hands", json=asked, headers={TOKEN_HEADER: self._token}
+                )
+            reply = response.json()
+        except (httpx.HTTPError, ValueError):
+            return {}
+        return reply if response.status_code == 200 and isinstance(reply, dict) else {}
+
     @property
     def provider(self) -> str:
         return "persona-gateway"

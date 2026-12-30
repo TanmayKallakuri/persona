@@ -88,6 +88,7 @@ def worker_environment(
     start_url: str,
     workdir: Path,
     read_addresses: list[str] | None = None,
+    agent: dict | None = None,
 ) -> dict[str, str]:
     env = {name: os.environ[name] for name in _OS_VARIABLES if name in os.environ}
     env.update(
@@ -117,6 +118,8 @@ def worker_environment(
         kinds = getattr(read_addresses, "kinds", None)
         if kinds is not None:
             env["PERSONA_READ_KINDS"] = json.dumps(kinds)
+    if agent is not None:
+        env["PERSONA_AGENT"] = json.dumps(agent)
     return env
 
 
@@ -133,6 +136,8 @@ def run_worker(
     read_addresses: list[str] | None = None,
     pages=None,
     healthy: Callable[[], bool] | None = None,
+    hands=None,
+    seconds: int = 0,
 ) -> WorkerRun:
     """Start the browser and the gateway, run the worker, and clean up whatever happens.
 
@@ -143,7 +148,9 @@ def run_worker(
     puts the worker in reader mode. pages is the job's page collector: the gateway gives
     it the text of the pages the worker read. healthy is the page block's question: it
     is asked at least once a second while the worker runs, and when it is false the worker
-    is stopped at once, the way a timeout stops it.
+    is stopped at once, the way a timeout stops it. hands makes the worker the person's
+    agent (persona/agent.py), for which site is a domain and seconds is when it opens
+    nothing more. What it prints is not kept: Browser Use prints what it sees.
     """
     if not worker_python().is_file():
         raise RuntimeError("The worker environment .venv-bu is missing. See the README.")
@@ -156,20 +163,21 @@ def run_worker(
     secrets = (config.tinfoil_api_key, config.kernel_api_key, config.ingest_token)
     with (
         tempfile.TemporaryDirectory(prefix="persona-run-") as folder,
-        Gateway(guard, models, role, callers, redact=secrets, pages=pages) as gateway,
+        Gateway(guard, models, role, callers, redact=secrets, pages=pages, hands=hands) as gateway,
         browser as cdp_url,
     ):
         workdir = Path(folder)
         worker_temp_folder(workdir).mkdir()
         log_path = workdir / "worker.log"
         timed_out = guard_lost = False
+        agent = None if hands is None else {"seconds": seconds, "login": hands.login is not None}
         with log_path.open("wb") as log:
             command = [str(worker_python()), "-P", str(WORKER_SCRIPT), *extra_args]
             keywords = dict(
-                env=worker_environment(cdp_url, gateway, site, start_url, workdir, read_addresses),
+                env=worker_environment(cdp_url, gateway, site, start_url, workdir, read_addresses, agent),
                 cwd=workdir,
                 stdin=subprocess.DEVNULL,
-                stdout=log,
+                stdout=log if hands is None else subprocess.DEVNULL,
                 stderr=subprocess.STDOUT,
             )
             try:

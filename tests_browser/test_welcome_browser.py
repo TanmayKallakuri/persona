@@ -1,112 +1,49 @@
-"""Step CI from end to end in a real browser, offline: a login out of a password file, for a
-site that is written down nowhere.
+"""A login out of a password file, from the welcome to the kept session, in a real browser,
+offline. The site is written down nowhere.
 
 Run in the main environment: python -m unittest discover -s tests_browser
 
-A local headless Chrome stands in for Kernel's. The shop, its hosts, the login and the
-backend are made up, and every request is answered here. The model is a stand-in that picks
-from what it is shown. The whole file is skipped when no local Chrome is found.
+A local headless Chrome stands in for Kernel's. The site and the stand-in for the model are
+those of test_agent_browser.py, the backend is made up too, and the agent, its worker, the
+page block and the look at the kept session are the real ones.
 """
 
 import contextlib
 import json
-import tempfile
 import unittest
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
 
-from playwright.sync_api import sync_playwright
-from test_find_pages_browser import free_port
+from test_agent_browser import CODE, PASSWORD, SITE, TODAY, USERNAME, WWW, MadeUpSite
 
+from persona.agent import visit
 from persona.config import Config
 from persona.dream_store import DreamStore
-from persona.find_pages import CHOOSE_MESSAGE, find_pages
 from persona.models import load_models
-from persona.spend import SpendGuard
 from persona.welcome import run_welcome
 
-SHOP = "https://www.shop.example"
-USERNAME, PASSWORD = "made-up-user@example.com", "PASSWORD-MARKER-2b8d"
 CONNECTION, PROFILE = "77777777-2222-4333-8444-555555555555", "persona-" + "6a7b" * 8
 CONFIG = Config("made-up", "made-up", "https://backend.invalid/functions/v1/ingest", "FAKE-INGEST-TOKEN")
-
-FORM = """<h1>Sign in</h1><form action="/session" method="post">
-<input type="email" name="user"><input type="password" name="pw"><button>Continue</button></form>"""
-SIGNED_OUT = {"/": '<a href="https://id.shop.example/login">Sign in</a><h1>Made-up shop</h1>', "/login": FORM}
-SIGNED_IN = {
-    "/": '<nav><a href="/account">Hello, Ada</a><a href="/logout">Sign out</a></nav><h1>Made-up shop</h1>',
-    "/login": '<script>location.replace("https://www.shop.example/")</script>',
-    "/session": '<script>location.replace("https://www.shop.example/")</script>',
-    "/account": '<h1>Your account</h1><a href="/my/orders">Purchases</a><a href="/account/close">Close account</a>',
-    "/my/orders": """<h1>Purchases</h1><ul><li>Dec 5, 2026 <a href="/my/orders/A1001">Order A1001</a></li>
-<li>Nov 2, 2026 <a href="/my/orders/A1002">Order A1002</a></li></ul>
-<script>fetch('/seen', {method: 'POST', body: 'x'}).catch(() => {});</script>""",
-}
+OWN = [SITE, f"*.{SITE}"]
 
 
-class ImportedLoginBrowserTest(unittest.TestCase):
+class ImportedLoginBrowserTest(MadeUpSite):
     def setUp(self):
-        # The made-up pages are short and at once complete. tests/test_find_pages.py has a slow one.
-        quick = mock.patch("persona.find_pages.MORE_BUILDS", 0)
-        quick.start()
-        self.addCleanup(quick.stop)
-        self.playwright = sync_playwright().start()
-        self.addCleanup(self.playwright.stop)
-        port = free_port()
-        try:
-            chrome = self.playwright.chromium.launch(headless=True, channel="chrome", args=[f"--remote-debugging-port={port}"])
-        except Exception:
-            raise unittest.SkipTest("no local Chrome was found") from None
-        self.addCleanup(chrome.close)
-        self.cdp_url = f"http://127.0.0.1:{port}"
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.guard = SpendGuard(5.0, Path(folder.name) / "spend.json")
-        self.signed_in = False
-        self.requests: list[tuple[str, str]] = []
-        self.sent: list[dict] = []
+        super().setUp()
+        self.told: list[dict] = []
         self.printed: list[str] = []
-        self.shown: list[str] = []
-        context = self.playwright.chromium.connect_over_cdp(self.cdp_url).contexts[0]
-        context.route("**/*", self.answer)
-        self.page = context.pages[0] if context.pages else context.new_page()
-
-    def answer(self, route):
-        request, parts = route.request, urlsplit(route.request.url)
-        self.requests.append((request.method, f"{parts.hostname}{parts.path}"))
-        if (request.method, parts.path) == ("POST", "/session"):
-            self.signed_in = parse_qs(request.post_data) == {"user": [USERNAME], "pw": [PASSWORD]}
-        body = (SIGNED_IN if self.signed_in else SIGNED_OUT).get(parts.path)
-        route.fulfill(status=200 if body else 404, content_type="text/html", body=body or "<h1>Not here</h1>")
 
     def backend(self, _url, _token, body):
-        self.sent.append(body)
+        self.told.append(body)
         reply = {
-            "connection_open": {
-                "connection_id": CONNECTION, "profile_name": PROFILE, "allowed_hosts": ["shop.example", "*.shop.example"],
-            },
+            "connection_open": {"connection_id": CONNECTION, "profile_name": PROFILE, "allowed_hosts": OWN},
             "connection_signin_started": {"started": True},
-            "signin_login_take": {"login": {"username": USERNAME, "password": PASSWORD, "address": f"{SHOP}/an-old-page"}},
-            "connection_pages_put": {"pages": 2},
+            "signin_login_take": {"login": {"username": USERNAME, "password": PASSWORD, "address": f"{WWW}/an-old-page"}},
+            "connection_pages_put": {"pages": 1},
             "connection_signin": {"status": "signed_in", "outcome": "signed_in"},
-        }[body["op"]]  # fmt: skip
+        }[body["op"]]
         return 200, json.dumps(reply)
-
-    def model(self, _model_id, messages, _schema, _name):
-        self.shown.append(json.dumps(messages))
-        answer: dict = {}
-        if messages[0]["content"] == CHOOSE_MESSAGE:
-            shown = json.loads(messages[1]["content"])
-            wanted = {"/": "/account", "/account": "/my/orders", "/my/orders": "orders_g1"}
-            pick = "finish" if shown["found"] else wanted[shown["page"]["path"] or "/"]
-            answer = {"choice": {link["path"]: link["id"] for link in shown["links"]}.get(pick, pick)}
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(answer)))],
-            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
-        )
 
     def test_a_login_from_the_file_is_all_it_takes(self):
         kept: list[str] = []
@@ -116,37 +53,35 @@ class ImportedLoginBrowserTest(unittest.TestCase):
             self.assertTrue(shown)
             yield SimpleNamespace(cdp_url=self.cdp_url, keep=kept.append, show=lambda _: self.fail("the person was asked"))
 
-        same_page = lambda _cdp_url: contextlib.nullcontext(self.page)  # noqa: E731
-        model = load_models().model_for("extractor")
-        look = partial(find_pages, guard=self.guard, model=model, caller=self.model)
         with (
             mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext(self.cdp_url)) as fresh,
-            mock.patch("persona.profile_read.open_page", same_page),
+            # As on a site that asks software to name itself: with the page block and before it.
+            mock.patch("persona.browser.NAMED_TO", tuple(OWN)),
+            mock.patch("persona.page_guard.NAMED_TO", tuple(OWN)),
         ):
             code = run_welcome(
                 CONFIG, DreamStore("https://backend.invalid/functions/v1/dream", "FAKE", post=self.backend), None,
-                "11111111-2222-4333-8444-555555555555", "shop.example", browser=browser, page=same_page,
-                out=self.printed.append, wait=lambda _: None, find=look,
+                "11111111-2222-4333-8444-555555555555", SITE, browser=browser, out=self.printed.append,
+                wait=lambda _: None, mail_code=lambda _host: CODE,
+                agent=partial(visit, CONFIG, self.guard, load_models(), caller=self.model, today=TODAY),
             )  # fmt: skip
-        self.assertEqual((code, kept), (0, [PROFILE]), self.printed)
+        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps))
 
-        # The pages were found by themselves, and are what a dream will read and may reach.
-        (pages,) = [body for body in self.sent if body["op"] == "connection_pages_put"]
-        self.assertEqual(pages["pages"], [
-            {"address": f"{SHOP}/my/orders", "kind": "orders"}, {"address": f"{SHOP}/my/orders/*", "kind": "orders"},
-        ])  # fmt: skip
-        self.assertEqual(pages["hosts"], ["shop.example", "*.shop.example"])
-        fresh.assert_called_once_with("made-up", ["shop.example", "*.shop.example"], PROFILE)
-        self.assertEqual(self.sent[-1]["outcome"], "signed_in")
+        # The pages the agent found are what a dream will read, and the hosts are all it may reach.
+        (pages,) = [body for body in self.told if body["op"] == "connection_pages_put"]
+        self.assertEqual(pages["pages"], [{"address": f"{WWW}/my/orders", "kind": "orders"}])
+        self.assertEqual(pages["hosts"], [*OWN, "cdn.example.net"])
+        fresh.assert_called_once_with("made-up", pages["hosts"], PROFILE)
+        self.assertEqual(self.told[-1]["outcome"], "signed_in")
 
-        # The login was sent once, to the site, and it is the only thing that was ever sent.
-        self.assertEqual([place for method, place in self.requests if method != "GET"], ["id.shop.example/session"])
-        self.assertFalse({"www.shop.example/logout", "www.shop.example/account/close"} & {place for _, place in self.requests})
-        # No model, no line that is printed and nothing told to the backend holds any of it.
-        for told in (*self.shown, *self.printed, json.dumps(self.sent)):
-            self.assertNotIn(PASSWORD, told)
-            self.assertNotIn(USERNAME, told)
-        self.assertGreaterEqual(len(self.shown), 4)
+        # The login and the code were sent once each, to the site, and nothing else ever was.
+        sent = [place for method, place in self.requests if method != "GET"]
+        self.assertEqual(sent, [f"www.{SITE}{path}" for path in ("/who", "/pass", "/code")])
+        self.assertEqual([address for address in self.unnamed if SITE in address], [])
+        # Nothing the model was sent, nothing printed and nothing the backend heard holds any of it.
+        for text in (*self.sent, *self.printed, json.dumps(self.told)):
+            for secret in (USERNAME, PASSWORD, CODE):
+                self.assertNotIn(secret, text)
 
 
 if __name__ == "__main__":

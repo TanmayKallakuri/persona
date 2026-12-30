@@ -400,8 +400,8 @@ class PageKindTest(unittest.TestCase):
 
 class ReasonCodesTest(unittest.TestCase):
     def test_every_code_fits_the_form_the_backend_accepts(self):
-        self.assertEqual(len(REASON_CODES), 59)
-        self.assertEqual(len(set(REASON_CODES)), 59)
+        self.assertEqual(len(REASON_CODES), 62)
+        self.assertEqual(len(set(REASON_CODES)), 62)
         for code in REASON_CODES:
             self.assertRegex(code, r"^[a-z0-9_]{1,40}$")
 
@@ -448,7 +448,7 @@ class ReasonCodesTest(unittest.TestCase):
         signin_codes = {
             "signin_wrong_host", "signin_form_unclear", "signin_rejected",
             "signin_not_confirmed", "signin_error", "signin_code_not_received", "no_login_stored",
-            "signin_steer_failed", "signin_view_failed", "user_signin_not_finished", "user_signin_not_confirmed", "user_signin_error",
+            "puzzle", "phone_code", "question", "signin_view_failed", "user_signin_not_finished", "user_signin_not_confirmed", "user_signin_error",
         }  # fmt: skip
         reader_codes = {
             "address_not_approved", "no_page_opened", "reader_not_finished", "page_blocked",
@@ -457,7 +457,7 @@ class ReasonCodesTest(unittest.TestCase):
             "order_page_not_read", "hosts_not_approved", "browser_not_restricted",
             "page_block_not_set", "page_block_lost", "write_blocked",
             "page_incomplete", "page_unreadable", "purchases_rejected", "access_blocked",
-            "no_history_found", "find_call_failed",
+            "no_history_found", "find_call_failed", "limit_spend",
         }  # fmt: skip
         session_codes = (
             "session_not_signed_in", "no_kept_session", "session_error", "session_not_kept",
