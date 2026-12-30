@@ -116,6 +116,11 @@ class LookTest(unittest.TestCase):
             self.assertIsNone(self.look(PAGE), says)
             self.assertEqual(self.guard.calls, 1, says)  # a mail the model answered for is not shown again
 
+    def test_a_mail_whose_code_has_letters_is_looked_in(self):
+        self.mails, self.says = [message(html="<p>Hi Sam,</p><p>Here is the code</p><h1>K7F3Q</h1>")], "K7F3Q"
+        self.assertEqual(self.look(PAGE), "K7F3Q")
+        self.assertEqual(self.guard.calls, 1)
+
     def test_a_call_that_fails_is_made_again_and_never_more_than_four_times(self):
         self.mails, self.says = [message()], RuntimeError(CODE)
         for _ in range(8):
@@ -163,6 +168,16 @@ class PartsTest(unittest.TestCase):
             self.assertEqual(code_in(text, "482 913"), CODE, text)
         for text in ("Order 1482913", "$482913", "4829134", "482913.50", "ref-482913", ""):
             self.assertIsNone(code_in(text, CODE), text)
+
+    def test_a_code_of_capitals_and_digits_counts_as_the_mail_shows_it(self):
+        for code, text in (("K7F3Q", "Your code:\nK7F3Q\nBye"), ("K7F3Q", "Use K7F3Q to sign in."), ("BDFGH", "Your code:\nBDFGH\nBye")):
+            self.assertEqual(code_in(text, code), code, text)
+        # A word in a sentence, a part of something longer, and what the mail writes otherwise.
+        for code, text in (
+            ("STEAM", "Your STEAM account"), ("K7F3Q", "Order AK7F3Q"), ("K7F3Q", "ref-K7F3Q"), ("K7F3Q", "k7f3q"),
+            ("k7f3q", "K7F3Q"), ("K7F", "K7F"), ("K7F3Q", ""),
+        ):  # fmt: skip
+            self.assertIsNone(code_in(text, code), text)
 
     def test_a_one_time_password_is_a_code_and_the_line_below_a_password_is_kept_when_it_is_a_sentence(self):
         self.assertIn(CODE, shown("Hello", f"Your one-time password is {CODE}"))

@@ -40,9 +40,10 @@
     (`persona/code_mail.py`; a founder's word of 29 December 2026), only by the welcome and
     only while the site's page waits for a code. Only a mail that came after that sign-in
     began, from the site itself, and with that sender confirmed by Gmail (DMARC) is opened
-    for it. The digits count only when the mail shows them, are typed once, are stored
-    nowhere, and are passed to no other model. A code sent to a phone number is the user's
-    to type: no phone, no message and no mail that forwards one is read for it.
+    for it. The code, of digits or of capitals and digits, counts only when the mail shows
+    it just so. It is typed once, stored nowhere, and passed to no other model. A code sent
+    to a phone number is the user's to type: no phone, no message and no mail that forwards
+    one is read for it.
     A real site is there because a person imported a login for it, and for no other reason.
     Its key is the domain the login was saved for (`hulu.com`). No list of sites, no
     address and no host of one is written into the code or the database by hand, and no

@@ -67,7 +67,7 @@ ADDRESS_CHARS = 300
 # that hangs uses up the time too, so the wait cannot outlast the welcome.
 CODE_WAIT_SECONDS = 180
 CODE_ASK_MS = 5_000
-_CODE = re.compile(r"[0-9]{4,8}")
+_CODE = re.compile(r"[0-9]{4,8}|[A-Z0-9]{5,8}")  # some sites mail one with letters
 # The person has seven minutes on the site's own page. The backend is asked every three
 # seconds whether they came back, and an ask that hangs uses up the time too.
 VIEW_WAIT_SECONDS = 420
@@ -586,6 +586,14 @@ _SIGNIN_FORM_JS = r"""([fields, signinPage]) => {
     && !signsUp(field));
   return names.length === 1 ? [fields.indexOf(names[0]), null] : null;
 }"""
+# One password field, and nothing in its form that could take a name.
+_PASSWORD_ALONE_JS = r"""(passwords) => {
+  if (passwords.length !== 1) return false;
+  const form = passwords[0].closest('form');
+  const shown = (one) => one.getClientRects().length && getComputedStyle(one).visibility === 'visible';
+  return ![...passwords[0].getRootNode().querySelectorAll('input')].some((one) => one.closest('form') === form
+    && ['text', 'email', 'tel', 'number'].includes(one.type) && shown(one));
+}"""
 _SIGNIN_ADDRESS = re.compile(r"log[-_]?[io]n|sign[-_]?[io]n|auth|identity|account|session|sso|(^|[./])id[./]", re.I)
 
 
@@ -652,23 +660,38 @@ def _open(page, address: str) -> int:
         page.remove_listener("response", note)
 
 
+def _wants_password_alone(page) -> bool:
+    """Whether this is the second page of a sign-in, opened by itself: its form asks for the
+    password and for no name. The site was never told whose it is, so a password typed here
+    can sign nobody in."""
+    return page.locator(PASSWORD_FIELD).evaluate_all(_PASSWORD_ALONE_JS)
+
+
 def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | None, tuple | None]:
-    """Open the page the login was saved on, or else the site's front door, and go to its
-    sign-in form. Returns the address that asked for a sign-in and the form's fields, each
-    None when it was not found. A page with a puzzle is left as it is, for the person. A
-    block ends the pass."""
+    """Open the page the login was saved on and the site's front door, and go to its sign-in
+    form. The saved page comes first when its address is one that signs people in. A browser
+    also saves a login on the page where an account was opened or changed, and there the
+    front door comes first. Returns the address that asked for a sign-in and the form's
+    fields, each None when it was not found. A page with a puzzle is left as it is, for the
+    person. A block ends the pass."""
     front = f"https://{domain}/"
+    parts = urlsplit(start)
+    signs_in = _SIGNIN_ADDRESS.search(parts.path if parts.path.strip("/") else parts.hostname or "")
     opened: list[str] = []  # what showed a page of the site
-    for address in dict.fromkeys((start, front)):
+    alone = None  # the saved page, when it asks for the password alone
+    showing = None  # the address whose page is open
+    for address in dict.fromkeys((start, front) if signs_in else (front, start)):
         trace.begin("signin_open", address)
         try:
             status = _open(page, address)
         except PlaywrightError:
             if address == front:
                 raise
+            showing = None
             page.wait_for_timeout(SETTLE_PAUSE_MS)
-            trace.end("address_not_open")  # an address of years ago: the front door is next
+            trace.end("address_not_open")  # an address of years ago
             continue
+        showing = address
         if status in (403, 429):
             raise _Stop(f"http_{status}")
         if status < 400:
@@ -677,8 +700,13 @@ def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | No
             if _on_domain(page.url, domain) and _captcha_visible(page):
                 trace.end("captcha")
                 return address, None
+        usable = status < 400 and _on_domain(page.url, domain)
+        if usable and address != front and _wants_password_alone(page):
+            trace.end("signin_password_alone")
+            alone = address
+            continue
         trace.end()
-        if status >= 400 or not _on_domain(page.url, domain):
+        if not usable:
             continue
         opened.append(address)
         form = _signin_form(page)
@@ -694,9 +722,11 @@ def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | No
                 return address, None
             form = _signin_form(page) if _on_domain(page.url, domain) else None
         return address, form
-    if opened and opened[0] == start != front:
-        # Neither shows a sign-in code knows. Whoever goes on begins where the login was saved.
-        _open(page, start)
+    # Neither shows a sign-in code knows. Whoever goes on begins where the login was saved,
+    # and at a page that asks for the password alone only when there is no other.
+    begin = next((address for address in (start, front) if address in opened), alone)
+    if begin not in (None, showing):
+        _open(page, begin)
         _settle(page)
     return None, None
 
