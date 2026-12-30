@@ -51,8 +51,16 @@ class ImportedLoginBrowserTest(MadeUpSite):
         kept: list[str] = []
 
         seen: list = []
+        heard: list[str] = []  # the pages the welcome's own connection has heard of
+        before: list[str] = []  # those it knew before it was used again
+        name_itself = welcome.name_itself
+
+        def named(page, hosts):
+            name_itself(page, hosts)
+            page.on("framenavigated", lambda frame: heard.append(frame.url))
 
         def to_blank_page(page, wait):  # says what Chrome said (the site is made up)
+            before.extend(heard)
             began = time.monotonic()
             for _ in range(40):
                 try:
@@ -70,6 +78,7 @@ class ImportedLoginBrowserTest(MadeUpSite):
             yield SimpleNamespace(cdp_url=self.cdp_url, keep=kept.append, show=lambda _: self.fail("the person was asked"))
 
         with (
+            mock.patch.object(welcome, "name_itself", named),
             mock.patch.object(welcome, "to_blank_page", to_blank_page),
             mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext(self.cdp_url)) as fresh,
             # As on a site that asks software to name itself: with the page block and before it.
@@ -84,6 +93,8 @@ class ImportedLoginBrowserTest(MadeUpSite):
             )  # fmt: skip
         self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps, seen))
         print("Moves to the blank page:", seen)
+        self.assertIn(f"{WWW}/my/orders", before)
+        self.assertEqual(before[-1], "about:blank")
 
         # The pages the agent found are what a dream will read, and the hosts are all it may reach.
         (pages,) = [body for body in self.told if body["op"] == "connection_pages_put"]

@@ -92,6 +92,10 @@ class FakeTab:
         self.cookies: list[dict] = []
         self.late: list[dict] = []  # set by an answer that comes after the first deletes
         self.deletes = True  # whether the browser deletes a cookie it is told to
+        self.heard = 0  # how often the connection was read while the agent worked
+
+    def wait_for_timeout(self, _ms):
+        self.heard += 1
 
     def send(self, method, named=None):
         if method == "Network.getAllCookies":
@@ -364,10 +368,12 @@ class WelcomeCase(unittest.TestCase):
         view.close()
         return self.signed
 
-    def agent(self, cdp_url, site, start, login, code):
+    def agent(self, cdp_url, site, start, login, code, listen):
         self.assertEqual((cdp_url, site), (CDP_URL, OWN))
         self.assertIs(code, self.mail_code if login else None)  # without a login it types nothing
         self.events.append("agent")
+        listen()
+        self.assertIn(self.tab.heard, (1, 2))  # the welcome's own connection, once for each visit
         self.visits.append((start, login))
         return copy.deepcopy(self.visited.pop(0) if len(self.visited) > 1 else self.visited[0])
 

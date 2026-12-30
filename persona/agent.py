@@ -422,11 +422,14 @@ def visit(
     code: Callable[[str], str | None] | None = None,
     caller: ModelCaller | None = None,
     today: date | None = None,
+    listen: Callable[[], object] = lambda: None,
 ) -> Visited:
     """Send the agent to one site, in a browser that is open. With a login it signs the person
     in. Without one they have just signed in themselves. It never raises. After a sign-in the
     browser is left on a blank page. Nothing is found of a visit whose page block was not in
-    place when it ended."""
+    place when it ended. listen is called twice a second while the agent works and once at
+    the end, on the thread of the caller: a connection to the browser that is not read
+    meanwhile takes what the agent did for new once it is used again."""
     if not allowed_hosts_ok([site, f"*.{site}"]):
         return Visited("hosts_not_approved")
     provider = models.provider_for(ROLE)
@@ -435,6 +438,17 @@ def visit(
     started = time.monotonic()
     hands = said = None
     held = False
+
+    def heard() -> None:
+        try:
+            listen()
+        except Exception:
+            pass  # the caller finds out for itself what became of its connection
+
+    def healthy() -> bool:
+        heard()
+        return hands.healthy()
+
     try:
         if not provider.private:
             raise ValueError("Signed-in pages are read by a model on a private provider only.")
@@ -445,7 +459,7 @@ def visit(
 
         hands = Hands(cdp_url, site, login, code, read)
         run = run_worker(
-            config, guard, models, ROLE, site, start_url, cdp_url=cdp_url, role_caller=ask, healthy=hands.healthy,
+            config, guard, models, ROLE, site, start_url, cdp_url=cdp_url, role_caller=ask, healthy=healthy,
             hands=hands, seconds=SIGNIN_SECONDS if login else LOOK_SECONDS,
         )  # fmt: skip
         said, held = run.result or {}, hands.healthy() and not run.guard_lost
@@ -454,6 +468,7 @@ def visit(
     finally:
         if hands is not None:
             hands.close()
+        heard()
     if hands is None or said is None:
         return Visited("find_call_failed")
     outcome = _outcome(str(said.get("outcome", "")), hands, held)

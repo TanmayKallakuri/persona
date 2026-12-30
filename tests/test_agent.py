@@ -5,6 +5,7 @@ import contextlib
 import json
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from persona import agent
 from persona.agent import Hands, Hosts, _outcome, openable
@@ -255,7 +256,9 @@ class EndTest(unittest.TestCase):
 
     def test_a_visit_never_raises_and_no_error_gets_out(self):
         models = agent.load_models()
-        visited = agent.visit(None, None, models, "cdp", SITE, f"{WWW}/", LOGIN, caller=lambda *_: None)
+        listen = mock.Mock(side_effect=RuntimeError("the connection is gone"))  # the caller finds out for itself
+        visited = agent.visit(None, None, models, "cdp", SITE, f"{WWW}/", LOGIN, caller=lambda *_: None, listen=listen)
+        listen.assert_called_once_with()
         self.assertEqual((visited.outcome, visited.pages, visited.steps), ("find_call_failed", [], []))
         self.assertEqual(agent.visit(None, None, models, "cdp", "not a site", "", None).outcome, "hosts_not_approved")
 

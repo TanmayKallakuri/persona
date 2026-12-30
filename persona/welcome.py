@@ -325,7 +325,10 @@ def run_welcome(
                             )
                             signed = own_sign_in(
                                 site, login,
-                                lambda start, given: agent(restricted.cdp_url, site, start, given, mail_code if given else None),
+                                lambda start, given: agent(
+                                    restricted.cdp_url, site, start, given, mail_code if given else None,
+                                    listen=lambda: signin_page.wait_for_timeout(1),
+                                ),
                                 lambda: person_signin(signin_page, front, view, hosts),
                             )  # fmt: skip
                         else:
