@@ -4,7 +4,8 @@ A pickup asks the dream endpoint for one piece of work at a time. The database m
 piece as taken when it hands it out and never hands it out again. For each piece the
 pickup runs the script a founder would run by hand, in a process of its own:
 scripts/sort_sites.py for a password file whose sites the model has not looked at yet,
-scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
+scripts/welcome.py for a sign-in, scripts/dream.py for a dream and scripts/tell.py to tell
+its user that a dream has ended.
 
 After a dream the pickup starts the reads for that dream's user itself (step AJ), each
 once and in this order: the calendar, the receipts in the mail, the banks, the GitHub
@@ -52,6 +53,7 @@ SCRIPTS = REPO_ROOT / "scripts"
 # a script that hangs.
 # A call for 25 sites at a time, and three tries for those that got no answer.
 SORT_SECONDS = 60 * 60
+TELL_SECONDS = 2 * 60  # one request
 # A sign-in is a few page loads, the model's steps where the form is not a plain one, seven
 # minutes for the person where the site wants them, and the search for the pages of their
 # history. The database closes a started sign-in with no outcome after 60 minutes, so this
@@ -116,11 +118,12 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
             return None
         # The claim binds the welcome to this handing-out: the backend refuses its start
         # once the sign-in was closed, asked for again or run by hand.
-        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claim", claim]
+        alone = ["--alone"] if work.get("alone") is True else []
+        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claim", claim, *alone]
     dream = _uuid(work["dream_id"])
     if dream is None:
         return None
-    return [python, str(SCRIPTS / "dream.py"), "--user", user, "--dream", dream]
+    return [python, str(SCRIPTS / f"{work['kind']}.py"), "--user", user, "--dream", dream]
 
 
 def child_environment(environ: Mapping[str, str], work: dict) -> dict[str, str]:
@@ -390,7 +393,7 @@ def run_pickup(
             out(f"Took a {kind} that holds a value no script takes. It is not run.")
             not_well += 1
             continue
-        seconds = {"sort": SORT_SECONDS, "welcome": WELCOME_SECONDS}.get(kind, DREAM_SECONDS)
+        seconds = {"sort": SORT_SECONDS, "welcome": WELCOME_SECONDS, "tell": TELL_SECONDS}.get(kind, DREAM_SECONDS)
         out(f"Took a {kind}.")
         try:
             code = run(command, child_environment(environ, work), seconds)

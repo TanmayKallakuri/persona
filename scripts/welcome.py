@@ -27,7 +27,8 @@ A pickup (scripts/pickup.py) runs this script too, for a sign-in the app asked f
 names its claim with --claim. The backend lets one welcome at a time work on a connection,
 and lets a pickup's welcome start only while its claim is the current one and no pass was
 made. So a run by hand and a pickup's never type at once, and a pickup never makes a
-second pass. Run by hand, with no --claim, it is a founder's pass: a founder may make one
+second pass. With --alone nobody is waiting at the app: a sign-in that needs the person ends
+at once, and they are told of it later. Run by hand, with no --claim, it is a founder's pass: a founder may make one
 after another has ended.
 """
 
@@ -69,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--user", required=True, type=uuid_text, help="owner of the connection")
     parser.add_argument("--site", required=True, type=site_key, help="site key: a practice site's, or a domain")
     parser.add_argument("--claim", type=uuid_text, help="given by a pickup: the claim this sign-in was handed out with")
+    parser.add_argument("--alone", action="store_true", help="nobody is there to finish the sign-in")
     args = parser.parse_args(argv)
 
     try:
@@ -84,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
         config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
-        mail_code=mail_code, find=find, steer=steer,
+        mail_code=mail_code, find=find, steer=steer, alone=args.alone,
     )  # fmt: skip
 
 

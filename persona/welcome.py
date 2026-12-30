@@ -191,6 +191,7 @@ def run_welcome(
     mail_code: Callable[[str], str | None] | None = None,
     find: Callable | None = None,
     steer: Callable | None = None,
+    alone: bool = False,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -203,7 +204,8 @@ def run_welcome(
     find looks for the pages of the person's history on a site out of their password file
     (persona/find_pages.py). It is called with the signed-in page, the address of its
     browser and the site's domain. steer lets the model go on with a sign-in that code did
-    not finish there (persona/steer_signin.py)."""
+    not finish there (persona/steer_signin.py). alone: nobody is there. What such a sign-in
+    needs the person for ends it, and they see that later (step CL)."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -288,6 +290,7 @@ def run_welcome(
                                     done=lambda: store.signin_view_done(connection_id),
                                     close=lambda: store.signin_view_close(connection_id),
                                     code=mail_code,
+                                    present=not alone,
                                 ),
                                 hosts, login, steer,
                             )  # fmt: skip
