@@ -377,12 +377,12 @@ class WelcomeCase(unittest.TestCase):
         self.visits.append((start, login))
         return copy.deepcopy(self.visited.pop(0) if len(self.visited) > 1 else self.visited[0])
 
-    def welcome(self, logins=None, site=SITE, kept_browser=None) -> int:
+    def welcome(self, logins=None, site=SITE, kept_browser=None, alone=False) -> int:
         return run_welcome(
             CONFIG, self.store, self.logins if logins is None else logins, USER, site,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
             out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
-            person_signin=self.person_signin, mail_code=self.mail_code, agent=self.agent, kept_browser=kept_browser,
+            person_signin=self.person_signin, mail_code=self.mail_code, agent=self.agent, kept_browser=kept_browser, alone=alone,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -1058,6 +1058,27 @@ class OwnSiteWelcomeTest(WelcomeCase):
         self.assertEqual(self.own_welcome(), 1)
         self.assertEqual([body["outcome"] for body in self.recorded()], ["user_signin_not_confirmed"])
 
+    def test_alone_nobody_is_shown_the_page_or_waited_for(self):
+        for needs in ("puzzle", "phone_code", "question"):
+            with self.subTest(needs=needs):
+                self.setUp()
+                self.visited.insert(0, Visited(needs, steps=agent_rows()))
+                self.assertEqual(self.welcome(NoLogins(), OWN, alone=True), 1)
+                self.assertEqual([event for event in self.events if "agent" in event or "person" in event], ["agent"])
+                (recorded,) = self.recorded()
+                self.assertEqual(recorded["outcome"], "person_needed")
+                self.assertEqual([row["tool"] for row in recorded["trace_steps"]], [row["tool"] for row in agent_rows()])
+                self.assertFalse([body for body in self.calls if body["op"].startswith("signin_view_")])
+                self.assertEqual(self.kept, [])
+        # What the agent can do without them it does, and a site it cannot get into ends as ever.
+        self.setUp()
+        with self.fresh_browser():
+            self.assertEqual(self.welcome(NoLogins(), OWN, alone=True), 0)
+        self.setUp()
+        self.visited.insert(0, Visited("http_403"))
+        self.assertEqual(self.welcome(NoLogins(), OWN, alone=True), 1)
+        self.assertEqual([body["outcome"] for body in self.recorded()], ["http_403"])
+
     def test_the_address_of_the_browser_goes_to_the_backend_and_nowhere_else(self):
         self.visited.insert(0, Visited("puzzle"))
         self.assertEqual(self.person_welcome(), 0)
@@ -1346,6 +1367,7 @@ class WelcomeScriptTest(WelcomeCase):
 
     def main(self, *arguments: str) -> tuple[int, str]:
         printed = Capture()
+        self.alone: list[bool] = []
         with (
             mock.patch.object(welcome_script, "load_config", lambda: CONFIG),
             mock.patch.object(welcome_script, "DreamStore", lambda url, token: self.store),
@@ -1353,7 +1375,8 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None, kept_browser=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None, kept_browser=None, alone=False: self.alone.append(alone)
+                or run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
                     signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code, agent=agent,
                 ),
@@ -1377,6 +1400,11 @@ class WelcomeScriptTest(WelcomeCase):
             # The made-up tab shows no name where the real reader looks for one.
             [f"Welcome sign-in: {SITE}, signed_in, steps 5", "Connection status: signed_in", "Account name: not read"],
         )
+        self.assertEqual(self.alone, [False])
+
+    def test_a_pickup_can_say_that_nobody_is_waited_for(self):
+        self.main("--user", USER, "--site", SITE, "--alone")
+        self.assertEqual(self.alone, [True])
         self.assertEqual(self.kept, [PROFILE])
 
     def test_a_mailed_code_is_looked_for_only_when_the_site_asks_and_is_never_printed(self):

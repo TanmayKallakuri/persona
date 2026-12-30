@@ -115,6 +115,16 @@ class ClaimTest(unittest.TestCase):
         self.assertEqual(store.claim([SITE]), WELCOME)
         self.assertEqual(store.claim([SITE]), A_DREAM)
 
+    def test_a_welcome_says_when_nobody_is_to_be_waited_for(self):
+        for said, kept in ((True, {"alone": True}), (False, {}), ("yes", {}), (1, {}), (None, {})):
+            with self.subTest(said=said):
+                store, _ = store_answering((200, json.dumps({"work": {**WELCOME, "alone": said}})))
+                work = store.claim([SITE])
+                self.assertEqual(work, {**WELCOME, **kept})
+                self.assertEqual(command_for(work, "py")[8:], ["--alone"] if kept else [])
+        store, _ = store_answering((200, json.dumps({"work": {**A_DREAM, "alone": True}})))
+        self.assertEqual(store.claim([SITE]), A_DREAM)
+
     def test_a_reply_that_is_not_work_is_refused(self):
         bad = (
             {},
@@ -230,6 +240,12 @@ class CommandTest(unittest.TestCase):
             ["py", str(SCRIPTS / "welcome.py"), "--user", USER, "--site", SITE, "--claim", CLAIM],
         )
 
+    def test_the_dream_is_told_ready_with_its_id_and_one_try(self):
+        store, sent = store_answering((200, json.dumps({"told": "sent"})), (503, "{}"), (200, json.dumps({"told": "sent"})))
+        self.assertEqual(store.dream_ready(DREAM), "sent")
+        self.assertRaises(DreamStoreError, store.dream_ready, DREAM)
+        self.assertEqual(sent, [{"op": "ready", "dream_id": DREAM}] * 2)
+
     def test_a_dream_runs_the_dream_script_and_picks_the_dream_up(self):
         self.assertEqual(
             command_for(A_DREAM, "py"),
@@ -329,6 +345,8 @@ class Endpoint:
         self.fail_at: int | None = None
         # What the endpoint was asked about the reads, and what it answers.
         self.marks: list[tuple] = []
+        self.ready: list[tuple] = []  # the dreams whose person was to be told, and after how many marks
+        self.told = "sent"
         self.skipped_from: str | None = None  # this read and the ones after it must not start
         self.unwanted: set[str] = set()  # reads that are not wanted any more while they run
         self.broken: set[str] = set()  # the calls ("start", "wanted", "end") that get no answer
@@ -357,6 +375,12 @@ class Endpoint:
     def read_end(self, dream_id, name, ok):
         self._asked("end", dream_id, name, ok)
         return "done" if ok else "failed"
+
+    def dream_ready(self, dream_id):
+        self.ready.append((dream_id, len(self.marks)))
+        if "ready" in self.broken:
+            raise DreamStoreError(503, "made-up refusal")
+        return self.told
 
 
 class PickupTest(unittest.TestCase):
@@ -508,6 +532,25 @@ class PickupTest(unittest.TestCase):
             [step for name in ("calendar", "mail", "bank", "github", "traits") for step in (("start", DREAM, name), ("end", DREAM, name, True))],
         )
         self.assertEqual([run["wanted"] is not None for run in self.runs], [False, False, True, True, True, True, True])
+
+    def test_the_person_is_told_once_after_the_last_read(self):
+        endpoint = Endpoint(WELCOME, A_DREAM)
+        self.codes["traits.py"] = 1
+        self.pickup(endpoint, reads=READS)
+        self.assertEqual(endpoint.ready, [(DREAM, len(endpoint.marks))])  # nothing was marked after it
+        self.assertIn("The mail that the dream is ready: sent.", self.lines)
+        for told, line in (("not_set_up", "not_set_up"), ("person@example.invalid", "unknown")):
+            endpoint = Endpoint(A_DREAM)
+            endpoint.told = told
+            self.pickup(endpoint, reads=READS)
+            self.assertIn(f"The mail that the dream is ready: {line}.", self.lines)
+        self.assertNotIn("person@example.invalid", "\n".join(self.lines))
+        # A backend that cannot send it changes nothing about the dream.
+        endpoint = Endpoint(A_DREAM)
+        endpoint.broken = {"ready"}
+        self.assertEqual(self.pickup(endpoint, reads=READS), 0)
+        self.assertEqual(len(endpoint.ready), 1)
+        self.assertIn("The person could not be told (the dream endpoint replied 503).", self.lines)
 
     def test_a_dream_the_person_skipped_gets_none_of_its_reads(self):
         endpoint = Endpoint(A_DREAM)
@@ -1155,7 +1198,7 @@ class WelcomeScriptTest(unittest.TestCase):
         self.ran: list[dict] = []
 
     def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring", config=CONFIG) -> int:
-        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None, kept_browser=None):
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None, kept_browser=None, alone=False):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({
@@ -1177,9 +1220,9 @@ class WelcomeScriptTest(unittest.TestCase):
             except SystemExit as stop:
                 return stop.code
 
-    def test_its_only_flags_are_the_user_the_site_and_the_claim(self):
+    def test_its_only_flags_are_the_user_the_site_the_claim_and_whether_nobody_is_waited_for(self):
         source = (SCRIPTS / "welcome.py").read_text(encoding="utf-8")
-        self.assertEqual(sorted(set(part for part in source.split('"') if part.startswith("--"))), ["--claim", "--site", "--user"])
+        self.assertEqual(sorted(set(part for part in source.split('"') if part.startswith("--"))), ["--alone", "--claim", "--site", "--user"])
 
     def test_by_hand_it_is_a_founders_pass_with_no_claim_and_reads_the_keyring(self):
         self.assertEqual(self.main(), 0)

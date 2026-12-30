@@ -1,6 +1,6 @@
-import type { Dream, Site } from '../src/door';
+import type { Dream, Site, Stored } from '../src/door';
 import {
-  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, importLabel, moreSitesLabel, putAsideLine, sortingLine, storedLine, pageComingLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, importLabel, moreSitesLabel, needYou, nextLine, putAsideLine, sortingLine, storedLine, pageComingLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -52,6 +52,8 @@ test('a site has a name people know, or its key with a capital', () => {
   expect(siteName('hulu.com')).toBe('hulu.com');
 });
 
+const told: Stored = { saved: 9, sites: 7, waiting: 0, givenUp: false, unsaid: 0, next: 0 };
+
 test('the password import says how many sites it signs in to, what more there is, and what it left alone', () => {
   expect([importLabel([]), importLabel(['hulu.com']), importLabel(['hulu.com', 'etsy.com'])]).toEqual([
     'Sign in', 'Sign in to hulu.com', 'Sign in to 2 sites',
@@ -63,8 +65,22 @@ test('the password import says how many sites it signs in to, what more there is
   expect(storedLine(1, null)).toBe('1 login is stored, encrypted. Code types a login only on its own site.');
   expect(storedLine(212, 0)).not.toMatch(/left out/);
   expect(storedLine(212, 14)).toMatch(/^212 logins are stored, encrypted\. .* 14 rows of the file were left out: .*Google, YouTube and GitHub/);
-  expect(sortingLine({ saved: 9, sites: 7, waiting: 3, givenUp: false })).toBe('The AI has looked through 4 of 7 sites.');
-  expect(sortingLine({ saved: 9, sites: 7, waiting: 1, givenUp: true })).toBe('The AI gave no answer for 1 site.');
+  expect(sortingLine({ ...told, waiting: 3 })).toBe('The AI has looked through 4 of 7 sites.');
+  expect(sortingLine({ ...told, waiting: 1, givenUp: true })).toBe('The AI gave no answer for 1 site.');
+});
+
+test('the card says what the next start signs in to', () => {
+  expect(nextLine({ ...told, waiting: 3 })).toBe('You can start dreaming now. Persona signs in to the sites the AI finds worth reading.');
+  expect(nextLine({ ...told, next: 1 })).toBe('When you start dreaming, Persona signs in to 1 new site by itself.');
+  expect(nextLine({ ...told, waiting: 1, givenUp: true, next: 4 })).toBe('When you start dreaming, Persona signs in to 4 new sites by itself.');
+  expect(nextLine(told)).toBe('Persona has tried every site worth reading that has a login of yours.');
+});
+
+test('a site that needs the user says so and takes one tap', () => {
+  const site: Site = { site: 'hulu.com', status: 'needs_you', paused: false };
+  expect(statusLine(site)).toBe('This site wants you: a puzzle, a code or a question. Sign in to finish.');
+  expect(connectLabel(site)).toBe('Sign in to hulu.com');
+  expect(needYou([site, { ...site, paused: true }, { ...site, status: 'signin_retry' }])).toEqual([site]);
 });
 
 test('a sign-in that found no history is no failure, and can be asked for again', () => {

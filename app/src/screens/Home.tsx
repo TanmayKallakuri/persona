@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View, type ScrollViewInstance } from 'react-native';
 
 import { DoorError, signinCodeOf, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
@@ -9,7 +9,7 @@ import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
 import { Import, type Chosen } from './Import';
 import {
-  bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
+  ASK_ME, bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, needYou, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
   siteName, statusLine, welcomeLines,
 } from '../words';
@@ -48,6 +48,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const [typed, setTyped] = useState<Record<string, string>>({});
   // The sites whose sign-in the user asked for on this screen: their pages open by themselves.
   const [asked, setAsked] = useState<string[]>([]);
+  // Whether a dream that signs in by itself waits for the user when a site needs them.
+  const [askMe, setAskMe] = useState(false);
   // The site whose page was opened and closed: the user can say that they are signed in.
   const [opened, setOpened] = useState<string | null>(null);
   const screen = useRef<ScrollViewInstance>(null);
@@ -149,6 +151,11 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
     await run('import', () => door.state());
     return leftOut;
   };
+  const own = (usernames: string[]) =>
+    void run('own', async () => {
+      await door.ownLogins(usernames);
+      return door.state();
+    });
   const sortAgain = () =>
     void run('sort', async () => {
       await door.sortAgain();
@@ -239,7 +246,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       return now;
     }
   };
-  const startDream = () => void run('dream', () => settled(() => door.startDream(), (now) => now.dream?.status === 'open'));
+  const startDream = () => void run('dream', () => settled(() => door.startDream(askMe), (now) => now.dream?.status === 'open'));
   const skipDream = () =>
     void run('skip', () => settled(() => door.skipDream(), (now) => now.dream !== null && now.dream.status !== 'open'));
   const google = () =>
@@ -376,6 +383,35 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const welcome = welcomeLines(state.name, state.dream, state.testing === true);
   // The sites whose sign-in the user asked for and that is on its way.
   const coming = state.sites.filter((site) => asked.includes(site.site) && signingIn([site]));
+  // Whether the next dream has sites of the password file to sign in to first.
+  const signsIn = state.stored !== undefined && state.stored.unsaid < state.stored.saved && (state.stored.next > 0 || sorting);
+  const waitForYou = needYou(state.sites);
+  const siteRows = (these: Site[]) => (
+    <Group>
+      {these.map((site) => (
+        <Row
+          key={site.site}
+          icon="bag.fill"
+          tile={TILES.site}
+          title={siteName(site.site)}
+          detail={statusLine(site)}
+          good={site.status === 'signed_in' && !site.paused}
+        >
+          {connectLabel(site) ? (
+            <Button
+              label={connectLabel(site)!}
+              brief={briefLabel(connectLabel(site)!)}
+              onPress={() => connect(site)}
+              busy={busy === site.site}
+              disabled={busy !== null}
+              kind="quiet"
+              small
+            />
+          ) : null}
+        </Row>
+      ))}
+    </Group>
+  );
   return (
     <ScrollView ref={screen} testID="home" contentContainerStyle={[styles.content, foot]} refreshControl={refresh}>
       <Text accessibilityRole="header" style={styles.title}>{welcome ? welcome.title : 'Persona'}</Text>
@@ -408,6 +444,23 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
           </View>
           {/* What the last dream did, step by step. */}
           {state.dream ? <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected', state.github?.status === 'connected')} /> : null}
+          {/* Asked once, before the start, so that nothing has to be asked after it. */}
+          {signsIn ? (
+            <View style={styles.ask}>
+              <View style={styles.askWords}>
+                <Text style={styles.stepLabel}>{ASK_ME.label}</Text>
+                <Text style={styles.stepDetail}>{askMe ? ASK_ME.on : ASK_ME.off}</Text>
+              </View>
+              <Switch
+                accessibilityLabel={ASK_ME.label}
+                accessibilityHint={askMe ? ASK_ME.on : ASK_ME.off}
+                value={askMe}
+                onValueChange={setAskMe}
+                disabled={busy !== null}
+                trackColor={{ true: colors.good }}
+              />
+            </View>
+          ) : null}
           <Button
             label="Start dreaming"
             onPress={startDream}
@@ -418,6 +471,13 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
             <Text style={[styles.dim, styles.centered]}>{DREAM_NEEDS}</Text>
           ) : null}
         </Card>
+
+        {waitForYou.length > 0 ? (
+          <>
+            <Text accessibilityRole="header" style={styles.section}>These Need You</Text>
+            {siteRows(waitForYou)}
+          </>
+        ) : null}
 
         <Text accessibilityRole="header" style={styles.section}>Your Accounts</Text>
         <Group>
@@ -489,11 +549,12 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
             stored={state.stored}
             sites={state.sites}
             google={state.google.status === 'connected'}
-            busy={busy === 'import' || busy === 'sort' || busy === 'forget' ? busy : null}
+            busy={busy === 'import' || busy === 'own' || busy === 'sort' || busy === 'forget' ? busy : null}
             disabled={busy !== null}
             pick={pickPasswords}
             store={store}
             picks={door.logins}
+            onOwn={own}
             onSignIn={importLogins}
             onSortAgain={sortAgain}
             onForget={forget}
@@ -502,30 +563,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
         {state.sites.length === 0 ? (
           <Text style={styles.dim}>No sites yet. They come from your password file.</Text>
         ) : (
-          <Group>
-            {state.sites.map((site) => (
-              <Row
-                key={site.site}
-                icon="bag.fill"
-                tile={TILES.site}
-                title={siteName(site.site)}
-                detail={statusLine(site)}
-                good={site.status === 'signed_in' && !site.paused}
-              >
-                {connectLabel(site) ? (
-                  <Button
-                    label={connectLabel(site)!}
-                    brief={briefLabel(connectLabel(site)!)}
-                    onPress={() => connect(site)}
-                    busy={busy === site.site}
-                    disabled={busy !== null}
-                    kind="quiet"
-                    small
-                  />
-                ) : null}
-              </Row>
-            ))}
-          </Group>
+          siteRows(state.sites.filter((site) => !waitForYou.includes(site)))
         )}
       </FadeIn>
     </ScrollView>
@@ -587,6 +625,8 @@ const styles = StyleSheet.create({
   stepLabel: { flex: 1, color: colors.text, ...type.body },
   stepWaiting: { color: colors.dim },
   stepDetail: { color: colors.dim, ...type.small },
+  ask: { flexDirection: 'row', alignItems: 'center', gap: space.m },
+  askWords: { flex: 1, gap: space.xs },
   hero: { alignItems: 'center', marginTop: -space.xs, marginBottom: -space.s },
   heroWords: { gap: space.xs, alignItems: 'center' },
   heroTitle: { color: colors.text, ...type.heading, fontWeight: '700', textAlign: 'center' },

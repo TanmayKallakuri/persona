@@ -67,6 +67,7 @@ REASON_CODES = (
     "puzzle",  # sign-in by the agent: the site asks for proof of being human
     "phone_code",  # sign-in by the agent: the site wants a code sent to a phone, or one that did not come
     "question",  # sign-in by the agent: the site asks what only the person can answer
+    "person_needed",  # sign-in by the agent: only the person can go on, and nobody was to be waited for
     "signin_view_failed",  # sign-in by the person: the site's page could not be shown to them
     "user_signin_not_finished",  # sign-in by the person: they did not come back from the page in time
     "user_signin_not_confirmed",  # sign-in by the person: the site did not show them signed in

@@ -101,16 +101,25 @@
     `saved_logins`) hold the site, a digest and the Vault's id, and no role is given a right
     to read them. No password is kept on the phone. Then a pickup shows the model the names
     of the stored sites (`scripts/sort_sites.py`, rule 21), and never a username, a password
-    or an address. The model says which of them can hold a history worth reading. The person
-    sees the answer, with the usernames, and picks. A login is handed out only for a site the
-    model did not put aside, only to the welcome of a sign-in the person asked for with it,
-    and once for each. It stays for the next one, until the person takes it out with a tap
+    or an address. The model says which of them can hold a history worth reading.
+    The person says once which usernames of the file are theirs (`app_logins_own`): a file can
+    hold the logins of other people. Starting a dream then asks for the sign-ins of the sites
+    the model found worth reading (`dream_new_sites`): only with a login the person called
+    theirs, only where no sign-in was ever asked for, never on a stopped site, and no more than
+    one dream reads. The dream is handed out when they have ended. The person can also see the
+    sites, with the usernames, and pick by hand. A login is handed out only for a site the
+    model did not put aside, only to the welcome of a sign-in the person asked for in one of
+    these two ways, and once for each. It stays for the next one, until the person takes it out with a tap
     (`app_logins_forget`) or deletes everything: the Vault's entry goes with its row.
+    A sign-in a dream waits for does not stop for the person, unless they chose that at the
+    start: at a puzzle, a code sent to a phone or a question it ends `person_needed`, nobody is
+    shown the page, and the app lists the site. A tap there is a sign-in with the person present.
     Google, YouTube and GitHub are never among them: the app leaves them out and the backend
     refuses them (rules 18 and 22). Only a user who has connected Google may store a login:
     an account of the app is made without a name, and nobody may use Persona to try logins
     that are not theirs. Banks, mail, health and the like are put aside by the model and by
-    nothing else, so the person's own tick is what stands behind it (rule 19).
+    nothing else. What stands behind it is the person's own tick, or, at the start of a dream,
+    their word on whose logins they are and that the model named the site worth reading (rule 19).
     On a site a founder set up by hand that is not a practice site, a login a machine holds
     is one person's own account: a welcome starts there, and a dream reads there, only for
     the user `site_login_owners` names for the site. Only a founder writes that table and
@@ -160,24 +169,31 @@
     app, with a tap on that site: that is one new pass, by the welcome, into the same
     profile. On a site out of the person's password file, a sign-in that did not end signed
     in may be asked for again by that person from the app, unless the site is stopped. A stored
-    login is typed once for each time they ask, and never again by itself.
-16. The phone app reaches the backend only as the signed-in user, through the nineteen `app_`
+    login is typed once for each time they ask, and never again by itself. The start of a dream
+    asks for a site once and only when nobody ever asked for it (rule 10).
+16. The phone app reaches the backend only as the signed-in user, through the twenty `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app
     only whether it was taken. The eleventh, `app_signin_view`, hands the user the
     address of a site's sign-in page that waits for them, and the twelfth,
-    `app_signin_done`, takes their word that they are back from it. Five are for the user's
+    `app_signin_done`, takes their word that they are back from it. Six are for the user's
     password file (rule 10): `app_logins_put` stores its logins, `app_logins` tells the sites
     and the usernames, `app_logins_forget` takes logins out, `app_logins_sort` has the model
-    look again at the sites it gave no answer for, and `app_signin_saved` asks for a sign-in
+    look again at the sites it gave no answer for, `app_logins_own` takes the person's word on
+    which usernames are theirs, and `app_signin_saved` asks for a sign-in
     with a stored login and makes the site known when nobody had. No function gives a password
     back to the app. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
     given no direct read of any table. A test account is one a founder named in
     `test_users`: only it starts a dream more than once a day, and only it may end its
     own open dream (`app_skip_dream`). A row is added there only on a founder's word.
+    When a dream the app started has ended, the person gets one mail that says so (a founder's
+    word of 30 December 2026). The `dream` function sends it through Resend to the address of
+    their connected Google account, and to no other. It holds how many sites were read and how
+    many need them, and names no site and nothing of a persona. The address is never printed,
+    logged or given to the pipeline. The key, `RESEND_API_KEY`, is kept like every other key.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    nineteen `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    twenty `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. A password from the person's file is never shown on the screen, printed or

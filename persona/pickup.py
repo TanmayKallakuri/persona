@@ -15,6 +15,10 @@ Each read is marked in the database as it starts and as it ends (step BJ), so th
 show how far a dream is. The answer to a start says whether to run the read at all: not
 once the person skipped the dream. While a read runs the pickup asks every few seconds
 whether it is still wanted, and stops it, with everything it started, when it is not.
+When the last one has ended, the backend mails the person that the dream is ready (step CL).
+
+A sign-in that a waiting dream stands behind is handed out with the word alone, unless its
+person wants to be asked: its welcome then waits for nobody (step CL).
 
 A pickup is handed sign-ins for the practice sites it names, the ones this machine holds a
 usable login for, and for every site out of a person's password file: no machine holds a
@@ -116,7 +120,8 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
             return None
         # The claim binds the welcome to this handing-out: the backend refuses its start
         # once the sign-in was closed, asked for again or run by hand.
-        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claim", claim]
+        alone = ["--alone"] if work.get("alone") else []
+        return [python, str(SCRIPTS / "welcome.py"), "--user", user, "--site", work["site"], "--claim", claim, *alone]
     dream = _uuid(work["dream_id"])
     if dream is None:
         return None
@@ -354,6 +359,21 @@ def run_reads(
     return ran, not_well
 
 
+# What the backend may say about the mail at the end of a dream.
+TOLD = ("sent", "not_sent", "not_wanted", "not_set_up")
+
+
+def _tell(store: DreamStore, dream: str, out: Callable[[str], Any]) -> None:
+    """Have the person told that their dream is ready. A dream is no less ready when that
+    does not work: it is said in one line and not tried again."""
+    try:
+        told = store.dream_ready(dream)
+    except DreamStoreError as error:
+        out(f"The person could not be told (the dream endpoint replied {error.status}).")
+        return
+    out(f"The mail that the dream is ready: {told if told in TOLD else 'unknown'}.")
+
+
 def run_pickup(
     store: DreamStore,
     signin_sites: Sequence[str],
@@ -412,6 +432,7 @@ def run_pickup(
             ran, failed = run_reads(work, store, run, environ, out, reads)
             reads_run += ran
             reads_not_well += failed
+            _tell(store, work["dream_id"], out)
     if taken == 0:
         out("Nothing waits.")
     else:

@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--user", required=True, type=uuid_text, help="owner of the connection")
     parser.add_argument("--site", required=True, type=site_key, help="site key: a practice site's, or a domain")
     parser.add_argument("--claim", type=uuid_text, help="given by a pickup: the claim this sign-in was handed out with")
+    parser.add_argument("--alone", action="store_true", help="given by a pickup: wait for nobody, and end where only the person can go on")
     args = parser.parse_args(argv)
 
     try:
@@ -88,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
         config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
-        mail_code=mail_code, agent=agent, browser=browser, kept_browser=kept_browser,
+        mail_code=mail_code, agent=agent, browser=browser, kept_browser=kept_browser, alone=args.alone,
     )  # fmt: skip
 
 

@@ -329,6 +329,12 @@ class DreamStore:
         )
         return str(reply["state"])
 
+    def dream_ready(self, dream_id: str) -> str:
+        """Have the backend tell the person that their dream is ready: one mail, with counts
+        and no site in it. Returns what came of it in one word. Asked once: a mail is not
+        sent a second time."""
+        return str(self._object({"op": "ready", "dream_id": dream_id}, "told")["told"])
+
     def mail_known(self, user_id: str, maker: str) -> set[str]:
         """The ids of the user's mails that were dealt with before, by whichever model. A
         reply that is not a list of ids is an error and never an empty list. So is one that
@@ -349,8 +355,8 @@ class DreamStore:
 
     def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
-        is the sorting of a stored password file (user_id), a welcome (user_id, site, and the
-        claim that names this handing-out) or a dream (dream_id, user_id), and the database has
+        is the sorting of a stored password file (user_id), a welcome (user_id, site, the
+        claim that names this handing-out, and alone when nobody is to be waited for) or a dream (dream_id, user_id), and the database has
         marked it as taken. signin_sites are the sites the caller can sign in to: a welcome is
         handed out for those only. Sent once: a claim whose reply is lost is not
         asked for again, because the work it took would be handed out to nobody a second
@@ -363,7 +369,8 @@ class DreamStore:
         fields = WORK_FIELDS[work["kind"]]
         if any(not isinstance(work.get(name), str) or not work[name] for name in fields):
             raise DreamStoreError(200, "the reply holds no work that can be used")
-        return {"kind": work["kind"], **{name: work[name] for name in fields}}
+        alone = {"alone": True} if work["kind"] == "welcome" and work.get("alone") is True else {}
+        return {"kind": work["kind"], **{name: work[name] for name in fields}, **alone}
 
     def clear_stop(self, user_id: str, site: str, cleared_by: str) -> int:
         """Clear the stop on a site for a user. Returns the number of stops cleared."""

@@ -27,7 +27,8 @@ of their own history. It sees each page and decides, and never sees the login. T
 and the hosts they need are kept with the person's connection, and a dream reads those and no
 others. A site where none is found is not kept. Where only the person can go on, at a puzzle
 or a code sent to their phone, they are shown the page, and the agent looks for the history
-after that.
+after that. A sign-in made on the way to a dream does not wait for them there, unless they
+want to be asked: it ends person_needed, and the app tells them so in one list (step CL).
 
 The password is in nothing this module returns, prints or sends.
 """
@@ -191,10 +192,13 @@ def _still_connected(store: DreamStore, user_id: str, site: str, profile_name: s
 _SIGNIN_ADDRESS = re.compile(r"log[-_]?[io]n|sign[-_]?[io]n|auth|identity|session|sso|(^|[./])id[./]", re.I)
 
 
-def own_sign_in(site: str, login: Login | None, agent: Callable[..., Visited], person: Callable[[], SignInResult]) -> Visited:
+def own_sign_in(
+    site: str, login: Login | None, agent: Callable[..., Visited], person: Callable[[], SignInResult] | None
+) -> Visited:
     """Sign the person in to a site out of their password file, and find the pages of their
     history. The agent does it all when there is a login. The person has their turn when it
-    needs them or there is none. It is one pass: the login is typed once at most."""
+    needs them or there is none. With no person to wait for it ends there. It is one pass:
+    the login is typed once at most."""
     front, steps = f"https://{site}/", []
     if login is not None:
         parts = urlsplit(login.signin_url)
@@ -204,6 +208,8 @@ def own_sign_in(site: str, login: Login | None, agent: Callable[..., Visited], p
         if visited.outcome not in NEEDS_PERSON:
             return visited
         steps = visited.steps
+    if person is None:
+        return Visited("person_needed", steps=steps)
     turn = person()
     steps = [*steps, *turn.steps]
     if turn.outcome != SIGNED_IN:
@@ -234,6 +240,7 @@ def run_welcome(
     mail_code: Callable[[str], str | None] | None = None,
     agent: Callable[..., Visited] | None = None,
     kept_browser: Callable | None = None,
+    alone: bool = False,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -244,7 +251,8 @@ def run_welcome(
     mail_code, when given, looks for a code the site mailed the user (persona/code_mail.py).
     It is asked only while the site's page waits for a code.
     agent signs the person in to a site out of their password file and finds the pages of
-    their history (persona/agent.py, for_welcome)."""
+    their history (persona/agent.py, for_welcome).
+    alone: nobody is shown the page and nobody is waited for."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -332,7 +340,7 @@ def run_welcome(
                                     restricted.cdp_url, site, start, given, mail_code if given else None,
                                     listen=lambda: signin_page.wait_for_timeout(1),
                                 ),
-                                lambda: person_signin(signin_page, front, view, hosts),
+                                None if alone else lambda: person_signin(signin_page, front, view, hosts),
                             )  # fmt: skip
                         else:
                             signed = signin(

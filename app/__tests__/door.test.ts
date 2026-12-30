@@ -223,7 +223,8 @@ describe('the door', () => {
   test('starting a dream gives the new state', async () => {
     const { door, calls } = doorWith(() => ({ data: STATE, error: null }));
     expect((await door.startDream()).dream?.status).toBe('open');
-    expect(calls).toEqual([['app_start_dream', undefined]]);
+    await door.startDream(true);
+    expect(calls).toEqual([['app_start_dream', undefined], ['app_start_dream', { p_ask_me: true }]]);
   });
 
   test('deleting everything needs the backend to say it is deleted', async () => {
@@ -425,6 +426,7 @@ describe('the password file', () => {
         { site: 'reddit.com', pick: 'other', logins: [{ id: ID, username: 'ada', host: null }] },
         { site: 'No Site', pick: 'read', logins: [{ id: ID, username: 'ada' }] }, { site: 'etsy.com', pick: 'read', logins: [] }, null, 5,
       ],
+      usernames: [{ username: 'ada', sites: 2, own: null }, { username: 'bob', sites: 1, own: true }, { username: 7 }, null],
       waiting: 0, put_aside: 3,
     };
     const { door, calls } = doorWith((name) => ({ data: name === 'app_logins' ? reply : null, error: null }));
@@ -433,31 +435,33 @@ describe('the password file', () => {
         { site: 'hulu.com', read: true, logins: [{ id: ID, username: 'ada', host: 'www.hulu.com' }] },
         { site: 'reddit.com', read: false, logins: [{ id: ID, username: 'ada', host: null }] },
       ],
+      usernames: [{ username: 'ada', sites: 2, own: null }, { username: 'bob', sites: 1, own: true }],
       putAside: 3,
     });
     await door.signinSaved(ID);
     await door.forgetLogins('hulu.com');
     await door.forgetLogins();
     await door.sortAgain();
+    await door.ownLogins(['ada']);
     expect(calls.slice(1)).toEqual([
-      ['app_signin_saved', { p_login: ID }], ['app_logins_forget', { p_site: 'hulu.com' }], ['app_logins_forget', undefined], ['app_logins_sort', undefined],
+      ['app_signin_saved', { p_login: ID }], ['app_logins_forget', { p_site: 'hulu.com' }], ['app_logins_forget', undefined], ['app_logins_sort', undefined], ['app_logins_own', { p_usernames: ['ada'] }],
     ]);
     // What is no id and no site is sent nowhere: with no site everything would go.
     await expect(door.signinSaved('x')).rejects.toMatchObject({ code: 'unknown' });
     await expect(door.forgetLogins('')).rejects.toMatchObject({ code: 'unknown' });
-    expect(calls).toHaveLength(5);
+    expect(calls).toHaveLength(6);
     for (const data of [null, 'x', {}, { sites: 'x' }]) {
       await expect(makeDoor(async () => ({ data, error: null })).logins()).rejects.toMatchObject({ code: 'unknown' });
     }
   });
 
   test('the state says how much is stored and how far the model is, and nothing from a backend that stores none', () => {
-    const logins = { saved: 9, sites: 7, waiting: 3, given_up: false };
+    const logins = { saved: 9, sites: 7, waiting: 3, given_up: false, unsaid: 4, next: 2 };
     const site = { site: 'hulu.com', status: 'new', paused: false, login_saved: true };
     const state = parseState({ sites: [site], dream: null, logins });
-    expect(state.stored).toEqual({ saved: 9, sites: 7, waiting: 3, givenUp: false });
+    expect(state.stored).toEqual({ saved: 9, sites: 7, waiting: 3, givenUp: false, unsaid: 4, next: 2 });
     expect(state.sites[0].loginSaved).toBe(true);
-    expect(parseState({ sites: [], dream: null, logins: { saved: 'x', sites: 2, waiting: 5, given_up: true } }).stored).toEqual({ saved: 0, sites: 2, waiting: 2, givenUp: true });
+    expect(parseState({ sites: [], dream: null, logins: { saved: 'x', sites: 2, waiting: 5, given_up: true, next: 9 } }).stored).toEqual({ saved: 0, sites: 2, waiting: 2, givenUp: true, unsaid: 0, next: 2 });
     expect('stored' in parseState({ sites: [], dream: null })).toBe(false);
   });
 });
