@@ -8,6 +8,9 @@ When PERSONA_READ_ADDRESSES (a JSON list) is set, the worker is in reader mode: 
 is already signed in, and the agent walks that list of approved addresses and reads
 nothing out of the pages. PERSONA_READ_KINDS (a JSON object) says what each of them holds,
 for a site whose pages were found after a sign-in.
+
+When PERSONA_AGENT is set, the worker is the person's agent (worker/agent.py) and
+PERSONA_SITE is the domain of the person's login.
 """
 
 from __future__ import annotations
@@ -250,6 +253,12 @@ async def run(agent_steps: int) -> dict:
     cdp_url = os.environ["PERSONA_CDP_URL"]
     site = os.environ["PERSONA_SITE"]
     start_url = os.environ["PERSONA_START_URL"]
+    if "PERSONA_AGENT" in os.environ:
+        from worker.agent import visit_site
+
+        llm = GatewayChat(os.environ["PERSONA_GATEWAY_URL"], os.environ["PERSONA_GATEWAY_TOKEN"])
+        asked = json.loads(os.environ["PERSONA_AGENT"])
+        return await visit_site(llm, cdp_url, site, start_url, int(os.environ["PERSONA_LLM_TIMEOUT_SECONDS"]), asked)
     read_addresses = None
     try:
         read_addresses = read_addresses_from(os.environ)

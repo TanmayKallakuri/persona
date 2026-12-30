@@ -55,7 +55,7 @@ jobs:
         run: .venv/Scripts/python -m unittest discover -s tests_browser
 
   worker:
-    name: Worker environment (tests_bu)
+    name: Worker environment (tests_bu, the person's agent)
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -71,6 +71,15 @@ jobs:
           .venv-bu/Scripts/python -m pip install -r requirements-bu.lock
       - name: tests_bu
         run: .venv-bu/Scripts/python -m unittest discover -s tests_bu
+      # The person's agent needs both environments. In the main job these two skip themselves.
+      - name: Install the main environment
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install -e .
+      - name: tests_browser, the person's agent
+        run: |
+          .venv/Scripts/python -m unittest discover -s tests_browser -p test_agent_browser.py
+          .venv/Scripts/python -m unittest discover -s tests_browser -p test_welcome_browser.py
 
   app:
     name: App (type check, tests)

@@ -1153,12 +1153,12 @@ class WelcomeScriptTest(unittest.TestCase):
         self.ran: list[dict] = []
 
     def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring") -> int:
-        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, find=None, steer=None):
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({
                 "store": store, "logins": logins, "login": login, "user": user, "site": site, "claim": claim,
-                "find": find, "steer": steer, "environment": dict(self.welcome.os.environ),
+                "agent": agent, "environment": dict(self.welcome.os.environ),
             })  # fmt: skip
             return 0
 
@@ -1183,22 +1183,22 @@ class WelcomeScriptTest(unittest.TestCase):
         self.assertEqual(self.main(), 0)
         (ran,) = self.ran
         self.assertEqual((ran["store"], ran["logins"], ran["user"], ran["site"], ran["claim"]), ("the store", "the keyring", USER, SITE, None))
-        self.assertIsNone(ran["find"])
-        self.assertIsNone(ran["steer"])
+        self.assertIsNone(ran["agent"])
 
-    def test_a_domain_is_a_site_out_of_a_password_file_and_its_pages_are_looked_for_with_the_one_model(self):
+    def test_a_domain_is_a_site_out_of_a_password_file_and_the_agent_with_the_one_model_goes_there(self):
         self.assertEqual(self.main("--claim", CLAIM, site="shop.example"), 0)
         (ran,) = self.ran
         self.assertEqual(ran["site"], "shop.example")
         with (
-            mock.patch("persona.find_pages.find_pages") as find_pages,
-            mock.patch("persona.find_pages.caller_for", lambda provider, config: (provider.name, config)),
+            mock.patch("persona.agent.run_worker", side_effect=RuntimeError("no worker in this test")) as run,
+            mock.patch("persona.agent.caller_for", lambda provider, config: (provider.name, config)),
         ):
-            ran["find"]("the page", "the browser's address", "shop.example")
-        (page, cdp_url, domain, guard, model, caller), _ = find_pages.call_args
-        self.assertEqual((page, cdp_url, domain), ("the page", "the browser's address", "shop.example"))
-        self.assertEqual((guard.cap_usd, model.id, caller), (CONFIG.daily_cap_usd, "kimi-k3-1-pro", ("tinfoil", CONFIG)))
-        self.assertTrue(callable(ran["steer"]))  # the model may go on with the sign-in there
+            visited = ran["agent"]("the browser's address", "shop.example", "https://shop.example/", None)
+        self.assertEqual((visited.outcome, visited.pages), ("find_call_failed", []))
+        (config, guard, models, role, site, start), keywords = run.call_args
+        self.assertEqual((config, guard.cap_usd, site, start), (CONFIG, CONFIG.daily_cap_usd, "shop.example", "https://shop.example/"))
+        self.assertEqual(models.model_for(role).id, "kimi-k3-1-pro")
+        self.assertEqual((keywords["cdp_url"], keywords["role_caller"]), ("the browser's address", ("tinfoil", CONFIG)))
         for bad in ("shop", "https://shop.example", "shop.example/orders", "SHOP.example", "co.uk."):
             self.assertEqual(self.main(site=bad), 2, bad)
 

@@ -13,24 +13,12 @@ welcome was given a code door, the backend is told, the app asks the user for th
 they were sent, and that code is typed once, in the same pass and on the same host.
 Without a code door, or with any other code form, the pass ends `unexpected_mfa` as before.
 
-Step BS: user_sign_in is for a site the person signs in to themselves. The site's own
-sign-in page is opened, the browser is shown to the person for a few minutes, and when
-they come back the check address says whether they are signed in. Nothing is pressed: what
-a site asks after a password is different on every site, and only the person can answer it.
-One thing is typed for them: when the page asks for a code and the site mailed it to their
-connected mail, that code is put into the empty field, once (rule 10). A code sent to a
-phone they type themselves.
-
-Step CI: such a site is any domain in a person's password file. Nobody has written down
-where it signs people in or what it shows someone who is. So code looks: it opens the
-address the login was saved on, and else the site's front door, where it follows a control
-that says "Sign in". On the form it finds there it types the login the person handed over,
-once, and sends a code the site mailed for it. The person is shown the page only for what
-the site still asks. Signed in means that the page that asked for a sign-in, opened again,
-asks for none.
-
-Step CK: where code stops on such a site, at a page it does not know, the model goes on and
-code does what it asks (persona/steer_signin.py). It never sees the login.
+Step BS: user_sign_in is a person's own turn, on a site out of their password file: where
+their agent needs them (persona/agent.py) or no login of theirs is there. The browser is
+shown to them for a few minutes. Nothing is pressed: what the site asks then only the person
+can answer. One thing is typed for them: when the page asks for a code and the site mailed it
+to their connected mail, that code is put into the empty field, once (rule 10). A code sent to
+a phone they type themselves.
 
 The password and the code appear in nothing this module returns or raises. An error from
 the page is turned into the outcome `signin_error`, carrying only the error's class name,
@@ -39,17 +27,15 @@ because a browser error can quote what was being typed.
 
 from __future__ import annotations
 
-import json
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, NamedTuple
-from urllib.parse import quote, quote_plus, urlsplit
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
-from persona.browser import name_itself
 from persona.guards import covered, host_of, text_for_trace
 from persona.login_store import Login
 
@@ -73,9 +59,6 @@ _CODE = re.compile(r"[0-9]{4,8}|[A-Z0-9]{5,8}")  # some sites mail one with lett
 # seconds whether they came back, and an ask that hangs uses up the time too.
 VIEW_WAIT_SECONDS = 420
 VIEW_ASK_MS = 3_000
-# After a login that code typed, the site's mail with its code has a minute to come before
-# the person is asked.
-MAIL_WAIT_SECONDS = 60
 
 PASSWORD_FIELD = 'input[type="password"]:visible'
 TEXT_FIELD = 'input[type="text"]:visible, input[type="email"]:visible, input:not([type]):visible'
@@ -170,8 +153,6 @@ class _Trace:
         self._tool = ""
         self._args: dict = {}
         self._started = 0.0
-        self.tokens = [0, 0]  # of the open step, when a model was asked in it
-        self.presses = 0  # what _Sent.presses said of the login that code typed
 
     def begin(self, tool: str, address: str | None = None) -> None:
         self._tool = tool
@@ -196,11 +177,11 @@ class _Trace:
                 "allowed": reason_code is None,
                 "reason_code": reason_code,
                 "latency_ms": int((time.monotonic() - self._started) * 1000),
-                "tokens_in": self.tokens[0],
-                "tokens_out": self.tokens[1],
+                "tokens_in": 0,
+                "tokens_out": 0,
             }
         )
-        self._tool, self.tokens = "", [0, 0]
+        self._tool = ""
 
 
 def _without_query(address) -> str:
@@ -295,60 +276,6 @@ def _wait_for_answer(page, pressed_at: str, code_sent: bool = False) -> bool:
             return False  # no answer in time: the page is read as it stands
         page.wait_for_timeout(min(ANSWER_LOOK_MS, left))
         first = False
-
-
-class _Sent:
-    """Whether the page sent the password after it was typed, and the status the site answered
-    with. A form that stays as it is can mean three things: the site refused the login, it
-    refused the browser, or nothing was sent at all. Only the kind and the status are kept,
-    never an address or a text."""
-
-    def __init__(self, page, password: str) -> None:
-        self._page = page
-        self._forms = {password, quote(password), quote(password, safe=""), quote_plus(password), json.dumps(password)[1:-1]}
-        self._carried: list = []  # the requests that carried it
-        self.what = "nothing"  # "login" once one did, "other" for a write that did not show it
-        self.status = 0
-
-    def __enter__(self) -> _Sent:
-        self._page.on("request", self._request)
-        self._page.on("response", self._response)
-        return self
-
-    def __exit__(self, *_) -> None:
-        self._page.remove_listener("request", self._request)
-        self._page.remove_listener("response", self._response)
-
-    def _request(self, request) -> None:
-        try:
-            if request.method == "GET" or request.resource_type not in ("document", "xhr", "fetch"):
-                return
-            if any(form in (request.post_data or "") for form in self._forms):
-                self._carried.append(request)
-                self.what = "login"
-            elif self.what == "nothing":
-                self.what = "other"  # a site may scramble the password before it sends it
-        except Exception:
-            pass  # a body that is no text
-
-    def _response(self, response) -> None:
-        try:
-            if response.request in self._carried:
-                self.status = response.status
-        except Exception:
-            pass  # the page is gone
-
-    def presses(self) -> int:
-        """How often the form's own button may still be pressed for the login that stands in
-        it. A site that got the login is not sent it again. Where a write went out that did
-        not show it, the site may have it all the same."""
-        return {"nothing": 2, "other": 1}.get(self.what, 0)
-
-    def told(self, trace: _Trace) -> None:
-        trace.presses = self.presses()
-        trace.note("sent", self.what)
-        if self.status:
-            trace.note("answer", str(self.status))
 
 
 def _wait_for(page, selector: str) -> None:
@@ -589,344 +516,35 @@ def _person_done(page, view: ViewDoor, hosts: list[str], trace: _Trace) -> bool:
     return False
 
 
-def _on_domain(url: str, domain: str) -> bool:
-    """Is the address https on the domain or on a host under it, with no port of its own."""
-    host = host_of(url)
-    return _on_host(url, host, "") and (host == domain or host.endswith(f".{domain}"))
-
-
-# What a control that leads to a site's sign-in says, and nothing that signs in through
-# another service. It is pressed in the call that finds it, and only outside a form that
-# takes text. A signed-in page can say "Sign in & security": that is no such control.
-_SIGNIN_CONTROLS = 'a:visible, button:visible, [role="button"]:visible'
-_SIGNIN_CONTROL_JS = r"""(controls, press) => {
-  const said = (one) => (one.innerText || one.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-  const found = controls.find((one) => {
-    const text = said(one);
-    if (text.length > 60 || / with |google|facebook|apple/i.test(text)) return false;
-    if (!/^((hello|hi|welcome),? )?(sign|log)[ -]?in( (or|to|here|now|account)\b.*| ?[\/|].*)?$/i.test(text)) return false;
-    const form = one.closest('form');
-    return !form || !form.querySelector('input:not([type="hidden"])');
-  });
-  if (found && press) found.click();
-  return Boolean(found);
-}"""
-
-# Which of the page's visible text and password fields are the sign-in form: the place of
-# the field for the name, and that of the password field or null when the site asks for the
-# name first. Null when the page leaves a doubt. One password field with exactly one text
-# field before it in the same form is a form. A field alone is one only on a page whose
-# address says that it signs people in, and when it is the page's one field for a name or an
-# address: a front door has a field for a newsletter, and nothing may be sent through that.
-_SIGNIN_FORM_JS = r"""([fields, signinPage]) => {
-  const form = (field) => field.closest('form');
-  const signsUp = (field) => {
-    if (!form(field)) return false;
-    const send = form(field).querySelector('button[type="submit"], input[type="submit"], button:not([type])');
-    const said = send ? (send.innerText || send.value || send.getAttribute('aria-label') || '') : '';
-    return /sign ?up|create|register|join|subscribe/i.test(said) && !/(sign|log) ?in/i.test(said);
-  };
-  const about = (one) => ['name', 'id', 'class', 'action', 'autocomplete', 'placeholder', 'aria-label']
-    .map((name) => one.getAttribute(name) || '').join(' ');
-  const passwords = fields.filter((field) => field.type === 'password');
-  if (passwords.length > 1) return null;
-  if (passwords.length === 1) {
-    const [password] = passwords;
-    const own = fields.filter((field) => form(field) === form(password));
-    const before = own.slice(0, own.indexOf(password));
-    if (before.length !== 1 || signsUp(password) || /new-password/i.test(about(password))) return null;
-    return [fields.indexOf(before[0]), fields.indexOf(password)];
-  }
-  if (!signinPage) return null;
-  const names = fields.filter((field) =>
-    (field.type === 'email' || /user|e-?mail|login|identif|phone|account/i.test(about(field)))
-    && !/search|newsletter|subscribe|coupon/i.test(about(field) + (form(field) ? about(form(field)) : ''))
-    && !signsUp(field));
-  return names.length === 1 ? [fields.indexOf(names[0]), null] : null;
-}"""
-# One password field, and nothing in its form that could take a name.
-_PASSWORD_ALONE_JS = r"""(passwords) => {
-  if (passwords.length !== 1) return false;
-  const form = passwords[0].closest('form');
-  const shown = (one) => one.getClientRects().length && getComputedStyle(one).visibility === 'visible';
-  return ![...passwords[0].getRootNode().querySelectorAll('input')].some((one) => one.closest('form') === form
-    && ['text', 'email', 'tel', 'number'].includes(one.type) && shown(one));
-}"""
-_SIGNIN_ADDRESS = re.compile(r"log[-_]?[io]n|sign[-_]?[io]n|auth|identity|account|session|sso|(^|[./])id[./]", re.I)
-
-
-def _signin_control(page, press: bool = False) -> bool:
-    """Whether the page shows a control that leads to its sign-in. With press it is pressed."""
-    return page.locator(_SIGNIN_CONTROLS).evaluate_all(_SIGNIN_CONTROL_JS, press) is True
-
-
-def _signin_form(page) -> tuple | None:
-    """The handles of the one sign-in form's fields, for the name and for the password, or
-    None. The second is None when the site asks for the name first."""
-    fields = page.locator(SIGNIN_FIELDS).element_handles()
-    parts = urlsplit(page.url)
-    places = page.evaluate(_SIGNIN_FORM_JS, [fields, bool(_SIGNIN_ADDRESS.search(f"{parts.hostname}{parts.path}"))])
-    return None if places is None else tuple(None if place is None else fields[place] for place in places)
-
-
-def _spots(page, domain: str) -> list:
-    """The page, and the frames of the site's own domain it shows: some sites put their
-    sign-in form into one. A frame of anybody else is not looked at."""
-    spots = [page]
-    for frame in page.frames[1:]:
-        try:
-            if _on_domain(frame.url, domain) and frame.frame_element().is_visible():
-                spots.append(frame)
-        except PlaywrightError:
-            pass  # gone by now
-    return spots
-
-
-def _asks_to_sign_in(page, domain: str) -> bool:
-    return _signin_control(page) or any(
-        spot.locator(PASSWORD_FIELD).count() or CODE_FIELD in _code_fields(spot) or _signin_form(spot)
-        for spot in _spots(page, domain)
-    )
-
-
-def _send_mailed_code(page, code: Callable[[str], str | None], hosts: list[str]) -> bool:
-    """The site answered a login that code typed with its page for a code. When it mailed the
-    code, put it in and send it, once. Returns whether it was sent. The person is not on the
-    page yet. One the site does not take is left to them: no second one is sent."""
-    ends = time.monotonic() + MAIL_WAIT_SECONDS
-    waited_ms = 0
-    while CODE_FIELD in _code_fields(page) and waited_ms < MAIL_WAIT_SECONDS * 1000 and time.monotonic() < ends:
-        sent_at = _address_for_trace(page)
-        field = _mailed_code_typed(page, code, hosts)
-        if field is not None:
-            field.press("Enter")
-            _settle(page)
-            if _wait_for_answer(page, sent_at, code_sent=True):
-                _settle(page)
-            return True
-        page.wait_for_timeout(VIEW_ASK_MS)
-        waited_ms += VIEW_ASK_MS
-    return False
-
-
-def _open(page, address: str) -> int:
-    """Open the address and return the status the site answered with, 0 for none. An error
-    answer with nothing in it is an error of the browser's own, which does not say the
-    status: a block among them must not look like an address that is not there."""
-    answers: list[int] = []
-
-    def note(response) -> None:
-        if response.request.is_navigation_request() and response.frame == page.main_frame:
-            answers.append(response.status)
-
-    page.on("response", note)
-    try:
-        response = page.goto(address)
-        return response.status if response is not None else 0
-    except PlaywrightError:
-        if not answers or answers[-1] < 400:
-            raise
-        page.wait_for_timeout(SETTLE_PAUSE_MS)  # the browser is still showing its own page for it
-        return answers[-1]
-    finally:
-        page.remove_listener("response", note)
-
-
-def _wants_password_alone(page) -> bool:
-    """Whether this is the second page of a sign-in, opened by itself: its form asks for the
-    password and for no name. The site was never told whose it is, so a password typed here
-    can sign nobody in."""
-    return page.locator(PASSWORD_FIELD).evaluate_all(_PASSWORD_ALONE_JS)
-
-
-def _find_signin(page, start: str, domain: str, trace: _Trace) -> tuple[str | None, tuple | None]:
-    """Open the page the login was saved on and the site's front door, and go to its sign-in
-    form. The saved page comes first when its address is one that signs people in. A browser
-    also saves a login on the page where an account was opened or changed, and there the
-    front door comes first. Returns the address that asked for a sign-in and the form's
-    fields, each None when it was not found. A page with a puzzle is left as it is, for the
-    person. A block ends the pass."""
-    front = f"https://{domain}/"
-    parts = urlsplit(start)
-    signs_in = _SIGNIN_ADDRESS.search(parts.path if parts.path.strip("/") else parts.hostname or "")
-    opened: list[str] = []  # what showed a page of the site
-    alone = None  # the saved page, when it asks for the password alone
-    showing = None  # the address whose page is open
-    for address in dict.fromkeys((start, front) if signs_in else (front, start)):
-        trace.begin("signin_open", address)
-        try:
-            status = _open(page, address)
-        except PlaywrightError:
-            if address == front:
-                raise
-            showing = None
-            page.wait_for_timeout(SETTLE_PAUSE_MS)
-            trace.end("address_not_open")  # an address of years ago
-            continue
-        showing = address
-        if status in (403, 429):
-            raise _Stop(f"http_{status}")
-        if status < 400:
-            _wait_for(page, SIGNIN_FIELDS)
-            _settle(page)
-            if _on_domain(page.url, domain) and _captcha_visible(page):
-                trace.end("captcha")
-                return address, None
-        usable = status < 400 and _on_domain(page.url, domain)
-        if usable and address != front and _wants_password_alone(page):
-            trace.end("signin_password_alone")
-            alone = address
-            continue
-        trace.end()
-        if not usable:
-            continue
-        opened.append(address)
-        form = _signin_form(page)
-        if form is None and any(
-            spot.locator(PASSWORD_FIELD).count() or _signin_form(spot) for spot in _spots(page, domain)[1:]
-        ):
-            return address, None  # the form stands in a frame: the model goes on there
-        if form is None and page.locator(PASSWORD_FIELD).count() == 0:
-            trace.begin("signin_follow")
-            if not _signin_control(page, press=True):
-                trace.end("signin_not_found")
-                continue
-            _settle(page)
-            _wait_for(page, SIGNIN_FIELDS)
-            trace.end("captcha" if _captcha_visible(page) else None)
-            if _captcha_visible(page):
-                return address, None
-            form = _signin_form(page) if _on_domain(page.url, domain) else None
-        return address, form
-    # Neither shows a sign-in code knows. Whoever goes on begins where the login was saved,
-    # and at a page that asks for the password alone only when there is no other.
-    begin = next((address for address in (start, front) if address in opened), alone)
-    if begin not in (None, showing):
-        _open(page, begin)
-        _settle(page)
-    return None, None
-
-
-def _shows_signed_in(page, address: str, domain: str) -> str:
-    """Open the address that asked for a sign-in again. SIGNED_IN when it asks for none now,
-    or else one fixed word for why not. A block ends the pass."""
-    status = _open(page, address)
-    if status in (403, 429):
-        raise _Stop(f"http_{status}")
-    if status >= 400 or not status:
-        return "unauthorized" if status == 401 else "site_error"
-    _settle(page)
-    if _captcha_visible(page):
-        raise _Stop("captcha")
-    if not _on_domain(page.url, domain):
-        return "redirect"
-    return "login_form" if _asks_to_sign_in(page, domain) else SIGNED_IN
-
-
-def _signed_in_by_code(
-    page, login: Login, form: tuple, asked_at: str, domain: str, trace: _Trace,
-    code: Callable[[str], str | None] | None, hosts: list[str],
-) -> bool:  # fmt: skip
-    """Type the login the person handed over into the site's own form, once, and say whether
-    the site shows them signed in. A no leaves the page as it stands, for the person. A
-    block ends the pass."""
-    found = "login_form"
-    try:
-        host = host_of(page.url)
-        if not _on_domain(page.url, domain):
-            raise _Stop("signin_wrong_host")
-        _fill_form(page, login, host, "", trace, form)
-        if code is not None and CODE_FIELD in _code_fields(page):
-            trace.begin("signin_fill_code")
-            sent = _send_mailed_code(page, code, hosts)
-            trace.end(None if sent else "signin_code_not_received")
-        trace.begin("signin_look")
-        if page.locator(PASSWORD_FIELD).count() == 0 and CODE_FIELD not in _code_fields(page):
-            # Asked in a tab of its own: should the site still want something of the
-            # person, the page that asks for it is not left.
-            tab = page.context.new_page()
-            try:
-                name_itself(tab, hosts)  # where the site asks for it: a new tab can lose the name
-                found = _shows_signed_in(tab, asked_at, domain)
-            finally:
-                tab.close()
-        trace.end(None if found == SIGNED_IN else found)
-    except _Stop as stop:
-        found = str(stop)
-        trace.end(found)
-    except Exception:
-        trace.end("signin_error")  # nothing of the error is kept: its text can quote a login value
-    if found in ("http_403", "http_429"):
-        raise _Stop(found)
-    return found == SIGNED_IN
-
-
-def _password_used(trace: _Trace) -> bool:
-    """Whether the password was typed. An error while it was counts: it may stand there."""
-    return any(row["tool"] == "signin_fill_password" and row["reason_code"] in (None, "signin_error") for row in trace.rows)
-
-
-def _person_pass(
-    page, start: str, domain: str, trace: _Trace, view: ViewDoor, hosts: list[str], login: Login | None, steer: Callable | None
-) -> str:
-    asked_at, form = _find_signin(page, start, domain, trace)
-
-    # With a login from the person's password file, code types it first. Often that is all.
-    if login is not None and form is not None and _signed_in_by_code(
-        page, login, form, asked_at, domain, trace, view.code, hosts
-    ):  # fmt: skip
-        return SIGNED_IN
-    # Where that stopped the model goes on (persona/steer_signin.py).
-    if login is not None and steer is not None:
-        signed_in, asked_at = steer(page, login, domain, hosts, trace, view.code, asked_at, _password_used(trace))
-        if signed_in:
-            return SIGNED_IN
-
-    # The person signs in, or finishes it. Nothing is pressed here, and nothing typed but a
-    # mailed code.
-    trace.begin("signin_by_person")
-    try:
-        view.open()
-    except Exception:
-        raise _Stop("signin_view_failed") from None
-    try:
-        done = _person_done(page, view, hosts, trace)
-    finally:
-        try:
-            view.close()
-        except Exception:
-            pass
-    if not done:
-        raise _Stop("user_signin_not_finished")
-    trace.end()
-
-    # The site says whether they are signed in. The person said so: a redirect still on its
-    # way is let finish first, because opening an address over it could lose the sign-in it
-    # was about to complete.
-    trace.begin("signin_check", asked_at)
-    _settle(page)
-    # A site that never asked for a sign-in cannot show that it no longer does.
-    found = _shows_signed_in(page, asked_at, domain) if asked_at else "never_asked"
-    if found != SIGNED_IN:
-        trace.note("check", found)  # a fixed word, nothing from the page
-        raise _Stop("user_signin_not_confirmed")
-    return SIGNED_IN
-
-
-def user_sign_in(
-    page, start: str, domain: str, view: ViewDoor, hosts: list[str], login: Login | None = None,
-    steer: Callable | None = None,
-) -> SignInResult:  # fmt: skip
-    """Sign the page's browser in to the site of this domain, for the person whose account it
-    is. `start` is the address their login was saved on, or the site's front door. With a
-    login, which the person handed over from their password file, code types it once, on the
-    domain and nowhere else. `steer` lets the model go on where code stops. The person is
-    shown the page when there is no login, or when the site does not show them signed in
-    after that. `hosts` are the domain's. Returns the outcome and the trace rows."""
+def user_sign_in(page, front: str, view: ViewDoor, hosts: list[str]) -> SignInResult:
+    """Let the person sign in by their own hand, on the page that is open, or on the site's
+    front door when none is. Nothing is pressed here, and nothing typed but a mailed code.
+    SIGNED_IN is the person's word that they are: whoever called looks at the site next."""
     trace = _Trace(page)
-    error_class = ""
+    error_class, outcome = "", SIGNED_IN
     try:
-        outcome = _person_pass(page, start, domain, trace, view, hosts, login, steer)
+        if not web_page_open(page):
+            trace.begin("signin_open", front)
+            response = page.goto(front)
+            if response is not None and response.status in (403, 429):
+                raise _Stop(f"http_{response.status}")
+            _settle(page)
+            trace.end()
+        trace.begin("signin_by_person")
+        try:
+            view.open()
+        except Exception:
+            raise _Stop("signin_view_failed") from None
+        try:
+            done = _person_done(page, view, hosts, trace)
+        finally:
+            try:
+                view.close()
+            except Exception:
+                pass
+        if not done:
+            raise _Stop("user_signin_not_finished")
+        _settle(page)  # a redirect still on its way could be what completes the sign-in
     except _Stop as stop:
         outcome = str(stop)
     except Exception as error:
@@ -953,30 +571,24 @@ def sign_in(page, login: Login, site_host: str, code_door: CodeDoor | None = Non
     return SignInResult(outcome=outcome, steps=trace.rows, error_class=error_class)
 
 
-def _fill_form(
-    page, login: Login, signin_host: str, signin_port: str, trace: _Trace, form: tuple | None = None
-) -> None:  # fmt: skip
+def _fill_form(page, login: Login, signin_host: str, signin_port: str, trace: _Trace) -> None:
     """Type the login into the one sign-in form the page shows, each part once, and wait for
-    the site's answer. It stops where the page leaves a doubt, with nothing more typed. With
-    `form` the fields were found before (_signin_form) and are not looked for."""
+    the site's answer. It stops where the page leaves a doubt, with nothing more typed."""
     # Find the form. One step: a text field then a password field. Two steps: one text
     # field, and the password field after Enter.
     trace.begin("signin_fill_username")
-    if form is None:
-        _wait_for(page, SIGNIN_FIELDS)
-        types = _field_types(page)
-        passwords = types.count("password")
-        if passwords == 1:
-            two_steps = False
-            clear = types[: types.index("password")] == ["text"]
-        else:
-            two_steps = True
-            clear = passwords == 0 and types == ["text"]
-        if not clear:
-            raise _Stop("signin_form_unclear")
-        name_field = page.locator(TEXT_FIELD).first.element_handle()
+    _wait_for(page, SIGNIN_FIELDS)
+    types = _field_types(page)
+    passwords = types.count("password")
+    if passwords == 1:
+        two_steps = False
+        clear = types[: types.index("password")] == ["text"]
     else:
-        name_field, two_steps = form[0], form[1] is None
+        two_steps = True
+        clear = passwords == 0 and types == ["text"]
+    if not clear:
+        raise _Stop("signin_form_unclear")
+    name_field = page.locator(TEXT_FIELD).first.element_handle()
 
     # Type the username, then the password, and press Enter in the password field.
     _require_host(page, signin_host, signin_port)
@@ -1007,13 +619,10 @@ def _fill_form(
 
     trace.begin("signin_submit")
     pressed_at = _address_for_trace(page)
-    with _Sent(page, login.password) as sent:
-        password_field.press("Enter")
-        _settle(page)
-        if _wait_for_answer(page, pressed_at):
-            _settle(page)  # the answer came late: its page is read once it is quiet, as above
-    if form is not None:
-        sent.told(trace)  # a site nobody described: afterwards this says why its form stayed
+    password_field.press("Enter")
+    _settle(page)
+    if _wait_for_answer(page, pressed_at):
+        _settle(page)  # the answer came late: its page is read once it is quiet, as above
     trace.end()
 
 

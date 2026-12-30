@@ -1099,16 +1099,12 @@ class View:
 
 
 class PersonSignInTest(unittest.TestCase):
-    """Steps BS and CI: the person has the site's own page. How the page is found and what the
-    site says afterwards is tested in a real browser (tests_browser, OwnLoginTest). Here it
-    is the wait for the person, which presses nothing and types nothing."""
+    """Step BS: the person has the site's own page. It is the wait for them, which presses
+    nothing and types nothing but a mailed code. Whether the site has them signed in is seen
+    by whoever looks at it next."""
 
-    def person(self, page, view, says=SIGNED_IN):
-        with (
-            mock.patch.object(signin, "_find_signin", return_value=(SIGNIN_URL, None)),
-            mock.patch.object(signin, "_shows_signed_in", side_effect=lambda *_: says) as self.check,
-        ):
-            result = user_sign_in(page, SIGNIN_URL, HOST, view if isinstance(view, signin.ViewDoor) else view.door, [HOST])
+    def person(self, page, view):
+        result = user_sign_in(page, SIGNIN_URL, view if isinstance(view, signin.ViewDoor) else view.door, [HOST])
         self.assertEqual((page.typed, page.pressed), ([], []))
         self.assertEqual([row["step"] for row in result.steps], list(range(1, len(result.steps) + 1)))
         for row in result.steps:
@@ -1116,18 +1112,24 @@ class PersonSignInTest(unittest.TestCase):
             self.assertNotIn("model", row)
         return result
 
-    def test_the_person_is_waited_for_and_the_site_is_asked_afterwards(self):
-        page, view = one_step(), View(False, False, True)
+    def test_the_person_is_waited_for_on_the_page_that_is_open(self):
+        view = View(False, False, True)
+        page = one_step()
         result = self.person(page, view)
         self.assertEqual((result.outcome, result.danger_kind), (SIGNED_IN, ""))
-        self.assertEqual([row["tool"] for row in result.steps], ["signin_by_person", "signin_check"])
-        # Shown once, asked until they were back, closed once, and only then is the site asked.
+        # Nothing was open, so the front door is. Shown once, asked until they were back, closed once.
+        self.assertEqual([row["tool"] for row in result.steps], ["signin_open", "signin_by_person"])
         self.assertEqual(view.calls, (1, 3, 1))
-        self.check.assert_called_once_with(page, SIGNIN_URL, HOST)
-        self.assertEqual(result.steps[1]["args_redacted"], {"url": SIGNIN_URL})
-        result = self.person(one_step(), View(True), says="redirect")
-        self.assertEqual((result.outcome, result.danger_kind), ("user_signin_not_confirmed", ""))
-        self.assertEqual(result.steps[-1]["args_redacted"]["check"], "redirect")
+        # Where the agent stopped the page stays: they go on with it.
+        result = self.person(page, View(True))
+        self.assertEqual([row["tool"] for row in result.steps], ["signin_by_person"])
+
+    def test_a_site_that_refuses_is_shown_to_nobody(self):
+        view = View(True)
+        page = one_step()
+        page.goto = lambda _: SimpleNamespace(status=403)
+        self.assertEqual(self.person(page, view).outcome, "http_403")
+        self.assertEqual(view.calls, (0, 0, 0))
 
     def test_a_code_page_on_a_host_that_is_not_approved_gets_no_code(self):
         look = mock.Mock(return_value=CODE_MARKER)
@@ -1150,7 +1152,6 @@ class PersonSignInTest(unittest.TestCase):
         self.assertIn(result.outcome, REASON_CODES)
         self.assertEqual(view.calls, (1, 140, 1))
         self.assertEqual(page.waits.count(signin.VIEW_ASK_MS) * signin.VIEW_ASK_MS, 420_000)
-        self.check.assert_not_called()
         self.assertEqual(result.steps[-1]["tool"], "signin_by_person")
 
     def test_a_browser_that_cannot_be_shown_ends_the_pass_before_anyone_is_asked(self):
@@ -1176,8 +1177,9 @@ class PersonSignInTest(unittest.TestCase):
         self.assertEqual(view.closes, 1)
 
     def test_an_error_from_the_page_keeps_only_its_class_name_and_may_be_asked_again(self):
-        with mock.patch.object(signin, "_find_signin", side_effect=KeyError(MARKER)):
-            result = user_sign_in(one_step(), SIGNIN_URL, HOST, View(True).door, [HOST])
+        page = one_step()
+        page.goto = mock.Mock(side_effect=KeyError(MARKER))
+        result = user_sign_in(page, SIGNIN_URL, View(True).door, [HOST])
         self.assertEqual((result.outcome, result.error_class), ("user_signin_error", "KeyError"))
         self.assertNotIn(MARKER, repr(result))
         self.assertIn(result.outcome, REASON_CODES)

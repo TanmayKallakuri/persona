@@ -18,7 +18,7 @@ import os
 import re
 import threading
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Callable, Iterator
 from urllib.parse import urlsplit
 
 from playwright.async_api import async_playwright
@@ -117,7 +117,7 @@ class PageGuard:
             self._lost = True
 
 
-async def _serve(guard: PageGuard, cdp_url: str, ready: threading.Event, box: dict) -> None:
+async def _serve(guard: PageGuard, cdp_url: str, ready: threading.Event, box: dict, note: Callable | None) -> None:
     box["loop"] = asyncio.get_running_loop()
     box["stop"] = asyncio.Event()
     try:
@@ -128,6 +128,8 @@ async def _serve(guard: PageGuard, cdp_url: str, ready: threading.Event, box: di
                 raise RuntimeError("the browser has no context")
             for context in browser.contexts:
                 await context.route("**/*", guard._handle)
+                if note is not None:
+                    context.on("request", note)
             box["set"] = True
             ready.set()
             await box["stop"].wait()
@@ -140,16 +142,17 @@ async def _serve(guard: PageGuard, cdp_url: str, ready: threading.Event, box: di
 
 
 @contextmanager
-def page_guard(cdp_url: str) -> Iterator[PageGuard]:
+def page_guard(cdp_url: str, note: Callable | None = None) -> Iterator[PageGuard]:
     """Set the page block on the browser and keep it for the length of the block.
 
+    note, when given, is told of each request the browser makes, on the block's own thread.
     Raises PageGuardError when it cannot be set. Ask healthy() before leaving the block:
     False means it was lost on the way, and a write may have left the browser."""
     # Playwright's driver logs each call when DEBUG is set.
     os.environ.pop("DEBUG", None)
     guard, ready, box = PageGuard(), threading.Event(), {}
     thread = threading.Thread(
-        target=lambda: asyncio.run(_serve(guard, cdp_url, ready, box)), daemon=True
+        target=lambda: asyncio.run(_serve(guard, cdp_url, ready, box, note)), daemon=True
     )
     guard._thread = thread
     thread.start()

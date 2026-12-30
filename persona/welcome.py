@@ -21,12 +21,13 @@ two never type at once, and a sign-in with no mark is known never to have reache
 site. A welcome a pickup runs names its claim, and is refused once any pass was made.
 
 On a site out of a person's password file (step CI) the login is the one they handed over
-for this sign-in, and the site is its domain. Nobody has written down what such a site holds,
-so the welcome looks for the pages of the person's own history once the site has them signed
-in (persona/find_pages.py). Those pages and the hosts they need are kept with the person's
-connection, and a dream reads those and no others. A site where none is found is not kept.
-Where code cannot finish such a sign-in the model directs it (persona/steer_signin.py): it
-says what to press and which field takes what, and never sees the login.
+for this sign-in, and the site is its domain. Nobody has written down what such a site looks
+like or holds. The person's agent (persona/agent.py) signs them in there and finds the pages
+of their own history. It sees each page and decides, and never sees the login. Those pages
+and the hosts they need are kept with the person's connection, and a dream reads those and no
+others. A site where none is found is not kept. Where only the person can go on, at a puzzle
+or a code sent to their phone, they are shown the page, and the agent looks for the history
+after that.
 
 The password is in nothing this module returns, prints or sends.
 """
@@ -37,9 +38,9 @@ import re
 import time
 import uuid
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from persona.browser import (
-    BLANK_PAGE,
     PROFILE_NAME,
     BrowserConnectError,
     BrowserNotRestricted,
@@ -47,8 +48,10 @@ from persona.browser import (
     name_itself,
     open_page,
     signin_browser,
+    to_blank_page,
 )
 from persona.account_name import read_account_name
+from persona.agent import NEEDS_PERSON, Visited
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import allowed_hosts_ok, covered, host_of
@@ -60,6 +63,7 @@ from persona.signin import (
     NOT_SIGNED_IN,
     SIGNED_IN,
     CodeDoor,
+    SignInResult,
     ViewDoor,
     sign_in,
     user_sign_in,
@@ -119,22 +123,30 @@ def only_the_sites_cookies(page, hosts: list[str], wait: Callable[[float], Any])
 
 
 def left_the_site(
-    page, wait: Callable[[float], Any], settle_seconds: float = SETTLE_SECONDS, hosts: list[str] | None = None
+    page,
+    wait: Callable[[float], Any],
+    settle_seconds: float = SETTLE_SECONDS,
+    hosts: list[str] | None = None,
+    out: Callable[[str], Any] = lambda _: None,
 ) -> bool:
     """Move the tab to a blank page, give the browser time to write that down, and say
     whether no tab shows a web page any more. The kept session is saved with no page open,
     so a browser that loads it starts on a blank tab and opens the site only after the page
     block is set. scripts/kept_tab_check.py passes another wait to compare. With hosts, the
-    cookies of every other host are deleted once no page is open to set them again."""
+    cookies of every other host are deleted once no page is open to set them again. out is
+    told in one fixed word what stood in the way."""
     try:
-        page.goto(BLANK_PAGE)
+        to_blank_page(page, wait)
         if web_page_open(page):
+            out("Site not left: a page is open")
             return False
         if hosts is not None and not only_the_sites_cookies(page, hosts, wait):
+            out("Site not left: cookies of other hosts")
             return False
         wait(settle_seconds)
         return not web_page_open(page)
-    except Exception:
+    except Exception as error:
+        out(f"Site not left: {type(error).__name__}")
         return False
 
 
@@ -173,6 +185,35 @@ def _still_connected(store: DreamStore, user_id: str, site: str, profile_name: s
     return opened.get("profile_name") == profile_name
 
 
+# An address that signs people in. A browser also saves a login on the page where an account was
+# opened or changed, years ago for some, and there the site's front door is the better start.
+_SIGNIN_ADDRESS = re.compile(r"log[-_]?[io]n|sign[-_]?[io]n|auth|identity|session|sso|(^|[./])id[./]", re.I)
+
+
+def own_sign_in(site: str, login: Login | None, agent: Callable[..., Visited], person: Callable[[], SignInResult]) -> Visited:
+    """Sign the person in to a site out of their password file, and find the pages of their
+    history. The agent does it all when there is a login. The person has their turn when it
+    needs them or there is none. It is one pass: the login is typed once at most."""
+    front, steps = f"https://{site}/", []
+    if login is not None:
+        parts = urlsplit(login.signin_url)
+        signs_in = _SIGNIN_ADDRESS.search(parts.path if parts.path.strip("/") else parts.hostname or "")
+        visited = agent(login.signin_url if signs_in else front, login)
+        if visited.outcome not in NEEDS_PERSON:
+            return visited
+        steps = visited.steps
+    turn = person()
+    steps = [*steps, *turn.steps]
+    if turn.outcome != SIGNED_IN:
+        visited = Visited(turn.outcome)
+    else:
+        visited = agent(front, None)
+        if visited.outcome in NEEDS_PERSON:
+            visited.outcome = "user_signin_not_confirmed"  # they were back, and the site still asks
+    visited.steps = [{**row, "step": number} for number, row in enumerate([*steps, *visited.steps], 1)]
+    return visited
+
+
 def run_welcome(
     config: Config,
     store: DreamStore,
@@ -189,8 +230,7 @@ def run_welcome(
     read_name: Callable = read_account_name,
     person_signin: Callable = user_sign_in,
     mail_code: Callable[[str], str | None] | None = None,
-    find: Callable | None = None,
-    steer: Callable | None = None,
+    agent: Callable[..., Visited] | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -200,10 +240,8 @@ def run_welcome(
     from the page and stored with the connection. It is never printed.
     mail_code, when given, looks for a code the site mailed the user (persona/code_mail.py).
     It is asked only while the site's page waits for a code.
-    find looks for the pages of the person's history on a site out of their password file
-    (persona/find_pages.py). It is called with the signed-in page, the address of its
-    browser and the site's domain. steer lets the model go on with a sign-in that code did
-    not finish there (persona/steer_signin.py)."""
+    agent signs the person in to a site out of their password file and finds the pages of
+    their history (persona/agent.py, for_welcome)."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -226,8 +264,8 @@ def run_welcome(
     # For a site a person signs in to with a login of their own, this machine holds none and
     # none is read. The person may have handed theirs over: it is asked for further down.
     by_person = own_site(site)
-    if by_person and find is None:
-        out("Nothing here can look for the pages of this site. Stopped. Nothing was opened.")
+    if by_person and agent is None:
+        out("Nothing here can sign in to this site. Stopped. Nothing was opened.")
         return 1
     login = None
     if not by_person:
@@ -277,19 +315,21 @@ def run_welcome(
                             if given:
                                 username, password, address = given
                                 login = Login(username, password, address or front, front)
-                            # Code types that login, and the person signs in on the site's
-                            # own page where there is none or the site asks for more. The
-                            # address of the browser goes from Kernel to the backend, and
-                            # is held here no longer than that call.
-                            signed = person_signin(
-                                signin_page, login.signin_url if login else front, site,
-                                ViewDoor(
-                                    open=lambda: store.signin_view_put(connection_id, restricted.show(SHOWN_SECONDS)),
-                                    done=lambda: store.signin_view_done(connection_id),
-                                    close=lambda: store.signin_view_close(connection_id),
-                                    code=mail_code,
+                            # For the person's own turn the address of the browser goes from
+                            # Kernel to the backend, and is held here no longer than that call.
+                            view = ViewDoor(
+                                open=lambda: store.signin_view_put(connection_id, restricted.show(SHOWN_SECONDS)),
+                                done=lambda: store.signin_view_done(connection_id),
+                                close=lambda: store.signin_view_close(connection_id),
+                                code=mail_code,
+                            )
+                            signed = own_sign_in(
+                                site, login,
+                                lambda start, given: agent(
+                                    restricted.cdp_url, site, start, given, mail_code if given else None,
+                                    listen=lambda: signin_page.wait_for_timeout(1),
                                 ),
-                                hosts, login, steer,
+                                lambda: person_signin(signin_page, front, view, hosts),
                             )  # fmt: skip
                         else:
                             signed = signin(
@@ -305,24 +345,14 @@ def run_welcome(
                                 ),
                             )  # fmt: skip
                         outcome, steps = signed.outcome, signed.steps
-                        if by_person and outcome == "user_signin_not_confirmed" and steps:
-                            # One of the fixed words user_sign_in writes, or nothing.
-                            reason = steps[-1].get("args_redacted", {}).get("check")
-                            if reason:
-                                out(f"Sign-in check: {_code(reason)}")
                         if outcome == SIGNED_IN and by_person:
-                            looked = find(signin_page, restricted.cdp_url, site)
-                            steps = [{**row, "step": n} for n, row in enumerate([*steps, *looked.steps], 1)]
-                            pages, hosts = looked.pages, looked.hosts or hosts
-                            # A page that wants proof of being human is a site that refuses.
-                            outcome = "captcha" if looked.outcome == "challenge" else looked.outcome or SIGNED_IN
+                            pages, hosts = signed.pages, signed.hosts
                             out(f"Pages found: {len(pages)}")
-                            if outcome == SIGNED_IN:
-                                try:
-                                    store.connection_pages_put(connection_id, pages, hosts)
-                                except DreamStoreError as error:
-                                    out(f"The pages were not taken (the dream endpoint replied {error.status}).")
-                                    outcome = "pages_not_stored"
+                            try:
+                                store.connection_pages_put(connection_id, pages, hosts)
+                            except DreamStoreError as error:
+                                out(f"The pages were not taken (the dream endpoint replied {error.status}).")
+                                outcome = "pages_not_stored"
                         if outcome == SIGNED_IN:
                             # While the page is still the site's. A name that cannot be
                             # read changes nothing about the sign-in.
@@ -337,7 +367,7 @@ def run_welcome(
                             ):  # fmt: skip
                                 name = None
                         left = outcome == SIGNED_IN and left_the_site(
-                            signin_page, wait, hosts=hosts if by_person else None
+                            signin_page, wait, hosts=hosts if by_person else None, out=out
                         )
             except BrowserConnectError:
                 # Before the start nothing was typed, and there is nothing to record.
@@ -368,6 +398,7 @@ def run_welcome(
         return 1
     except BaseException as error:
         # The disconnect or the browser's exit failed, or the welcome is being stopped.
+        out(f"The browser was not left as it should be: {type(error).__name__}")
         if outcome is None:
             raise  # the sign-in never ended, so there is nothing to record
         if outcome == SIGNED_IN and not kept:

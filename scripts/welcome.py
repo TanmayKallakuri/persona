@@ -17,7 +17,8 @@ One pass. When the site blocks the sign-in or rejects the login, the site is sto
 the user and this script is refused until a founder clears the stop.
 
 A site can also be a domain out of a person's password file (step CI). For it no login of
-this machine is read: the person handed theirs over in the app, or signs in themselves.
+this machine is read: the person handed theirs over in the app and their agent signs them in
+(persona/agent.py), or they sign in themselves.
 
 When the site's page asks for a code, and the site mailed it to the user's connected Gmail,
 the model reads it there and it is typed once (persona/code_mail.py). A code sent to a
@@ -38,14 +39,13 @@ import os
 import sys
 import uuid
 
+from persona.agent import for_welcome as agent_for
 from persona.code_mail import for_welcome
 from persona.config import ConfigError, load_config
 from persona.dream_store import DreamStore, dream_url
-from persona.find_pages import for_welcome as finder
 from persona.logins import machine_logins
 from persona.mapping import SITES, own_site
 from persona.models import ModelsError
-from persona.steer_signin import for_welcome as steerer
 from persona.welcome import run_welcome
 
 
@@ -75,8 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config()
         # Made before the sign-in begins: only a mail that comes after this is looked in.
         mail_code = for_welcome(config, args.user, SITES.get(args.site) or f"https://{args.site}/")
-        find = finder(config) if own_site(args.site) else None
-        steer = steerer(config) if own_site(args.site) else None
+        agent = agent_for(config) if own_site(args.site) else None
     except (ConfigError, ModelsError) as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
@@ -84,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     # The login leaves this process's environment here, before a browser driver is started.
     return run_welcome(
         config, store, machine_logins(os.environ, take=True), args.user, args.site, claim=args.claim,
-        mail_code=mail_code, find=find, steer=steer,
+        mail_code=mail_code, agent=agent,
     )  # fmt: skip
 
 
