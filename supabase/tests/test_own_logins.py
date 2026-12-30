@@ -1,5 +1,5 @@
-"""Step CI: every site in a person's password file works from the import alone. Against a
-throwaway Postgres.
+"""Steps CI and CK: a person's password file is stored first, and every site in it works from
+the import alone. Against a throwaway Postgres.
 
 Run by hand, like test_app_door.py and with the same setting:
 
@@ -78,8 +78,31 @@ class OwnLogins(unittest.TestCase):
             )
         return user
 
+    def put(self, *logins: dict, user=None):
+        return self.app(user or self.user, "select public.app_logins_put(%s::jsonb)", json.dumps(logins))
+
+    def login(self, user=None, site=SITE, username=USERNAME) -> str:
+        return str(self.one(
+            "select l.id from public.saved_logins l join vault.decrypted_secrets d on d.id = l.login_secret"
+            " where l.user_id = %s and l.site = %s and d.decrypted_secret::jsonb->>'username' = %s order by l.saved_at desc limit 1",
+            user or self.user, site, username,
+        ))  # fmt: skip
+
+    def ask(self, user=None, site=SITE, username=USERNAME):
+        return self.app(user or self.user, "select public.app_signin_saved(%s)", self.login(user, site, username))
+
     def hand_over(self, user=None, site=SITE, username=USERNAME, password=PASSWORD, address=ADDRESS):
-        return self.app(user or self.user, "select public.app_signin_login(%s, %s, %s, %s)", site, username, password, address)
+        """The way of one login from the file to a sign-in: stored, sorted, asked for."""
+        self.put({"site": site, "username": username, "password": password, "address": address}, user=user)
+        self.sort(user, read=[site])
+        return self.ask(user, site, username)
+
+    def sort(self, user=None, shown=None, read=(), other=()) -> list[str]:
+        given = [json.dumps(list(sites)) for sites in (shown if shown is not None else [*read, *other], read, other)]
+        return self.pipeline("select public.saved_sites_sort(%s, %s::jsonb, %s::jsonb, %s::jsonb)", user or self.user, *given)["next"]
+
+    def logins(self, user=None) -> dict:
+        return self.app(user or self.user, "select public.app_logins()")
 
     def claim(self):
         return self.pipeline("select public.pickup_claim(%s)", [])["work"]
@@ -94,9 +117,9 @@ class OwnLogins(unittest.TestCase):
         return self.pipeline("select public.signin_login_take(%s)", connection)["login"]
 
     def held(self) -> tuple[int, int]:
-        """How many logins wait, by our table and by the Vault."""
+        """How many logins are stored, by our table and by the Vault."""
         return (
-            self.one("select count(*) from public.signin_logins"),
+            self.one("select count(*) from public.saved_logins"),
             self.one("select count(*) from vault.secrets where name like 'persona-login-%%'"),
         )
 
@@ -125,7 +148,7 @@ class OwnLogins(unittest.TestCase):
 
     def test_a_site_nobody_named_works_from_the_import_alone(self):
         self.assertEqual(self.one("select count(*) from public.site_registry where site = %s", SITE), 0)
-        self.assertEqual(self.hand_over(), {"site": SITE, "status": "new", "given": True})
+        self.assertEqual(self.hand_over(), {"site": SITE, "status": "new"})
         self.assertEqual(self.sites_of()[SITE]["status"], "new")
         self.assertEqual(self.claim()["site"], SITE)  # no pickup has to say it holds a login for it
         connection = self.connection()
@@ -155,7 +178,7 @@ class OwnLogins(unittest.TestCase):
 
     def test_own_logins_need_a_connected_google_account(self):
         stranger = self.new_user(google=False)
-        self.refused(lambda: self.hand_over(stranger), "google is not connected")
+        self.refused(lambda: self.put({"site": SITE, "username": "a", "password": "b"}, user=stranger), "google is not connected")
         self.assertEqual(self.one("select count(*) from public.site_registry where own_login"), 0)
         self.hand_over()
         self.refused(lambda: self.app(stranger, "select public.app_connect(%s)", SITE), "not approved")
@@ -163,19 +186,25 @@ class OwnLogins(unittest.TestCase):
         self.db.execute("delete from public.google_connections where user_id = %s", (self.user,))
         self.assertIsNone(self.claim())
         self.assertNotIn(SITE, self.sites_of())
+        self.refused(self.ask, "google is not connected")
+        self.db.execute("update public.saved_sites set pick = null, place = null, picked_at = null, tries = 0, asked_at = null")
+        self.assertEqual((self.claim(), self.sort()), (None, []))
 
     def test_some_names_are_no_site_for_a_login_of_ones_own(self):
-        self.db.execute("insert into public.site_registry (site, summary) values ('taken.example', 'made up')")
         for site in (
             "google.com", "accounts.google.com", "google.co.uk", "youtube.com", "gmail.com", "github.com", "gist.github.com",
             "co.uk", "com.au", "ne.jp", "go.jp", "com", "localhost", "shop-a", "Hulu.com", "hulu.com/", "hulu.com ", "*.hulu.com", "-a.com",
-            "1.2.3.4", "a" * 60 + ".com", "taken.example", "", None,
+            "1.2.3.4", "a" * 60 + ".com", "", None, 7, {},
         ):  # fmt: skip
             with self.subTest(site=site):
-                self.refused(lambda: self.hand_over(site=site), "not one for a login of your own")
+                self.assertEqual(self.put({**LOGIN, "site": site}), {"stored": 0, "left_out": 1})
+        self.assertEqual(self.held(), (0, 0))
         for site in ("notgoogle.com", "t-mobile.com", "bbc.co.uk", "x.com", "gold.co"):
             with self.subTest(site=site):
-                self.assertTrue(self.hand_over(site=site)["given"])
+                self.assertEqual(self.put({**LOGIN, "site": site}), {"stored": 1, "left_out": 0})
+        # A name a founder uses for a site set up by hand is not taken over.
+        self.db.execute("insert into public.site_registry (site, summary) values ('taken.example', 'made up')")
+        self.refused(lambda: self.hand_over(site="taken.example"), "not one to sign in with")
 
     def test_the_rows_that_were_approved_by_hand_are_closed(self):
         self.assertEqual(self.one("select count(*) from public.site_registry where site in ('bestbuy', 'target', 'primevideo') and approved_at is not null"), 0)
@@ -266,8 +295,11 @@ class OwnLogins(unittest.TestCase):
                 self.end(self.connection(), outcome)
                 self.assertEqual(self.sites_of()[SITE]["status"], shown)
                 self.assertIsNone(self.claim())  # code never tries again by itself
-        self.assertTrue(self.hand_over()["given"])
+        # "Sign in again" needs no login handed over: the one tied to the site is used.
+        self.app(self.user, "select public.app_connect(%s)", SITE)
         self.assertEqual(self.claim()["site"], SITE)
+        self.db.execute("update public.account_connections set signin_started_at = now() - interval '1 second'")
+        self.assertEqual(self.take(self.connection()), LOGIN)
 
     def test_a_site_that_refused_stays_stopped(self):
         self.hand_over()
@@ -277,62 +309,178 @@ class OwnLogins(unittest.TestCase):
         self.refused(lambda: self.hand_over(), "this site is stopped")
         self.assertIsNone(self.claim())
 
+    # -- the file --------------------------------------------------------------------
+
+    def test_the_file_is_stored_with_no_model_and_the_vault_alone_holds_the_logins(self):
+        other = {"site": "etsy.com", "username": "ada", "password": "another", "address": None}
+        self.assertEqual(self.put({**LOGIN, "site": SITE}, other), {"stored": 2, "left_out": 0})
+        self.assertEqual(self.held(), (2, 2))
+        self.assertEqual(self.app(self.user, "select public.app_state()")["logins"], {"saved": 2, "sites": 2, "waiting": 2, "given_up": False})
+        self.assertEqual(self.logins(), {"sites": [], "waiting": 2, "put_aside": 0})  # nothing can be picked yet
+        held = str(self.db.execute("select to_jsonb(l), to_jsonb(s) from public.saved_logins l join public.saved_sites s using (user_id, site)").fetchall())
+        for word in ("made up", USERNAME, "another", "'ada'"):
+            self.assertNotIn(word, held)
+
+    def test_the_same_file_again_changes_the_password_and_adds_no_second_row(self):
+        self.hand_over(password="an older one")
+        self.put({**LOGIN, "site": SITE}, {**LOGIN, "site": SITE, "username": "grace"})
+        self.assertEqual(self.held(), (2, 2))
+        self.assertEqual(self.app(self.user, "select public.app_state()")["logins"]["waiting"], 0)  # the site is sorted already
+        self.start(self.connection())
+        self.assertEqual(self.take(self.connection()), LOGIN)
+
+    def test_two_passwords_for_one_username_on_two_hosts_of_a_site_both_stay(self):
+        one, two = f"https://www.{SITE}/", f"https://auth.{SITE}/login"
+        for _ in range(2):  # the same file again changes nothing
+            self.put({**LOGIN, "site": SITE, "address": one}, {**LOGIN, "site": SITE, "address": two, "password": "another made up"})
+        self.sort(read=[SITE])
+        shown = self.logins()["sites"][0]["logins"]
+        self.assertEqual([(login["username"], login["host"]) for login in shown], [(USERNAME, f"www.{SITE}"), (USERNAME, f"auth.{SITE}")])
+        self.app(self.user, "select public.app_signin_saved(%s)", shown[1]["id"])
+        self.start(self.connection())
+        self.assertEqual(self.take(self.connection()), {**LOGIN, "address": two, "password": "another made up"})
+
+    def test_what_is_no_login_is_left_out_and_what_is_no_list_is_refused(self):
+        good = {**LOGIN, "site": SITE}
+        given = [good, {**good, "password": ""}, {**good, "username": None}, {**good, "password": PASSWORD * 20}, "x", None, [], 5]
+        self.assertEqual(self.put(*given), {"stored": 1, "left_out": 7})
+        for value in ({}, [], "x", [good] * 201, None):
+            error = self.refused(lambda: self.app(self.user, "select public.app_logins_put(%s::jsonb)", json.dumps(value)), "a list of 1 to 200")
+            self.assertNotIn("made up", error)
+        self.refused(lambda: self.app(self.user, "select public.app_logins_put(null)"), "a list of 1 to 200")
+        self.assertIn("left_out", self.put(*[{**good, "username": f"user{n}"} for n in range(200)]))
+        self.assertEqual(self.held(), (201, 201))
+
+    def test_nobody_sees_or_uses_a_login_of_another(self):
+        self.hand_over()
+        mine, other = self.login(), self.new_user()
+        self.assertEqual(self.logins(other), {"sites": [], "waiting": 0, "put_aside": 0})
+        self.refused(lambda: self.app(other, "select public.app_signin_saved(%s)", mine), "not one to sign in with")
+        self.assertEqual(self.app(other, "select public.app_logins_forget()"), {"forgotten": 0})
+        self.put({**LOGIN, "site": SITE, "password": "the other one's"}, user=other)
+        self.sort(other, read=[SITE])
+        self.ask(other)
+        for user, password in ((other, "the other one's"), (self.user, PASSWORD)):
+            self.start(self.connection(user))
+            self.assertEqual(self.take(self.connection(user))["password"], password)
+        # Not even by a founder's slip: the row itself cannot be tied to another's connection.
+        with self.assertRaises(psycopg.errors.ForeignKeyViolation), self.db.transaction():
+            self.db.execute("update public.saved_logins set connection_id = null where user_id = %s", (other,))
+            self.db.execute("update public.saved_logins set connection_id = %s where id = %s", (self.connection(other), mine))
+            self.db.execute("set constraints all immediate")
+
+    def test_a_login_is_taken_out_with_a_tap_and_leaves_the_vault_with_its_row(self):
+        for site in (SITE, "etsy.com", "ebay.com"):
+            self.hand_over(site=site)
+        self.assertEqual(self.app(self.user, "select public.app_logins_forget(%s)", SITE), {"forgotten": 1})
+        self.assertEqual(self.held(), (2, 2))
+        self.assertFalse(self.sites_of()[SITE]["login_saved"])
+        self.assertTrue(self.sites_of()["etsy.com"]["login_saved"])
+        self.start(self.connection())
+        self.assertIsNone(self.take(self.connection()))
+        self.assertEqual(self.app(self.user, "select public.app_logins_forget()"), {"forgotten": 2})
+        self.assertEqual(self.held(), (0, 0))
+        for gone in ("select public.app_delete_everything()", None):
+            self.hand_over(user := self.new_user())
+            if gone:
+                self.app(user, gone)
+            else:
+                self.db.execute("delete from auth.users where id = %s", (user,))
+            self.assertEqual(self.held(), (0, 0))
+
+    # -- the model's sorting ---------------------------------------------------------
+
+    def test_a_pickup_has_the_model_sort_the_stored_sites_before_any_sign_in(self):
+        sites = [f"site{n:02}.com" for n in range(30)]
+        self.hand_over()  # a sign-in that waits
+        self.put(*[{**LOGIN, "site": site} for site in sites])
+        self.assertEqual(self.claim(), {"kind": "sort", "user_id": self.user})
+        first = self.sort()
+        self.assertEqual(first, sites[:25])  # in the order of the file, and names only
+        self.assertEqual(self.claim()["kind"], "welcome")  # it is with the model: no second pickup asks
+        second = self.sort(shown=first, read=[sites[3], sites[1]], other=[sites[2]])
+        self.assertEqual(second, sites[25:])
+        self.assertEqual(self.app(self.user, "select public.app_state()")["logins"], {"saved": 31, "sites": 31, "waiting": 5, "given_up": False})
+        self.assertEqual(self.sort(shown=second, read=[sites[25], "elsewhere.com"]), [])
+        shown = self.logins()
+        self.assertEqual(
+            [(entry["site"], entry["pick"]) for entry in shown["sites"]],
+            [(SITE, "read"), (sites[3], "read"), (sites[25], "read"), (sites[1], "read"), (sites[2], "other")],
+        )
+        self.assertEqual((shown["waiting"], shown["put_aside"]), (0, 26))
+        self.assertNotIn("made up", json.dumps(shown))
+        self.assertEqual(shown["sites"][1]["logins"], [{"id": self.login(site=sites[3]), "username": USERNAME, "host": None}])
+
+    def test_a_site_that_was_put_aside_is_never_signed_in_to(self):
+        """A bank's login is stored with the rest of the file, and never handed out."""
+        self.put({**LOGIN, "site": "mybank.example"}, {**LOGIN, "site": SITE})
+        self.refused(lambda: self.ask(site="mybank.example"), "not one to sign in with")  # not looked at yet
+        self.sort(shown=["mybank.example", SITE], read=[SITE])
+        self.refused(lambda: self.ask(site="mybank.example"), "not one to sign in with")
+        self.ask()
+        self.start(self.connection())
+        self.db.execute("update public.saved_sites set pick = 'never' where site = %s", (SITE,))
+        self.assertIsNone(self.take(self.connection()))
+
+    def test_sites_with_no_answer_come_three_times_and_then_wait_for_the_person(self):
+        self.put({**LOGIN, "site": SITE})
+        later = "update public.saved_sites set asked_at = now() - interval '11 minutes'"
+        for _ in range(3):
+            self.assertEqual(self.claim()["kind"], "sort")
+            self.assertEqual(self.sort(), [SITE])
+            self.assertIsNone(self.claim())
+            self.db.execute(later)
+        self.assertEqual((self.claim(), self.sort()), (None, []))
+        self.assertTrue(self.app(self.user, "select public.app_state()")["logins"]["given_up"])
+        self.app(self.new_user(), "select public.app_logins_sort()")
+        self.assertIsNone(self.claim())
+        self.app(self.user, "select public.app_logins_sort()")
+        self.assertEqual(self.claim()["kind"], "sort")
+
+    def test_a_sorting_that_ended_at_once_does_not_hold_up_a_sign_in(self):
+        """The day's spend cap: the sorting asks for no site and ends."""
+        self.hand_over()
+        self.put({**LOGIN, "site": "site01.com"})
+        self.assertEqual(self.claim()["kind"], "sort")
+        self.assertEqual(self.claim()["kind"], "welcome")
+        self.assertEqual(self.app(self.user, "select public.app_state()")["logins"]["waiting"], 1)
+        self.db.execute("update public.saved_sites set asked_at = now() - interval '11 minutes'")
+        self.assertEqual(self.claim()["kind"], "sort")
+
     # -- a login ---------------------------------------------------------------------
 
-    def test_a_login_goes_from_the_app_to_its_sign_in_once(self):
-        reply = self.hand_over()
-        self.assertEqual(reply, {"site": SITE, "status": "new", "given": True})
-        self.assertEqual(self.held(), (1, 1))
+    def test_a_login_is_handed_out_once_for_a_sign_in_and_stays_for_the_next(self):
+        self.hand_over()
         connection = self.connection()
         self.assertEqual(self.claim()["site"], SITE)
         self.assertIsNone(self.take(connection))  # not before the sign-in has started
         self.start(connection)
         self.assertEqual(self.take(connection), LOGIN)
-        self.assertEqual(self.held(), (0, 0))
         self.assertIsNone(self.take(connection))
         self.assertIsNone(self.take(str(uuid.uuid4())))
-
-    def test_a_newer_login_takes_the_place_of_one_that_waits(self):
-        self.hand_over(password="an older one")
-        self.assertTrue(self.hand_over()["given"])
         self.assertEqual(self.held(), (1, 1))
+        self.find(connection)
+        self.end(connection)
+        self.assertIsNone(self.take(connection))  # signed in: nothing asks for it
+        self.assertEqual(self.ask(), {"site": SITE, "status": "signed_in"})
+        # The kept session is found signed out one day, and the person taps "Sign in again".
+        self.db.execute("update public.account_connections set status = 'needs_sign_in', signin_started_at = now() - interval '1 day' where id = %s", (connection,))
+        self.app(self.user, "select public.app_connect(%s)", SITE)
+        self.assertIsNone(self.take(connection))
+        self.db.execute("update public.account_connections set signin_started_at = now() - interval '1 second' where id = %s", (connection,))
+        self.assertEqual(self.take(connection), LOGIN)
+
+    def test_another_login_for_the_site_is_picked_and_never_in_the_middle_of_a_sign_in(self):
+        self.hand_over()
+        self.put({**LOGIN, "site": SITE, "username": "grace", "password": "hers"})
+        self.ask(username="grace")
         self.start(self.connection())
-        self.assertEqual(self.take(self.connection()), LOGIN)
-
-    def test_a_running_sign_in_and_a_signed_in_site_take_none(self):
-        self.hand_over()
-        connection = self.connection()
-        self.start(connection)
-        self.take(connection)
-        self.assertFalse(self.hand_over()["given"])
-        self.db.execute("update public.account_connections set status = 'signed_in', signin_outcome = 'signed_in' where id = %s", (connection,))
-        self.assertEqual(self.hand_over(), {"site": SITE, "status": "signed_in", "given": False})
-        self.assertEqual(self.held(), (0, 0))
-
-    def test_each_person_has_a_login_of_their_own(self):
-        other = self.new_user()
-        self.hand_over()
-        self.hand_over(other, password="the other one's")
-        for user, password in ((other, "the other one's"), (self.user, PASSWORD)):
-            self.start(self.connection(user))
-            self.assertEqual(self.take(self.connection(user))["password"], password)
-
-    def test_a_login_nobody_took_is_wiped(self):
-        for change in (
-            "update public.signin_logins set put_at = now() - interval '361 minutes'",
-            "update public.account_connections set signin_outcome = 'process_ended'",
-            "delete from public.account_connections",
-        ):
-            with self.subTest(change), self.db.transaction(force_rollback=True):
-                self.hand_over()
-                self.db.execute(change)
-                self.pipeline("select public.pickup_claim(%s)", [])
-                self.assertEqual(self.held(), (0, 0))
-        self.hand_over()
-        self.pipeline("select public.pickup_claim(%s)", [])
-        self.assertEqual(self.held(), (1, 1))  # one that still waits for its turn stays
-        self.app(self.user, "select public.app_delete_everything()")
-        self.assertEqual(self.held(), (0, 0))
+        self.ask()  # while it runs
+        self.assertEqual(self.take(self.connection())["username"], "grace")
+        self.end(self.connection(), "user_signin_not_finished")
+        self.ask()
+        self.db.execute("update public.account_connections set signin_started_at = now() - interval '1 second'")
+        self.assertEqual(self.take(self.connection())["username"], USERNAME)
 
     def test_only_an_address_of_the_site_goes_along(self):
         for address, kept in (
@@ -345,45 +493,42 @@ class OwnLogins(unittest.TestCase):
                 self.start(self.connection())
                 self.assertEqual(self.take(self.connection())["address"], kept)
 
-    def test_a_login_waits_no_longer_than_its_sign_in(self):
+    def test_a_sign_in_has_an_hour(self):
         self.hand_over()
         connection = self.connection()
         self.start(connection)
-        self.db.execute("update public.account_connections set signin_started_at = now() - interval '16 minutes' where id = %s", (connection,))
-        self.assertIsNone(self.take(connection))
+        for minutes, given in ((61, None), (59, LOGIN)):
+            self.db.execute("update public.account_connections set signin_started_at = now() - %s * interval '1 minute' where id = %s", (minutes, connection))
+            self.assertEqual(self.take(connection), given)
 
-    def test_what_is_refused_is_refused_without_a_word_of_the_login(self):
-        self.db.execute("insert into public.site_registry (site, practice) values ('practiceshop', true)")
-        for run, words in (
-            (lambda: self.hand_over(site="practiceshop"), "not one for a login of your own"),
-            (lambda: self.hand_over(password=PASSWORD * 20), "300 characters each at most"),
-            (lambda: self.hand_over(password=""), "a username and a password are needed"),
-            (lambda: self.hand_over(username=None), "a username and a password are needed"),
-            (lambda: self.app(None, "select public.app_signin_login(%s, %s, %s)", SITE, USERNAME, PASSWORD), "sign in first"),
-        ):
-            error = self.refused(run, words)
-            self.assertNotIn("made up", error)
-            self.assertNotIn(USERNAME, error)
-        self.assertEqual(self.held(), (0, 0))
-
-    def test_only_the_app_hands_a_login_over_and_only_the_pipeline_takes_one(self):
+    def test_only_the_app_stores_and_asks_and_only_the_pipeline_takes(self):
         self.hand_over()
-        connection = self.connection()
+        connection, login = self.connection(), self.login()
         for role, query in (
             ("authenticated", f"select public.signin_login_take('{connection}')"),
             ("authenticated", f"select public.connection_pages_put('{connection}', '[]', '[]')"),
             ("authenticated", f"select public.own_logins_are_for('{self.user}')"),
             ("authenticated", f"select public.dream_sites('{self.user}')"),
+            ("authenticated", f"select public.saved_sites_sort('{self.user}', '[]', '[]', '[]')"),
+            ("authenticated", "select public.saved_sites_claim()"),
             ("anon", f"select public.signin_login_take('{connection}')"),
-            ("anon", f"select public.app_signin_login('{SITE}', 'a', 'b')"),
-            ("service_role", f"select public.app_signin_login('{SITE}', 'a', 'b')"),
-            ("authenticated", "select count(*) from public.signin_logins"),
-            ("service_role", "insert into public.signin_logins (connection_id, login_secret) select connection_id, gen_random_uuid() from public.signin_logins returning 1"),
+            *(
+                (role, f"select public.{call}")
+                for role in ("anon", "service_role")
+                for call in ("app_logins_put('[]')", "app_logins()", "app_logins_forget()", "app_logins_sort()", f"app_signin_saved('{login}')")
+            ),
+            *(
+                (role, f"select count(*) from public.{table}")
+                for role in ("anon", "authenticated", "service_role")
+                for table in ("saved_logins", "saved_sites")
+            ),
+            ("authenticated", "select count(*) from vault.decrypted_secrets"),
         ):
             with self.subTest(role=role, query=query):
                 self.refused(lambda: self.as_role(role, self.user, query), "permission denied")
-        # Our table says where the login is and since when, and nothing of it.
-        self.assertNotIn("made up", str(self.one("select to_jsonb(l) from public.signin_logins l")))
+        for call in ("app_logins_put('[]')", "app_logins()", "app_logins_forget()", "app_logins_sort()", f"app_signin_saved('{login}')"):
+            self.refused(lambda: self.app(None, f"select public.{call}"), "sign in first")
+        self.assertEqual(self.one("select bool_and(relrowsecurity) from pg_class where relname in ('saved_logins', 'saved_sites')"), True)
 
 
 if __name__ == "__main__":

@@ -137,7 +137,7 @@ class SigninCodes(unittest.TestCase):
         other = self.new_user()
         never_started = self.signing_in(other, started=None)
         self.refused(lambda: self.want(never_started), "no sign-in is running")
-        long_ago = self.signing_in(other, "shop-b", started="now() - interval '16 minutes'")
+        long_ago = self.signing_in(other, "shop-b", started="now() - interval '61 minutes'")
         self.refused(lambda: self.want(long_ago), "no sign-in is running")
         self.want()
         self.refused(self.want, "asked for its code already")

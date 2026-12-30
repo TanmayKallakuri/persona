@@ -596,6 +596,30 @@ class OwnLoginTest(BrowserCase):
                     self.assertIn("signin_follow", self.tools)
                     self.assertEqual(self.everything_sent().count(MARKER), 1)
 
+    def test_a_password_page_opened_by_itself_is_left_for_the_front_door(self):
+        """A browser saves a login on the page that took the password. In a sign-in of two
+        pages that is the second, and the site would not know whose password it is."""
+        alone = f"https://{HOST}/login/enter-password"
+        page = SEARCH + '<form action="/done" method="post"><input type="email" hidden><input type="password" name="pw"><button>Go</button></form>'
+        two = TWO_STEP.replace("{extra}", "")
+        result = self.own({alone: page, FRONT: (HEADER, HEADER.replace("Sign in", "Hello, Ada")), SIGNIN_URL: two}, start=alone)
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+        self.assertEqual(result.steps[0]["reason_code"], "signin_password_alone")
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+        # With no other way in, the person has that page, and nothing was typed.
+        self.own({alone: page}, start=alone)
+        self.assertEqual(self.seen, [alone])
+        self.assert_nothing_typed()
+
+    def test_an_address_that_signs_nobody_in_is_not_opened_when_the_front_door_leads_on(self):
+        for path in ("/user/7/edit", "/join", "/"):
+            self.statuses = {f"https://id.{HOST}{path}": 500, f"https://{HOST}/user/7/edit": 403}
+            pages = {FRONT: (HEADER, HEADER.replace("Sign in", "Hello, Ada")), SIGNIN_URL: ONE_STEP}
+            result = self.own(pages, start=f"https://{HOST}{path}")
+            self.assertEqual((result.outcome, self.seen), (SIGNED_IN, []))
+            self.assertEqual([seen for _, seen, _ in self.requests][:2], ["/", "/login"])
+            self.assertNotIn("/user/7/edit", self.everything_sent())
+
     def test_a_site_that_signs_in_on_another_host_of_its_domain_gets_the_login_there(self):
         there = f"https://id.{HOST}/login"
         front = HEADER.replace("/login", there)
@@ -887,6 +911,31 @@ class SteeredSignInTest(OwnLoginTest):
         self.shown, self.plan = [], [self.login("email", "pw"), self.login("email", "pw")]
         self.own({SIGNIN_URL: store, f"https://{HOST}/done": store}, takes=False)
         self.assertEqual((len(self.shown), len(self.seen), self.everything_sent().count(MARKER)), (1, 1, 1))
+
+    def test_ck_the_password_waits_until_the_site_was_given_the_username(self):
+        alone = f"https://{HOST}/login/enter-password"
+        page = '<a href="/login">edit</a><form action="/done" method="post"><input type="password" name="pw"><button>Go</button></form>'
+        store = ONE_STEP.replace("<input type=\"email\"", "<input name=\"store\"><input type=\"email\"")
+        self.plan = [self.press("edit"), self.login(password="pw"), self.login("email", "pw")]
+        result = self.own({alone: page, SIGNIN_URL: (store, ACCOUNT)}, start=alone)
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done"]))
+        self.assertEqual((self.offered[0]["step"], self.offered[0]["password_field"]), (["press", "wait", "person"], ["none"]))
+        self.assertEqual([shown["username"] for shown in self.shown], ["waiting"] * 3)
+        self.assertIn("led", self.shown[2]["done"][1])  # one named without the username is not typed
+        self.assertEqual(self.everything_sent().count(MARKER), 1)
+
+    def test_ck_a_mailed_code_with_letters_is_typed_letter_by_letter(self):
+        boxes = "".join('<input maxlength="1" aria-label="Place %d">' % (n + 1) for n in range(5))
+        joined = "<script>document.forms[0].onsubmit = (e) => { e.target.all.value = [...document.querySelectorAll('[maxlength]')].map((d) => d.value).join(''); }</script>"
+        pages = {
+            SIGNIN_URL: (ONE_STEP, ACCOUNT), f"https://{HOST}/code": ACCOUNT,
+            f"https://{HOST}/done": f'<form action="/code" method="post">{boxes}<input type="hidden" name="all"><button>Go on</button></form>{joined}',
+        }  # fmt: skip
+        self.plan = [lambda content: {"step": "code", "code_field": told(content, "Place 1"), "send": told(content, "Go on")}]
+        result = self.own(pages, code=True, mail=lambda host: "K7F3Q")
+        self.assertEqual((result.outcome, self.seen, self.steps), (SIGNED_IN, [], ["/done", "/code"]))
+        self.assertIn("all=K7F3Q", self.posted(HOST))
+        self.assertNotIn("K7F3Q", repr(result) + json.dumps(self.shown))
 
     def test_ck_what_a_sign_in_needs_none_of_is_not_offered(self):
         body = "".join(f"<button>{name}</button>" for name in ("Buy now", "Cancel membership", "Create account", "Reset password", "Help"))

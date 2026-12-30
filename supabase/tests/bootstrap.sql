@@ -37,6 +37,13 @@ create function vault.create_secret(
   insert into vault.secrets (secret, name, description) values (new_secret, new_name, new_description) returning id
 $$;
 revoke all on function vault.create_secret(text, text, text, uuid) from public;
+create function vault.update_secret(
+  secret_id uuid, new_secret text default null, new_name text default null, new_description text default null, new_key_id uuid default null
+) returns void language sql security definer as $$
+  update vault.secrets set secret = coalesce(new_secret, secret), name = coalesce(new_name, name),
+    description = coalesce(new_description, description) where id = secret_id
+$$;
+revoke all on function vault.update_secret(uuid, text, text, text, uuid) from public;
 grant usage on schema vault to service_role;
 grant select, delete on vault.secrets to service_role;
 grant select on vault.decrypted_secrets to service_role;

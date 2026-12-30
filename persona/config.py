@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = REPO_ROOT / ".env"
 
 REQUIRED_KEYS = ("TINFOIL_API_KEY", "KERNEL_API_KEY", "INGEST_URL", "INGEST_TOKEN")
-DEFAULT_DAILY_CAP_USD = 5.0
+DEFAULT_DAILY_CAP_USD = 15.0
 
 
 class ConfigError(Exception):

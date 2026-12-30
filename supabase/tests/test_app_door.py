@@ -27,7 +27,7 @@ DATABASE = "persona_sql_test"
 USER_TABLES = (
     "account_connections", "chat_notes", "danger_ledger", "dreams", "event_labels", "events",
     "github_connections", "github_signins", "google_calendar_events", "google_calendar_reads", "google_connections", "google_signins",
-    "mail_reads", "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "site_login_owners", "site_stops", "test_users",
+    "mail_reads", "persona_published", "plaid_items", "plaid_links", "plaid_transactions", "saved_logins", "saved_sites", "site_login_owners", "site_stops", "test_users",
     "trace_steps", "traits",
 )  # fmt: skip
 APP_FUNCTIONS = {
@@ -36,7 +36,7 @@ APP_FUNCTIONS = {
     "app_skip_dream()", "app_plaid_finish(p_code text)", "app_signin_code(text, p_code text)",
     "app_signin_view(text)", "app_signin_done(text)",
     "app_github_begin(p_return_to text)", "app_github_finish(p_code text)",
-    "app_signin_login(text, p_username text, p_password text, p_address text)",
+    "app_logins_put(p_logins jsonb)", "app_logins()", "app_logins_forget(text)", "app_logins_sort()", "app_signin_saved(p_login uuid)",
 }  # fmt: skip
 
 
@@ -258,6 +258,13 @@ class Door(unittest.TestCase):
         db.execute(
             "insert into public.signin_codes (connection_id, code, given_at) values (%s, '482913', now())", (connection,)
         )
+        # A login out of the person's password file (step CK). Its password is in the Vault.
+        db.execute("insert into public.saved_sites (user_id, site) values (%s, 'shop-e.invalid')", (user,))
+        db.execute(
+            "insert into public.saved_logins (user_id, site, digest, login_secret)"
+            " values (%s, 'shop-e.invalid', sha256('ada'), %s)",
+            (user, vault_secret()),
+        )
         # The address of a browser that was shown for a sign-in by the person (step BS).
         db.execute(
             "insert into public.signin_views (connection_id, url) values (%s, 'https://kernel.invalid/live/1')", (connection,)
@@ -338,7 +345,7 @@ class Door(unittest.TestCase):
 
     def test_a_signed_in_user_reads_no_table(self):
         user, _ = self.full_user()
-        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals", "signin_codes", "signin_views", "signin_logins"):
+        for table in (*USER_TABLES, "jobs", "site_registry", "kept_session_deletions", "plaid_item_removals", "signin_codes", "signin_views"):
             self.refused(user, f"select count(*) from public.{table}", "permission denied")
 
     def test_the_four_functions_refuse_a_caller_who_is_not_signed_in(self):
@@ -347,7 +354,7 @@ class Door(unittest.TestCase):
             "app_google_begin('exp://test/--/google')", "app_google_finish(repeat('0', 64))", "app_plaid_begin('persona://bank')",
             "app_skip_dream()", "app_plaid_finish(repeat('0', 64))", "app_signin_code('shop-a', '482913')",
             "app_signin_view('shop-a')", "app_signin_done('shop-a')",
-            "app_signin_login('shop-a', 'made up', 'made up')",
+            "app_logins_put('[]')", "app_logins()", "app_logins_forget()", "app_logins_sort()", "app_signin_saved(gen_random_uuid())",
         ):  # fmt: skip
             self.refused(None, f"select public.{function}", "sign in first")
             with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
@@ -364,13 +371,14 @@ class Door(unittest.TestCase):
             state,
             {
                 "sites": [
-                    {"site": "shop-a", "status": "not_connected", "paused": False, "code_wanted": False, "view_wanted": False},
-                    {"site": "shop-b", "status": "not_connected", "paused": False, "code_wanted": False, "view_wanted": False},
+                    {"site": "shop-a", "status": "not_connected", "paused": False, "code_wanted": False, "view_wanted": False, "login_saved": False},
+                    {"site": "shop-b", "status": "not_connected", "paused": False, "code_wanted": False, "view_wanted": False, "login_saved": False},
                 ],
                 "dream": None,
                 "name": None,
                 "google": {"status": "not_connected"},
                 "bank": {"status": "not_connected"},
+                "logins": {"saved": 0, "sites": 0, "waiting": 0, "given_up": False},
                 "github": {"status": "not_connected"},
                 "testing": False,
             },
@@ -391,8 +399,8 @@ class Door(unittest.TestCase):
         self.assertEqual(
             state["sites"],
             [
-                {"site": "shop-a", "status": "signed_in", "paused": False, "code_wanted": False, "view_wanted": False},
-                {"site": "shop-b", "status": "needs_sign_in", "paused": True, "code_wanted": False, "view_wanted": False},
+                {"site": "shop-a", "status": "signed_in", "paused": False, "code_wanted": False, "view_wanted": False, "login_saved": False},
+                {"site": "shop-b", "status": "needs_sign_in", "paused": True, "code_wanted": False, "view_wanted": False, "login_saved": False},
             ],
         )
         self.assertEqual(
@@ -753,8 +761,8 @@ class Door(unittest.TestCase):
         dream = self.picked_up(user)
         self.read("start", dream, "calendar")
         self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "open")
-        # Four hours on, no start of the host can still be running it.
-        self.db.execute("update public.dreams set runner_claimed_at = now() - interval '5 hours' where id = %s", (dream,))
+        # Ten hours on, no start of the host can still be running it.
+        self.db.execute("update public.dreams set runner_claimed_at = now() - interval '11 hours' where id = %s", (dream,))
         self.assertEqual(self.call(user, "select public.app_state()")["dream"]["status"], "finished")
         self.db.execute("set local role service_role")
         self.db.execute("select public.pickup_claim(array[]::text[])")

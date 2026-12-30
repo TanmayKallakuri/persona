@@ -895,7 +895,7 @@ class Pickup(unittest.TestCase):
         with self.assertRaises(psycopg.Error) as caught, self.db.transaction():
             self.start(user)
         self.assertIn("a sign-in is already running for this connection", str(caught.exception))
-        self.age(user, 14)
+        self.age(user, 59)
         with self.assertRaises(psycopg.Error), self.db.transaction():
             self.start(user)
         # Once the first has ended, by its record or by its time, a welcome may start again.
@@ -903,7 +903,7 @@ class Pickup(unittest.TestCase):
             self.db.execute("select public.connection_signin(%s, gen_random_uuid(), 'signin_error')", (self.connection_id(user),))
             self.start(user)  # a founder runs it again by hand
             self.assertEqual(self.connection(user)[:2], ("new", None))  # the outcome is the new pass's
-        self.age(user, 2)  # 16 minutes after the start: no welcome takes that long
+        self.age(user, 2)  # 61 minutes after the start: no welcome takes that long
         self.start(user)
 
     def test_a_start_for_a_connection_that_is_gone_is_refused(self):
@@ -958,7 +958,7 @@ class Pickup(unittest.TestCase):
         self.claim()
         self.start(claimed, "shop-b")
         for user, site in ((by_hand, "shop-a"), (claimed, "shop-b")):
-            self.age(user, 14, site)
+            self.age(user, 59, site)
         self.claim()
         self.assertEqual(self.connection(by_hand)[:2], ("new", None))  # not before its time
         for user, site in ((by_hand, "shop-a"), (claimed, "shop-b")):
@@ -997,7 +997,7 @@ class Pickup(unittest.TestCase):
         self.assertEqual(self.start(user, claim=claim), {"connection_id": self.connection_id(user), "started": True, "claim": claim})
         self.assertTrue(self.started(user))
         self.start_refused("already running", user, claim=claim)
-        self.age(user, 16)  # even when the first is long gone: one pass by code, ever
+        self.age(user, 61)  # even when the first is long gone: one pass by code, ever
         self.start_refused("no longer the one that was handed out", user, claim=claim)
 
     def test_a_pickups_welcome_is_refused_with_a_claim_that_is_not_the_current_one(self):
@@ -1019,7 +1019,7 @@ class Pickup(unittest.TestCase):
 
     def test_a_pickups_welcome_that_was_held_up_does_not_start_after_its_sign_in_was_closed_and_asked_for_again(self):
         user, old = self.claimed()
-        self.age(user, 16)  # held up: a laptop that slept, a pickup that was killed
+        self.age(user, 61)  # held up: a laptop that slept, a pickup that was killed
         self.claim()  # another pickup's claim closes it
         self.assertEqual(self.connection(user), ("new", "process_ended", True, True))
         self.start_refused("no longer the one", user, claim=old)
@@ -1059,7 +1059,7 @@ class Pickup(unittest.TestCase):
         user = self.new_user()
         self.call(user, "select public.app_connect('shop-a')")
         self.claim()
-        self.age(user, 16)
+        self.age(user, 61)
         self.claim()
         self.assertEqual(self.connection(user), ("new", "process_ended", True, True))
         self.assertFalse(self.started(user))
@@ -1097,7 +1097,7 @@ class Pickup(unittest.TestCase):
         self.call(user, "select public.app_connect('shop-a')")
         self.claim()
         self.start(user)
-        self.age(user, 16)
+        self.age(user, 61)
         self.claim()
         self.assertEqual(self.connection(user)[:2], ("new", "process_ended"))
         # The welcome was alive after all, and its result arrives.
