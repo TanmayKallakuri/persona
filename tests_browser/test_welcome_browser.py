@@ -10,14 +10,20 @@ page block and the look at the kept session are the real ones.
 
 import contextlib
 import json
+import re
+import sys
 import unittest
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from test_agent_browser import CODE, PASSWORD, SITE, TODAY, USERNAME, WWW, MadeUpSite
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 
-from persona import welcome
+from test_agent_browser import CODE, PASSWORD, SITE, TODAY, USERNAME, WWW, MadeUpSite
+from test_cloud_browser import Service
+
+from persona import cloud_browser, welcome
 from persona.agent import visit
 from persona.config import Config
 from persona.dream_store import DreamStore
@@ -100,6 +106,27 @@ class ImportedLoginBrowserTest(MadeUpSite):
         for text in (*self.sent, *self.printed, json.dumps(self.told)):
             for secret in (USERNAME, PASSWORD, CODE):
                 self.assertNotIn(secret, text)
+
+
+    def test_at_browser_use_it_signs_in_finds_the_pages_and_keeps_nothing(self):
+        """The founder's test of another cloud's browser (persona/cloud_browser.py): this Chrome
+        stands in for that browser, and a made-up service for its interface."""
+        service = Service(cdpUrl=self.cdp_url)
+        with mock.patch.object(cloud_browser, "_CDP_URL", re.compile("http://127.0.0.1:.*")):
+            code = run_welcome(
+                CONFIG, DreamStore("https://backend.invalid/functions/v1/dream", "FAKE", post=self.backend), None,
+                "11111111-2222-4333-8444-555555555555", SITE, out=self.printed.append, wait=lambda _: None,
+                browser=lambda _key, hosts, shown: cloud_browser.cloud_signin_browser(service, hosts, lambda _: None),
+                mail_code=lambda _host: CODE, agent=partial(visit, CONFIG, self.guard, load_models(), caller=self.model, today=TODAY),
+            )  # fmt: skip
+        self.assertEqual((code, self.told[-1]["outcome"]), (1, "session_not_kept"), (self.printed, self.steps))
+        rows = self.told[-1]["trace_steps"]
+        self.assertEqual([row["step"] for row in rows], list(range(1, len(rows) + 1)))
+        ended, browser = rows[-2:]
+        self.assertEqual((ended["tool"], ended["allowed"], ended["args_redacted"]["pages"]), ("agent_end", True, 1))
+        self.assertEqual((browser["tool"], browser["args_redacted"]["proxy_usd"]), ("browser", "0.031"))
+        self.assertEqual(service.done()[2:3], ["PATCH /browsers/B"])
+        self.assertEqual(self.tabs(), ["about:blank"])
 
 
 if __name__ == "__main__":

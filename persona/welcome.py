@@ -389,6 +389,9 @@ def run_welcome(
                     kept = True
                 except SessionNotKept:
                     outcome = "session_not_kept"
+        if outcome is not None:
+            # What the browser itself has to say, once it has ended: which one it was, and its cost.
+            steps = [{**row, "step": number} for number, row in enumerate([*steps, *getattr(restricted, "rows", ())], 1)]
     except BrowserNotRestricted as error:
         out("Kernel did not confirm a browser restricted to the approved hosts.")
         what = getattr(error, "what", None)
