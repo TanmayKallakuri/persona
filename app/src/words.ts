@@ -202,14 +202,14 @@ function sitesRead(dream: Dream): string {
   return `${dream.sitesRead} of ${dream.sites} ${dream.sites === 1 ? 'site' : 'sites'} read`;
 }
 
-export function dreamLines(dream: Dream | null): { title: string; detail: string } {
+export function dreamLines(dream: Dream | null, signing = false): { title: string; detail: string } {
   if (!dream) {
     return {
       title: 'No dream yet',
       detail: 'In a dream, Persona reads your calendar, your receipts and your accounts to learn how you do things. You do nothing.',
     };
   }
-  if (dream.status === 'open') return { title: 'Dreaming', detail: dreamNow(dream) };
+  if (dream.status === 'open') return { title: 'Dreaming', detail: dreamNow(dream, signing) };
   const finished = when(dream.finishedAt);
   // A dream with no site read the person's accounts: there is no count of sites to give.
   // One whose reads are told says what it did in its steps, below, and not here.
@@ -260,10 +260,11 @@ const READ_NOW: Record<ReadName, string> = {
 };
 
 /** What an open dream is doing right now, in one sentence. */
-export function dreamNow(dream: Dream): string {
+export function dreamNow(dream: Dream, signing = false): string {
   const running = dream.reads.find((read) => read.state === 'running');
   if (running) return READ_NOW[running.name];
-  // The pipeline looks for new dreams every two minutes.
+  // The pipeline takes the sign-ins first, and looks for new dreams every two minutes.
+  if (dream.reads.length === 0 && dream.sitesRead === 0 && signing) return 'Starting once your sign-ins are done.';
   if (dream.reads.length === 0 && dream.sitesRead === 0) return 'Starting in a minute or two.';
   if (dream.sitesRead < dream.sites) return 'Reading your sites.';
   if (dream.reads.some((read) => read.state === 'waiting')) return 'Reading your accounts.';

@@ -128,10 +128,10 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const watching = dreaming || signing || sorting;
   useEffect(() => {
     if (!watching) return;
-    // While a dream runs the screen is the dream and shows no code box: the slow watch.
-    const timer = setInterval(() => void run(null, () => door.state()), dreaming ? WATCH_MS : SIGNIN_WATCH_MS);
+    // A dream alone wants nothing of the user: the slow watch.
+    const timer = setInterval(() => void run(null, () => door.state()), signing || sorting ? SIGNIN_WATCH_MS : WATCH_MS);
     return () => clearInterval(timer);
-  }, [watching, dreaming, door, run]);
+  }, [watching, signing, sorting, door, run]);
 
   const pull = () => void run('refresh', () => door.state());
   const connect = (site: Site) =>
@@ -212,7 +212,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // The page waits seven minutes from when it is ready, so it is opened then and not when
   // the user happens to see the card. Once: after that the card's button opens it.
   useEffect(() => {
-    if (state === null || busy !== null || dreaming) return;
+    if (state === null || busy !== null) return;
     const waiting = pagesWaiting(state.sites);
     // One page at a time: the user may be back only to fetch a code for the one they opened.
     if (waiting.some((site) => site.site === opened)) return;
@@ -254,15 +254,88 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // The same for a user who closed GitHub's page.
   const github = connectGithub ? () => void run('github', connectGithub) : null;
 
-  const dream = dreamLines(state?.dream ?? null);
+  const dream = dreamLines(state?.dream ?? null, signing);
   // The first read shows its own spinner, so the pull's spinner stays away until there is a state.
   const refresh = (
     <RefreshControl refreshing={busy === 'refresh' && state !== null} onRefresh={pull} tintColor={colors.dim} />
   );
-  // While a dream runs the screen is the dream: there is nothing for the user to do.
+  // What waits for the user and lapses in minutes. First on the screen, a dream's too: the
+  // sign-ins that were asked for before it end first, and each may want something of them.
+  const sites = state?.sites ?? [];
+  const forYou = (
+    <>
+      {/* A site's own sign-in page is open and waits for the user. First on the screen:
+          the page waits seven minutes. */}
+      {signInOnSite
+        ? pagesWaiting(sites).map((site) => {
+            const lines = pageLines(site);
+            return (
+              <Card key={site.site}>
+                <View accessible style={styles.pair}>
+                  <Text style={styles.cardTitle}>{lines.title}</Text>
+                  <Text style={styles.dim}>{lines.detail}</Text>
+                </View>
+                <Button
+                  label={opened === site.site ? `${lines.button} again` : lines.button}
+                  onPress={() => openPage(site)}
+                  busy={busy === `page:${site.site}`}
+                  disabled={busy !== null}
+                  kind={opened === site.site ? 'quiet' : 'main'}
+                />
+                {opened === site.site ? (
+                  <Button
+                    label="I'm signed in"
+                    onPress={() => signedIn(site)}
+                    busy={busy === `done:${site.site}`}
+                    disabled={busy !== null}
+                  />
+                ) : null}
+              </Card>
+            );
+          })
+        : null}
+
+      {/* A site answered the sign-in with a code it sent the user. First on the screen:
+          the user has three minutes. */}
+      {codesWanted(sites).map((site) => {
+        const lines = codeLines(site);
+        const value = typed[site.site] ?? '';
+        return (
+          <Card key={site.site}>
+            <View accessible style={styles.pair}>
+              <Text style={styles.cardTitle}>{lines.title}</Text>
+              <Text style={styles.dim}>{lines.detail}</Text>
+            </View>
+            <TextInput
+              testID={`code-${site.site}`}
+              accessibilityLabel={lines.field}
+              autoComplete="one-time-code"
+              autoCorrect={false}
+              keyboardType="number-pad"
+              maxLength={12}
+              onChangeText={(text) => setTyped((all) => ({ ...all, [site.site]: text }))}
+              placeholder="Code"
+              placeholderTextColor={colors.dim}
+              style={styles.input}
+              textContentType="oneTimeCode"
+              value={value}
+            />
+            <Button
+              label="Send code"
+              onPress={() => sendCode(site)}
+              busy={busy === `code:${site.site}`}
+              disabled={busy !== null || signinCodeOf(value) === null}
+            />
+          </Card>
+        );
+      })}
+    </>
+  );
+  // While a dream runs the screen is the dream.
   if (dreaming && state?.dream) {
     return (
-      <ScrollView testID="home" contentContainerStyle={[styles.dreaming, foot]} refreshControl={refresh}>
+      <ScrollView ref={screen} testID="home" contentContainerStyle={[styles.dreaming, foot]} refreshControl={refresh}>
+        {forYou}
         <FadeIn ms={600} style={styles.dreamingBody}>
           <Orb />
           <Text accessibilityRole="header" style={styles.dreamingTitle}>{dream.title}</Text>
@@ -309,71 +382,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       <FadeIn ms={250} style={styles.rest}>
         <Problem text={problem} />
 
-        {/* A site's own sign-in page is open and waits for the user. First on the screen:
-            the page waits seven minutes. */}
-        {signInOnSite
-          ? pagesWaiting(state.sites).map((site) => {
-              const lines = pageLines(site);
-              return (
-                <Card key={site.site}>
-                  <View accessible style={styles.pair}>
-                    <Text style={styles.cardTitle}>{lines.title}</Text>
-                    <Text style={styles.dim}>{lines.detail}</Text>
-                  </View>
-                  <Button
-                    label={opened === site.site ? `${lines.button} again` : lines.button}
-                    onPress={() => openPage(site)}
-                    busy={busy === `page:${site.site}`}
-                    disabled={busy !== null}
-                    kind={opened === site.site ? 'quiet' : 'main'}
-                  />
-                  {opened === site.site ? (
-                    <Button
-                      label="I'm signed in"
-                      onPress={() => signedIn(site)}
-                      busy={busy === `done:${site.site}`}
-                      disabled={busy !== null}
-                    />
-                  ) : null}
-                </Card>
-              );
-            })
-          : null}
-
-        {/* A site answered the sign-in with a code it sent the user. First on the screen:
-            the user has three minutes. */}
-        {codesWanted(state.sites).map((site) => {
-          const lines = codeLines(site);
-          const value = typed[site.site] ?? '';
-          return (
-            <Card key={site.site}>
-              <View accessible style={styles.pair}>
-                <Text style={styles.cardTitle}>{lines.title}</Text>
-                <Text style={styles.dim}>{lines.detail}</Text>
-              </View>
-              <TextInput
-                testID={`code-${site.site}`}
-                accessibilityLabel={lines.field}
-                autoComplete="one-time-code"
-                autoCorrect={false}
-                keyboardType="number-pad"
-                maxLength={12}
-                onChangeText={(text) => setTyped((all) => ({ ...all, [site.site]: text }))}
-                placeholder="Code"
-                placeholderTextColor={colors.dim}
-                style={styles.input}
-                textContentType="oneTimeCode"
-                value={value}
-              />
-              <Button
-                label="Send code"
-                onPress={() => sendCode(site)}
-                busy={busy === `code:${site.site}`}
-                disabled={busy !== null || signinCodeOf(value) === null}
-              />
-            </Card>
-          );
-        })}
+        {forYou}
 
         {welcome ? (
           <Card>
@@ -565,7 +574,7 @@ const styles = StyleSheet.create({
   // It fills the screen, so that the spinner of the first read sits in the middle of what is left.
   content: { flexGrow: 1, paddingHorizontal: space.l, paddingTop: space.s, gap: space.m },
   rest: { gap: space.m },
-  dreaming: { flexGrow: 1, padding: space.l, justifyContent: 'center' },
+  dreaming: { flexGrow: 1, padding: space.l, gap: space.m, justifyContent: 'center' },
   dreamingBody: { alignItems: 'center', gap: space.s },
   dreamingTitle: { color: colors.text, ...type.heading, fontWeight: '700', marginTop: space.m, textAlign: 'center' },
   ends: { color: colors.text, ...type.lead, fontWeight: '600', textAlign: 'center' },
