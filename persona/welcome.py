@@ -186,7 +186,8 @@ def _still_connected(store: DreamStore, user_id: str, site: str, profile_name: s
 
 
 # An address that signs people in. A browser also saves a login on the page where an account was
-# opened or changed, years ago for some, and there the site's front door is the better start.
+# opened or changed, years ago for some. There the front door of that host is the better start:
+# on some sites every company has a host of its own, and the login is good on that one only.
 _SIGNIN_ADDRESS = re.compile(r"log[-_]?[io]n|sign[-_]?[io]n|auth|identity|session|sso|(^|[./])id[./]", re.I)
 
 
@@ -197,6 +198,7 @@ def own_sign_in(site: str, login: Login | None, agent: Callable[..., Visited], p
     front, steps = f"https://{site}/", []
     if login is not None:
         parts = urlsplit(login.signin_url)
+        front = f"https://{parts.hostname or site}/"
         signs_in = _SIGNIN_ADDRESS.search(parts.path if parts.path.strip("/") else parts.hostname or "")
         visited = agent(login.signin_url if signs_in else front, login)
         if visited.outcome not in NEEDS_PERSON:

@@ -349,6 +349,22 @@ class AgentBrowserTest(MadeUpSite):
         self.assertEqual((done.outcome, done.pages), ("puzzle", []), done.steps)
         self.assertEqual(self.tabs(), [f"{WWW}/"])
 
+    def test_a_form_with_a_box_to_tick_is_left_filled_in_and_not_sent(self):
+        self.pages["/"] = """<h1>Sign in</h1><form method="post" action="/who" onchange="if (user.value && pw.value) location.hash = 'filled'"><input type="email" name="user" aria-label="Mail address">
+<input type="password" name="pw"><label><input type="checkbox" name="proof"> I am not a robot</label><button>Sign in</button></form>"""
+
+        def decide(text: str) -> dict:
+            page = text[text.rindex("<browser_state>") :]
+            if "Typed and not sent." in text:
+                return {"done": {"data": {"outcome": "puzzle"}}}
+            return {"login": {"username_index": self.index_of(page, "name=user"), "password_index": self.index_of(page, "name=pw"), "hold": True}}
+
+        self.decide = decide
+        done = self.visit()
+        self.assertEqual((done.outcome, self.tabs()), ("puzzle", [f"{WWW}/#filled"]), done.steps)
+        self.assertEqual([method for method, _ in self.requests if method != "GET"], [])
+        self.assertEqual([row["args_redacted"] for row in done.steps if row["tool"] == "login"], [{"typed": "up", "held": True}])
+
     def test_a_page_that_refuses_ends_the_visit(self):
         self.refuse = 403
         self.decide = lambda text: {"wait": {"seconds": 1}}

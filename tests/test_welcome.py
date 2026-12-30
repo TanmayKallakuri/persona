@@ -1072,9 +1072,9 @@ class OwnSiteWelcomeTest(WelcomeCase):
         front = f"https://{OWN}/"
         for address, start in (
             (None, front),
-            (f"https://www.{OWN}/", front),
-            (f"https://www.{OWN}/my/address-book", front),  # where the browser happened to save it
-            (f"https://www.{OWN}/register", front),
+            (f"https://www.{OWN}/", f"https://www.{OWN}/"),
+            (f"https://www.{OWN}/my/address-book", f"https://www.{OWN}/"),  # where the browser happened to save it
+            (f"https://school.{OWN}/register", f"https://school.{OWN}/"),  # a login that is good on that host only
             (f"https://id.{OWN}/", f"https://id.{OWN}/"),
             (f"https://www.{OWN}/account/sign-in", f"https://www.{OWN}/account/sign-in"),
         ):

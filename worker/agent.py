@@ -72,6 +72,7 @@ class LoginAction(BaseModel):
     username_index: int | None = Field(default=None, description="The field for the username or mail address")
     password_index: int | None = Field(default=None, description="The password field")
     send_index: int | None = Field(default=None, description="The button that sends the form. Without one Enter is pressed")
+    hold: bool = Field(default=False, description="Type the login and do not send it: the person has to tick a box first")
 
 
 class CodeAction(BaseModel):
@@ -120,7 +121,7 @@ Your actions, one per turn:
 - scroll {"down": true, "pages": 1}: move down or up the page. Long lists often load more as you go down.
 - go_back {}: back to the page before.
 - wait {"seconds": 5}: let a page finish loading.
-- login {"username_index": 3, "password_index": 5, "send_index": 7}: the person's username and password are typed into the fields you name, and the form is sent. Name the fields the page shows: many sites ask for the username first and for the password on the next page. You never see either of them; where the page shows them you see [theirs].
+- login {"username_index": 3, "password_index": 5, "send_index": 7}: the person's username and password are typed into the fields you name, and the form is sent. Name the fields the page shows: many sites ask for the username first and for the password on the next page. You never see either of them; where the page shows them you see [theirs]. With "hold": true in place of send_index it is typed and not sent.
 - code {"code_index": 4, "send_index": 6}: the page waits for a code the site sent by mail. It is looked up in the person's mail and typed.
 - signed_in {}: the site has the person signed in. From then on the browser can only read, and nothing can be typed.
 - read_page {"kind": "orders"}: the open page is read for the person, and read again on later days. kind is one of:
@@ -137,7 +138,7 @@ Signing in:
 - Prefer the username and password to every other way. Never choose another company's sign-in, such as Google, Apple or Facebook.
 - The password is typed once. When the site says it is wrong, finish with login_refused.
 - When a code has to be sent, choose mail and not the phone. When only a phone is offered, finish with phone_code.
-- When the site wants proof of being human, such as a puzzle or a box to tick, do not touch it: finish with puzzle.
+- When the site wants proof of being human, such as a puzzle or a box to tick, do not touch it: finish with puzzle. When it stands on the form itself, have the login typed there with hold first, so that the person only has the proof left to give.
 - When a step changed nothing, look again and try another way. Do not repeat it.
 
 Reading:
@@ -381,9 +382,9 @@ class PersonTools(Tools):
 
     # What is done
 
-    async def _type(self, session: Any, fields: list, send: Any, here: str, args: dict) -> tuple[str, str]:
+    async def _type(self, session: Any, fields: list, send: Any, here: str, args: dict, hold: bool) -> tuple[str, str]:
         """Have the main process type. Returns what the model is told, and a reason code when
-        it was not typed. args is what the trace row will say."""
+        it was not typed. args is what the trace row will say. With hold nothing is sent."""
         visit = self._visit
         args["typed"] = ""
         since = await self._evaluate(session, "performance.timeOrigin + performance.now()")
@@ -392,7 +393,7 @@ class PersonTools(Tools):
                 visit.password_typed = True  # before it is typed: whatever happens, it is not typed again
             reply = await self._llm.ask_hands(
                 {"do": "type", "what": what, "target": node.target_id or session.agent_focus_target_id,
-                 "node": node.backend_node_id, "enter": send is None and place == len(fields) - 1, "host": host_of(here)}
+                 "node": node.backend_node_id, "enter": not hold and send is None and place == len(fields) - 1, "host": host_of(here)}
             )  # fmt: skip
             if not reply.get("done"):
                 code = str(reply.get("why") or "check_failed")
@@ -400,6 +401,9 @@ class PersonTools(Tools):
             args["typed"] += what[0]  # u, p or c
             if what == "username":
                 visit.named = True
+        if hold:
+            args["held"] = True
+            return "Typed and not sent. Finish with puzzle: the person does the rest.", ""
         if send is not None:
             await session.event_bus.dispatch(ClickElementEvent(node=send))
         told = "Typed and sent. Look at the page to see what the site made of it."
@@ -412,7 +416,7 @@ class PersonTools(Tools):
     async def _do(self, name: str, params: dict, plan: Any, action: Any, session: Any, here: str, args: dict, kwargs: dict) -> tuple[ActionResult, str]:
         visit = self._visit
         if name in ("login", "code"):
-            told, code = await self._type(session, *plan, here, args)
+            told, code = await self._type(session, *plan, here, args, params.get("hold") is True)
             return ActionResult(extracted_content=told, long_term_memory=told), code
         if name == "signed_in":
             reply = await self._llm.ask_hands({"do": "signed_in"})
