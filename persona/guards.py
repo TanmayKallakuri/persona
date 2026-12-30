@@ -86,6 +86,9 @@ REASON_CODES = (
     "page_incomplete",  # the page's orders had not loaded, or a request for them was refused
     "page_unreadable",  # the page showed an error, or nothing that could be made sense of
     "no_history_found",  # after a sign-in: no page with the person's history was found on the site
+    "site_not_read",  # in a dream: the site is not one out of the person's password file
+    "orders_from_the_list",  # in a dream: this site's purchases are read from its lists of orders
+    "orders_one_by_one",  # in a dream: this site's purchases are read from the page of each order
     "find_call_failed",  # after a sign-in: the agent did not get to an end, or the cap refused its model
     "limit_spend",  # the day's spend cap is reached
     "purchases_rejected",  # the page shows purchases, and none passed the checks

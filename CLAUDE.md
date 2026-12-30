@@ -58,8 +58,8 @@
     none a machine still holds is read. What stands in the place of an approval is made by
     code: the browser stays on that domain for everything it types, a page is only opened
     on that domain, the page block (rule 12) holds while Persona looks and reads, and a
-    dream gets the pages found for that one connection and the hosts they needed, and no
-    others (rule 11).
+    dream begins with the pages found for that one connection, stays on that domain, and
+    reaches the hosts those pages needed and no others (rule 11).
     On such a site the person's agent signs them in: Browser Use's open-source agent with the
     one model (`worker/agent.py`; a founder's word of 30 December 2026: "Browser Use agent,
     Kernel for now"). It runs in the worker, with no login and no key. The model sees each page
@@ -265,11 +265,15 @@
     daily caps of rule 4 stand. There is no router and no fallback to another
     model. It has to be on a private provider. Rule 5 stands: no password is among what it
     is given, and no verification code but a mailed sign-in code. It picks among eligible
-    Dream jobs and directs the signed-in Kernel reader using page signals and approved
-    action IDs. In a dream the navigation prompt never includes raw browser state. Code enforces the
-    read-only limits. On a site out of a person's password file it is the
+    Dream jobs. On a site out of a person's password file it is the
     person's agent (rule 10): it signs them in and finds the history pages, and sees the text of
-    the pages it is on, with the login blanked out. It sorts the sites of a stored password file by
+    the pages it is on, with the login blanked out. In a dream it is the same agent
+    (`persona/agent_reading.py`; a founder's word of 30 December 2026: "nor any prewritten
+    script"): it begins with the pages found at the sign-in, decides each step from the page
+    it sees, and has the person's own lists read. It stays on the site's domain, code
+    looks at each step (`persona/agent_rules.py`), and it has no action that types. A dream holds
+    no login, so a username that a page shows is not blanked out there. A site that is not out
+    of a password file is not read in a dream, and no browser is started for it. It sorts the sites of a stored password file by
     their domains (`persona/site_sort.py`): the domains are not printed or logged. No founder approves those addresses or hosts
     beforehand. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1).
 22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a

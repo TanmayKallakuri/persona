@@ -170,7 +170,7 @@ def run_worker(
         worker_temp_folder(workdir).mkdir()
         log_path = workdir / "worker.log"
         timed_out = guard_lost = False
-        agent = None if hands is None else {"seconds": seconds, "login": hands.login is not None}
+        agent = None if hands is None else {"seconds": seconds, "login": hands.login is not None, "pages": hands.known}
         with log_path.open("wb") as log:
             command = [str(worker_python()), "-P", str(WORKER_SCRIPT), *extra_args]
             keywords = dict(

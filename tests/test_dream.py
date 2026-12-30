@@ -55,6 +55,7 @@ USER = "11111111-2222-4333-8444-555555555555"
 TOKEN = "FAKE-INGEST-TOKEN-123"
 MARKER = "MARKER-LEAK"
 SITE_A, SITE_B = "lambdatest-playground", "practicesoftwaretesting"
+OWN_A, OWN_B = "shop-a.example", "shop-b.example"  # sites out of a password file
 SITE_A_URL = "https://ecommerce-playground.lambdatest.io/"
 READ_ADDRESSES = [
     "https://practicesoftwaretesting.com/account/invoices",
@@ -1005,21 +1006,18 @@ def run_main(script, *arguments: str) -> tuple[int, str]:
 class DreamScriptTest(DreamCase):
     def setUp(self):
         super().setUp()
-        self.reads_with: list = []  # the browser each reading job was given, and what its second read gets
+        self.reads_with: list = []  # the browser each reading job was given
+        self.backend.reader_sites = [OWN_A, OWN_B]
         for patch in (
             mock.patch.object(dream_script, "load_config", lambda: CONFIG),
             mock.patch.object(dream_script, "caller_for", return_value=self.pick),
             mock.patch.object(dream_script, "SpendGuard", lambda cap_usd: self.guard),
             mock.patch.object(dream_script, "DreamStore", self.make_store),
             mock.patch.object(
-                dream_script, "run_mapping", lambda config, guard, models, site: self.mapping(site)
-            ),
-            mock.patch.object(
                 dream_script,
-                "run_reading",
-                lambda config, guard, models, site, addresses, hosts, profile_name, browser, read_order: self.reads_with.append(
-                    (browser, read_order.keywords)
-                ) or self.reading(site, addresses, hosts, profile_name),
+                "run_agent_reading",
+                lambda config, guard, models, site, addresses, hosts, profile_name, browser: self.reads_with.append(browser)
+                or self.reading(site, addresses, hosts, profile_name),
             ),
         ):
             patch.start()
@@ -1034,21 +1032,31 @@ class DreamScriptTest(DreamCase):
                                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5))
 
     def test_model_can_pick_an_eligible_reader_ahead_of_the_first_site(self):
-        self.backend.reader_sites = [SITE_B]
-        code, printed = self.main("--sites", f"{SITE_A},{SITE_B}", "--stop-after", "1")
+        self.backend.reader_sites = [OWN_B]
+        code, printed = self.main("--sites", f"{OWN_A},{OWN_B}", "--stop-after", "1")
         self.assertEqual(code, 0)
-        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
+        self.assertEqual(self.read_sites, [(OWN_B, READ_ADDRESSES, ALLOWED_HOSTS)])
         self.assertIn("chosen by kimi-k3-1-pro, fallback no", printed)
 
-    def test_a_job_reads_with_the_browser_of_its_site_from_its_first_page_to_its_last(self):
-        self.backend.reader_sites = [SITE_B]
+    def test_a_job_reads_with_the_browser_of_its_site(self):
         with mock.patch.object(dream_script, "for_reading", lambda config: lambda site: f"the browser of {site}"):
-            self.assertEqual(self.main("--sites", f"{SITE_A},{SITE_B}", "--stop-after", "1")[0], 0)
-        self.assertEqual(self.reads_with, [(f"the browser of {SITE_B}", {"browser": f"the browser of {SITE_B}"})])
+            self.assertEqual(self.main("--sites", f"{OWN_A},{OWN_B}", "--stop-after", "1")[0], 0)
+        self.assertEqual(self.reads_with, [f"the browser of {OWN_A}"])
+
+    def test_a_site_that_is_not_from_a_password_file_is_not_read_and_starts_no_browser(self):
+        dream_id = str(uuid.uuid4())
+        for reader_sites in ([SITE_B], []):  # with a kept session, and without a record of the site
+            self.backend.reader_sites = reader_sites
+            self.backend.dreams.clear()
+            self.make_store("https://backend.invalid/functions/v1/dream", TOKEN).open(dream_id, USER, [SITE_B], 2)
+            code, printed = self.main("--dream", dream_id)
+            self.assertEqual(code, 0)
+            self.assertIn(f"{SITE_B}, attempt 1, chosen by kimi-k3-1-pro, fallback no, failed (site_not_read)", printed)
+        self.assertEqual((self.read_sites, self.mapped_sites, self.reads_with), ([], [], []))
 
     def test_browser_use_named_without_its_key_starts_no_dream(self):
         with mock.patch.object(dream_script, "load_config", lambda: replace(CONFIG, signin_browser="browser-use")):
-            self.assertEqual(self.main("--sites", SITE_A)[0], 1)
+            self.assertEqual(self.main("--sites", OWN_A)[0], 1)
         self.assertEqual(self.backend.ops("open"), [])
 
     def make_store(self, url: str, token: str) -> DreamStore:
@@ -1061,39 +1069,39 @@ class DreamScriptTest(DreamCase):
         return code, printed
 
     def test_stop_after_then_resume_runs_each_site_once(self):
-        code, printed = self.main("--sites", f"{SITE_A},{SITE_B}", "--stop-after", "1")
+        code, printed = self.main("--sites", f"{OWN_A},{OWN_B}", "--stop-after", "1")
         self.assertEqual(code, 0)
         first_line = printed.splitlines()[0]
         self.assertTrue(first_line.startswith("Dream id: "))
         dream_id = first_line.removeprefix("Dream id: ")
         self.assertEqual(self.backend.ops("open")[0]["max_jobs"], 4)  # twice the number of sites
-        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual([site for site, *_ in self.read_sites], [OWN_A])
         self.assertEqual(self.backend.dreams[dream_id]["status"], "open")
         self.assertIn(
-            f"Job 1: site_mapper {SITE_A}, attempt 1, chosen by kimi-k3-1-pro, fallback no, done",
+            f"Job 1: account_reader {OWN_A}, attempt 1, chosen by kimi-k3-1-pro, fallback no, done",
             printed,
         )
         self.assertIn("Dream status: open", printed)
 
         code, printed = self.main("--dream", dream_id)
         self.assertEqual(code, 0)
-        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual([site for site, *_ in self.read_sites], [OWN_A, OWN_B])
         self.assertEqual(self.backend.dreams[dream_id]["status"], "finished")
-        self.assertIn(f"Job 2: site_mapper {SITE_B}", printed)
+        self.assertIn(f"Job 2: account_reader {OWN_B}", printed)
         self.assertIn("Dream status: finished", printed)
 
         code, printed = self.main("--dream", dream_id)
         self.assertEqual(code, 0)
-        self.assertEqual(self.mapped_sites, [SITE_A, SITE_B])
+        self.assertEqual([site for site, *_ in self.read_sites], [OWN_A, OWN_B])
         self.assertEqual(len(self.backend.ops("start_job")), 2)
 
     def test_the_script_runs_a_reading_job_for_an_approved_site(self):
-        self.backend.reader_sites = [SITE_B]
-        code, printed = self.main("--sites", SITE_B, "--max-jobs", "1")
+        self.backend.reader_sites = [OWN_B]
+        code, printed = self.main("--sites", OWN_B, "--max-jobs", "1")
         self.assertEqual(code, 0)
-        self.assertEqual(self.read_sites, [(SITE_B, READ_ADDRESSES, ALLOWED_HOSTS)])
+        self.assertEqual(self.read_sites, [(OWN_B, READ_ADDRESSES, ALLOWED_HOSTS)])
         self.assertEqual(self.mapped_sites, [])
-        self.assertIn(f"Job 1: account_reader {SITE_B}, attempt 1", printed)
+        self.assertIn(f"Job 1: account_reader {OWN_B}, attempt 1", printed)
         self.assertIn("Dream status: finished", printed)
         for hidden in ("https://", "/account"):
             self.assertNotIn(hidden, printed)
@@ -1102,8 +1110,8 @@ class DreamScriptTest(DreamCase):
         for arguments in (
             (),  # a new dream needs --sites
             ("--sites", "no-such-site"),
-            ("--sites", SITE_A, "--max-jobs", "0"),
-            ("--sites", SITE_A, "--dream", str(uuid.uuid4())),
+            ("--sites", OWN_A, "--max-jobs", "0"),
+            ("--sites", OWN_A, "--dream", str(uuid.uuid4())),
             ("--dream", "not-a-uuid"),
         ):
             code, _ = self.main(*arguments)
@@ -1111,18 +1119,16 @@ class DreamScriptTest(DreamCase):
         self.assertEqual(self.backend.calls, [])
 
     def test_the_script_prints_the_stopped_sites_after_the_jobs(self):
-        self.backend.reader_sites = [SITE_B]
-        self.backend.stops.add((USER, SITE_B))
-        code, printed = self.main("--sites", f"{SITE_A},{SITE_B}")
+        self.backend.stops.add((USER, OWN_B))
+        code, printed = self.main("--sites", f"{OWN_A},{OWN_B}")
         self.assertEqual(code, 0)
-        self.assertEqual(self.read_sites, [])  # the stopped site was not read
-        self.assertEqual(self.mapped_sites, [SITE_A])
+        self.assertEqual([site for site, *_ in self.read_sites], [OWN_A])  # the stopped site was not read
         lines = printed.splitlines()
-        self.assertEqual(lines[-1], f"Stopped sites: {SITE_B}")
+        self.assertEqual(lines[-1], f"Stopped sites: {OWN_B}")
         self.assertEqual(lines[-3], "Dream status: finished")
         # With no stop there is no such line.
         self.backend.stops.clear()
-        code, printed = self.main("--sites", SITE_A)
+        code, printed = self.main("--sites", OWN_A)
         self.assertNotIn("Stopped", printed)
 
 
