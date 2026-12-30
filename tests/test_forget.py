@@ -51,6 +51,8 @@ class ForgetCase(unittest.TestCase):
         self.kernel_keys: list[str] = []
         self.deleted: list[str] = []  # each name Kernel was asked to delete
         self.kernel_answers: dict[str, BaseException] = {}
+        self.cloud: list[str] = []  # each name Browser Use was asked to delete
+        self.cloud_fails: set[str] = set()
         self.printed: list[str] = []
         self.store = DreamStore(
             "https://backend.invalid/functions/v1/dream", TOKEN, post=self.post,
@@ -92,8 +94,12 @@ class ForgetCase(unittest.TestCase):
 
         return SimpleNamespace(profiles=SimpleNamespace(delete=delete))
 
+    def at_browser_use(self, name):
+        self.cloud.append(name)
+        return name not in self.cloud_fails
+
     def forget(self) -> int:
-        code = forget_kept_sessions(CONFIG, self.store, make_kernel=self.make_kernel, out=self.printed.append)
+        code = forget_kept_sessions(CONFIG, self.store, self.at_browser_use, make_kernel=self.make_kernel, out=self.printed.append)
         text = "\n".join(self.printed)
         for hidden in (KEY, TOKEN, FIRST, SECOND, THIRD, "persona-"):
             self.assertNotIn(hidden, text)  # counts only
@@ -134,6 +140,13 @@ class ForgetTest(ForgetCase):
             self.assertEqual((self.deleted, self.marked()), ([FIRST, SECOND], [2]), error)  # asked once each
             self.assertEqual((self.count("failed"), self.count("done")), (1, 1), error)
             self.assertEqual(self.done, {2})
+
+    def test_it_is_deleted_at_browser_use_too_and_stays_queued_when_that_failed(self):
+        self.kernel_answers[FIRST] = kernel_error(404, NotFoundError)
+        self.cloud_fails = {SECOND}
+        self.assertEqual(self.forget(), 1)
+        self.assertEqual((self.cloud, self.marked()), ([FIRST, SECOND], [1]))
+        self.assertEqual((self.count("failed"), self.count("done")), (1, 1))
 
     def test_an_entry_in_its_first_hour_is_deleted_now_and_stays_queued(self):
         """A welcome that was running when its user deleted everything can still write the
@@ -275,18 +288,19 @@ class ScriptTest(ForgetCase):
 
         with (
             mock.patch.object(script, "load_config", lambda: CONFIG),
+            mock.patch.object(script, "for_forgetting", lambda config: self.at_browser_use),
             mock.patch.object(script, "DreamStore", lambda url, token: self.store),
             mock.patch.object(
                 script, "forget_kept_sessions",
-                lambda config, store: forget_kept_sessions(
-                    config, store, make_kernel=self.make_kernel, out=self.printed.append
+                lambda config, store, at_browser_use: forget_kept_sessions(
+                    config, store, at_browser_use, make_kernel=self.make_kernel, out=self.printed.append
                 ),
             ),
             mock.patch.object(script.sys, "stdout", Capture()),
             mock.patch.object(script.sys, "stderr", Capture()),
         ):  # fmt: skip
             self.assertEqual(script.main(), 0)
-        self.assertEqual(self.deleted, [FIRST, SECOND])
+        self.assertEqual((self.deleted, self.cloud), ([FIRST, SECOND], [FIRST, SECOND]))
 
 
 if __name__ == "__main__":

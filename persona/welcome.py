@@ -233,6 +233,7 @@ def run_welcome(
     person_signin: Callable = user_sign_in,
     mail_code: Callable[[str], str | None] | None = None,
     agent: Callable[..., Visited] | None = None,
+    kept_browser: Callable | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -423,7 +424,7 @@ def run_welcome(
         found = "session_error"
         try:
             first = pages[0]["address"]
-            found = check_kept_session(config, hosts, profile_name, host_of(first), first)
+            found = check_kept_session(config, hosts, profile_name, host_of(first), first, browser=kept_browser)
         except BaseException as error:
             stopped = error  # an interrupt: the sign-in is recorded first, then it goes on
         out(f"Kept session check: {_code(found)}")

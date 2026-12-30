@@ -108,25 +108,40 @@ class ImportedLoginBrowserTest(MadeUpSite):
                 self.assertNotIn(secret, text)
 
 
-    def test_at_browser_use_it_signs_in_finds_the_pages_and_keeps_nothing(self):
-        """The founder's test of another cloud's browser (persona/cloud_browser.py): this Chrome
-        stands in for that browser, and a made-up service for its interface."""
-        service = Service(cdpUrl=self.cdp_url)
+    def test_at_browser_use_it_signs_in_finds_the_pages_and_keeps_the_session_there(self):
+        """The browsers of persona/cloud_browser.py: this Chrome stands in for them, and a
+        made-up service for their interface."""
+        service, tabs = Service(held=[PROFILE], cdpUrl=self.cdp_url), []
+
+        def send(method, path, body=None):
+            if method == "PATCH" and path.startswith("/profiles/"):
+                tabs.extend(self.tabs())  # what was open when the session was kept
+            return service(method, path, body)
+
         with mock.patch.object(cloud_browser, "_CDP_URL", re.compile("http://127.0.0.1:.*")):
             code = run_welcome(
                 CONFIG, DreamStore("https://backend.invalid/functions/v1/dream", "FAKE", post=self.backend), None,
                 "11111111-2222-4333-8444-555555555555", SITE, out=self.printed.append, wait=lambda _: None,
-                browser=lambda _key, hosts, shown: cloud_browser.cloud_signin_browser(service, hosts, lambda _: None),
+                browser=lambda _key, hosts, shown: cloud_browser.cloud_signin_browser(send, hosts, lambda _: None),
+                kept_browser=lambda _key, hosts, name: cloud_browser.cloud_kept_browser(send, hosts, name),
                 mail_code=lambda _host: CODE, agent=partial(visit, CONFIG, self.guard, load_models(), caller=self.model, today=TODAY),
             )  # fmt: skip
-        self.assertEqual((code, self.told[-1]["outcome"]), (1, "session_not_kept"), (self.printed, self.steps))
+        self.assertEqual((code, self.told[-1]["outcome"]), (0, "signed_in"), (self.printed, self.steps))
+        self.assertIn("Kept session check: signed_in", self.printed)
+        # The new session stands in place of the old one. It was looked at under a policy that
+        # lets the browser reach the hosts of the pages that were found, and no others.
+        self.assertEqual(list(service.profiles.values()), [PROFILE])
+        self.assertNotIn("00000001-0000-4000-8000-000000000000", service.profiles)
+        policies = [body for method, path, body in service.asked if (method, path) == ("POST", "/network-policies")]
+        self.assertEqual([policy["defaultAction"] for policy in policies], ["allow", "block"])
+        self.assertEqual(policies[1]["allow"], {"domains": sorted({SITE, "cdn.example.net"})})
         rows = self.told[-1]["trace_steps"]
         self.assertEqual([row["step"] for row in rows], list(range(1, len(rows) + 1)))
         ended, browser = rows[-2:]
         self.assertEqual((ended["tool"], ended["allowed"], ended["args_redacted"]["pages"]), ("agent_end", True, 1))
         self.assertEqual((browser["tool"], browser["args_redacted"]["proxy_usd"]), ("browser", "0.031"))
-        self.assertEqual(service.done()[2:3], ["PATCH /browsers/B"])
-        self.assertEqual(self.tabs(), ["about:blank"])
+        self.assertEqual(service.done().count("PATCH /browsers/B"), 2)
+        self.assertEqual(tabs, ["about:blank"])
 
 
 if __name__ == "__main__":

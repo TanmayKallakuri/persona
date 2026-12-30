@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import monotonic
+from typing import Callable
 
 from persona.browser import BrowserNotRestricted, NoKeptSession, kernel_browser, open_page
 from persona.config import Config
@@ -30,16 +31,16 @@ class ProfileRead:
 
 def read_kept_session(
     config: Config, hosts: list[str], profile_name: str, site_host: str, address: str,
-    orders: list[str] | None = None,
+    orders: list[str] | None = None, browser: Callable | None = None,
 ) -> ProfileRead:  # fmt: skip
     """Open one approved address with the kept session and say what came of it. With
     orders, the job's approved addresses, the address has to be one of its order pages,
     and its text is read as the worker reads one. No text is given with any outcome but
-    SIGNED_IN."""
+    SIGNED_IN. The browser is Kernel's unless another is given."""
     started = monotonic()
     read = ProfileRead()
     try:
-        _look(read, config, hosts, profile_name, site_host, address, orders)
+        _look(read, config, hosts, profile_name, site_host, address, orders, browser or kernel_browser)
     except BrowserNotRestricted:
         read.outcome = "browser_not_restricted"
     except NoKeptSession:
@@ -54,7 +55,7 @@ def read_kept_session(
     return read
 
 
-def _look(read: ProfileRead, config, hosts, profile_name, site_host, address, orders) -> None:
+def _look(read: ProfileRead, config, hosts, profile_name, site_host, address, orders, browser) -> None:
     if (
         not on_site(address, site_host)
         or not check_navigate(address, site_host).allowed
@@ -62,7 +63,7 @@ def _look(read: ProfileRead, config, hosts, profile_name, site_host, address, or
     ):
         read.outcome = "address_not_approved"
         return
-    with kernel_browser(config.kernel_api_key, hosts, profile_name) as cdp_url:
+    with browser(config.kernel_api_key, hosts, profile_name) as cdp_url:
         with page_guard(cdp_url) as blocked:
             with open_page(cdp_url) as page:
                 if web_page_open(page):
@@ -96,8 +97,9 @@ def _read_order(read: ProfileRead, page, address: str) -> str:
 
 
 def check_kept_session(
-    config: Config, hosts: list[str], profile_name: str, site_host: str, address: str
-) -> str:
+    config: Config, hosts: list[str], profile_name: str, site_host: str, address: str,
+    browser: Callable | None = None,
+) -> str:  # fmt: skip
     """What one look at an approved address with the kept session came to: an outcome of
     check_session, or the code a reading job ends with when it cannot start."""
-    return read_kept_session(config, hosts, profile_name, site_host, address).outcome
+    return read_kept_session(config, hosts, profile_name, site_host, address, browser=browser).outcome

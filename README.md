@@ -147,7 +147,7 @@ modal deploy deploy/modal_app.py
 - The image holds `persona/`, `scripts/`, `worker/` and five files, each named in `deploy/modal_app.py`. Nothing else from the folder it is deployed from is sent: no `.env`, no app, no tests, no docs.
 - The worker's environment is built from `requirements-bu.txt` with `requirements-bu.lock` as constraints. The lock is the Windows worker's frozen list, so every package the two environments share has the same version. A package only Linux needs is not pinned.
 - The four keys and the practice store's test login are in the Modal secret `persona`. `deploy/make_modal_secret.py` puts them there: a person gives it the path of the pipeline's `.env` and types the practice store's username and password when asked. The values go to Modal through a file only that user can read, which is deleted before the script ends. It prints the names of the entries and never a value. `--replace` overwrites the secret.
-- A second secret, `persona-browser-use`, holds the entries `BROWSER_USE_API_KEY` and `SIGNIN_BROWSER` for the test under "Sign-ins at Browser Use's cloud". A person makes it at modal.com/secrets, and it has to be there before a deploy. A changed value counts from the next start of the pickup, without a deploy.
+- A second secret, `persona-browser-use`, holds the entries `BROWSER_USE_API_KEY` and `SIGNIN_BROWSER` for "Sites at Browser Use's cloud". A person makes it at modal.com/secrets, and it has to be there before a deploy. A changed value counts from the next start of the pickup, without a deploy.
 - The spend guard's total for the day is a file on the Modal Volume `persona-state`, named by `PERSONA_SPEND_FILE`. The container starts clean each time, and with the file in the repo folder the day's cap would never be reached there. If the folder named for the file is missing, no model call is made.
 - A start whose pickup ends with an error is shown as failed in Modal.
 
@@ -155,13 +155,13 @@ Checked on Linux, outside Modal: the worker's environment was built with the ima
 
 Not checked: this has not been deployed. The image has never been built, the worker has never run a real job on Linux, and nothing has run from Modal against Kernel, Tinfoil or Supabase. `tests/test_modal_host.py` reads the app file as text (Modal's client is not installed in the test environment) and runs the secret script with a made-up tool. The app file was loaded once by hand with Modal's client 1.7.0.
 
-The signed-in sessions kept at Kernel are outside the database. When a connection's row is deleted, the name of its Kernel profile is queued, and the runner deletes the queued profiles at Kernel:
+The signed-in sessions kept at Kernel and at Browser Use are outside the database. When a connection's row is deleted, the name of its profile is queued, and the runner deletes the queued profiles at both:
 
 ```
 python scripts/forget_kept_sessions.py
 ```
 
-It prints counts only and exits 1 when a delete or a mark failed. Until it runs, a deleted user's kept session still exists at Kernel.
+It prints counts only and exits 1 when a delete or a mark failed. Until it runs, a deleted user's kept session still exists there.
 
 An entry is not marked done in its first hour. A welcome that was already running when its user deleted everything could still write the profile after the first delete, so the entry is counted as `waiting` and a run after the hour deletes once more. The welcome also asks for its connection again just before it saves a session, and saves nothing when the connection is gone. The script has to be run again after the hour: nothing runs it on a schedule yet.
 
@@ -380,7 +380,15 @@ There are four jobs:
 
 Sign-ins run one after the other, one for each start of the pickup, so 20 sites take most of an hour. A login goes to no model and to no log. Only a user who has connected Google may store a login: an account of the app is made without a name, and without this anyone with the app's address could try logins that are not theirs.
 
-**Sign-ins at Browser Use's cloud** (a founder's test, off by default). While `SIGNIN_BROWSER` is `browser-use`, a sign-in on a site out of a password file runs in a browser of Browser Use's cloud (`persona/cloud_browser.py`) and not in Kernel's. The agent, the login and the page block are the same. The browser hides that it is automated, which cannot be turned off there, and reaches the site from an address in the United States. Its CAPTCHA solver and its recording are off, no profile is made, Google's sign-in page is refused by a network policy, and it is always stopped. Nothing is kept: a site that let the agent in ends with `session_not_kept`, and the sign-in's trace says how many pages were found (`agent_end`) and what the browser cost (`browser`). Where the person would be needed it ends, because they are not let into that browser. Shown with a made-up service only.
+**Sites at Browser Use's cloud** (off by default). While `SIGNIN_BROWSER` is `browser-use`, a site out of a password file is signed in to and read in browsers of Browser Use's cloud (`persona/cloud_browser.py`) and not in Kernel's. The agent, the login and the page block are the same. The browsers hide that they are automated, which cannot be turned off there, and reach the site from an address in the United States. The CAPTCHA solver and the recording are off, Google's sign-in page is refused by a network policy, and a browser is always stopped. The sign-in's trace says what its browser cost (`browser`).
+
+- **The session** is kept in a profile there. A profile has to be named when a browser starts and is written while it runs, so each sign-in gets a new one. It takes the connection's name, in place of the one before, only when the session is kept, and is deleted otherwise. A profile holds cookies and local storage, not IndexedDB and not session storage: a site that keeps its sign-in in those two is signed out in the next browser, and the look after the sign-in finds that.
+- **The person's turn**: Browser Use gives an address at which its browser can be used, and the app opens it as it does Kernel's. It works until the browser ends.
+- **A dream** reads with that profile, in a browser under a network policy that blocks every domain but the site's own hosts. With no profile of that name the job ends with `no_kept_session`, so a site signed in to at Kernel has to be signed in to once more after the setting is changed, and the other way round. What a site changes in the session while a dream reads is written back into the profile: there is no setting against it.
+- **The project at Browser Use has to be one that keeps profiles.** One with Zero Data Retention and without "Profiles and saved logins" refuses every profile with 403, and that choice is final there. Every sign-in would then end with `browser_not_restricted`.
+- **To delete**: `scripts/forget_kept_sessions.py` deletes a queued session at both places, and does not start without `BROWSER_USE_API_KEY`, whatever `SIGNIN_BROWSER` says.
+
+Shown with a made-up service only. That a browser is under its network policy is in no reply of Browser Use's: it refuses a policy it does not know.
 
 What nobody approves any more: a founder's look at a site's addresses and hosts before it is read. What stands in its place is made by code: the login's own domain for everything that is typed or opened, the page block while Persona looks and reads, the words no link may have (`persona/guards.py`), and the stop after a site's refusal. That a bank or a doctor is left out rests on Kimi's sorting and the person's own tick, and on no list.
 

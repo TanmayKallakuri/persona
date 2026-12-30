@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from persona import pickup as pickup_module
-from persona.browser import signin_browser
+from persona.browser import kernel_browser, signin_browser
 from persona.config import Config
 from persona.dream_store import DreamStore, DreamStoreError
 from persona.guards import host_of
@@ -1155,12 +1155,12 @@ class WelcomeScriptTest(unittest.TestCase):
         self.ran: list[dict] = []
 
     def main(self, *arguments: str, site=SITE, environ=None, keyring="the keyring", config=CONFIG) -> int:
-        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None):
+        def run_welcome(config, store, logins, user, site, claim=None, mail_code=None, agent=None, browser=None, kept_browser=None):
             # The store reads what it was given: the login is looked at while the script runs.
             login = logins.get(site) if isinstance(logins, EnvLoginStore) else None
             self.ran.append({
                 "store": store, "logins": logins, "login": login, "user": user, "site": site, "claim": claim,
-                "agent": agent, "browser": browser, "environment": dict(self.welcome.os.environ),
+                "agent": agent, "browser": browser, "kept": kept_browser, "environment": dict(self.welcome.os.environ),
             })  # fmt: skip
             return 0
 
@@ -1205,7 +1205,7 @@ class WelcomeScriptTest(unittest.TestCase):
             self.assertEqual(self.main(site=bad), 2, bad)
 
     def test_the_browser_is_kernels_unless_the_setting_names_the_other_one(self):
-        """A founder's test of Browser Use's cloud, on sites out of a password file alone."""
+        """Browser Use's cloud is used on sites out of a password file alone."""
         on = replace(CONFIG, signin_browser="browser-use", browser_use_api_key="made-up")
         for config, site, kernels in (
             (CONFIG, "shop.example", True),
@@ -1217,6 +1217,7 @@ class WelcomeScriptTest(unittest.TestCase):
             self.ran = []
             self.assertEqual(self.main(site=site, config=config), 0)
             self.assertEqual(self.ran[0]["browser"] is signin_browser, kernels, (config.signin_browser, site))
+            self.assertEqual(self.ran[0]["kept"] is kernel_browser, kernels)
         self.ran = []
         self.assertEqual(self.main(site="shop.example", config=replace(on, browser_use_api_key="")), 1)
         self.assertEqual(self.ran, [])

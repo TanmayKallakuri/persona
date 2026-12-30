@@ -18,13 +18,16 @@ from __future__ import annotations
 import argparse
 import sys
 import uuid
+from functools import partial
 
+from persona.cloud_browser import for_reading
 from persona.config import ConfigError, load_config
 from persona.dream import job_runner, run_dream
 from persona.dream_store import DreamStore, dream_url
 from persona.gateway import caller_for
 from persona.mapping import SITES, run_mapping
 from persona.models import ModelsError, load_models
+from persona.profile_read import read_kept_session
 from persona.reading import run_reading
 from persona.spend import SpendGuard
 
@@ -79,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         config = load_config()
+        browser_for = for_reading(config)
     except ConfigError as error:
         print(f"Config error: {error}", file=sys.stderr)
         return 1
@@ -92,14 +96,20 @@ def main(argv: list[str] | None = None) -> int:
 
     guard = SpendGuard(cap_usd=config.daily_cap_usd)
     store = DreamStore(dream_url(config.ingest_url), config.ingest_token)
+
+    def read(site, addresses, hosts, profile_name):
+        browser = browser_for(site)
+        return run_reading(
+            config, guard, models, site, addresses, hosts, profile_name,
+            browser=browser, read_order=partial(read_kept_session, browser=browser),
+        )  # fmt: skip
+
     print(f"Dream id: {dream_id}")
     return run_dream(
         store,
         job_runner(
             lambda site: run_mapping(config, guard, models, site),
-            lambda site, addresses, hosts, profile_name: run_reading(
-                config, guard, models, site, addresses, hosts, profile_name
-            ),
+            read,
         ),
         guard,
         main_model,
