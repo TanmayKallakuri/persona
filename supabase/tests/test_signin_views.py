@@ -147,7 +147,7 @@ class SigninViews(unittest.TestCase):
         other = self.new_user()
         self.refused(lambda: self.put(self.signing_in(other, started=None)), "no sign-in is running")
         self.refused(
-            lambda: self.put(self.signing_in(other, "shop-b", started="now() - interval '16 minutes'")), "no sign-in is running"
+            lambda: self.put(self.signing_in(other, "shop-b", started="now() - interval '61 minutes'")), "no sign-in is running"
         )
         for address in (None, "", "http://kernel.invalid/live", "https://", "https://kernel.invalid/a b", "javascript:alert(1)", "https://" + "a" * 2000):
             self.refused(lambda: self.put(url=address), "https address")

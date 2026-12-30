@@ -9,10 +9,9 @@
 // The rules live in the database functions (dream_open, job_start, job_finish,
 // dream_finish, dream_state, connection_open, connection_signin_started, connection_signin,
 // connection_account_name, signin_code_want, signin_code_take, signin_code_close,
-// signin_view_put, signin_view_done, signin_view_close, signin_login_take, connection_pages_put,
-// pickup_claim, dream_read_start,
-// dream_read_wanted, dream_read_end, mail_reads_known, mail_reads_add). This file only
-// checks the token and passes the call on.
+// signin_view_put, signin_view_done, signin_view_close, signin_login_take, saved_sites_sort,
+// connection_pages_put, pickup_claim, dream_read_start, dream_read_wanted, dream_read_end,
+// mail_reads_known, mail_reads_add). This file only checks the token and passes the call on.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 
@@ -185,10 +184,23 @@ Deno.serve(async (req: Request) => {
       args = { p_connection_id: value('connection_id') }
       break
     case 'signin_login_take':
-      // Sent by the welcome only, once its sign-in has started: the login the person handed
-      // over in the app for it, or null. It is handed out once and is in no log.
+      // Sent by the welcome only, once its sign-in has started: the login of the person's
+      // password file that is tied to it, or null. It is handed out once for each sign-in the
+      // person asks for and is in no log.
       fn = 'signin_login_take'
       args = { p_connection_id: value('connection_id') }
+      break
+    case 'saved_sites_sort':
+      // Sent by the pickup's sorting only: what the model made of the sites it was shown,
+      // and the next ones of that user's password file to show it. Names of sites and nothing
+      // of a login.
+      fn = 'saved_sites_sort'
+      args = {
+        p_user_id: value('user_id'),
+        p_shown: value('shown'),
+        p_read: value('read'),
+        p_other: value('other'),
+      }
       break
     case 'connection_pages_put':
       // Sent by the welcome only, before it records a sign-in with a person's own login: the
@@ -243,7 +255,7 @@ Deno.serve(async (req: Request) => {
           'connection_open, connection_signin_started, connection_signin, ' +
           'connection_account_name, signin_code_want, signin_code_take, signin_code_close, ' +
           'signin_view_put, signin_view_done, signin_view_close, ' +
-          'signin_login_take, connection_pages_put, kept_sessions_pending, ' +
+          'signin_login_take, saved_sites_sort, connection_pages_put, kept_sessions_pending, ' +
           'kept_session_done, claim, read_start, read_wanted, read_end, mail_known, mail_read',
       })
   }
