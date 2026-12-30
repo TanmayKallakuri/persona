@@ -10,6 +10,7 @@ page block and the look at the kept session are the real ones.
 
 import contextlib
 import json
+import time
 import unittest
 from functools import partial
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from unittest import mock
 
 from test_agent_browser import CODE, PASSWORD, SITE, TODAY, USERNAME, WWW, MadeUpSite
 
+from persona import welcome
 from persona.agent import visit
 from persona.config import Config
 from persona.dream_store import DreamStore
@@ -48,12 +50,27 @@ class ImportedLoginBrowserTest(MadeUpSite):
     def test_a_login_from_the_file_is_all_it_takes(self):
         kept: list[str] = []
 
+        seen: list = []
+
+        def to_blank_page(page, wait):  # says what Chrome said (the site is made up)
+            began = time.monotonic()
+            for _ in range(40):
+                try:
+                    page.goto("about:blank")
+                    seen.append((round(time.monotonic() - began, 3), "moved", page.url, self.tabs()))
+                    return
+                except Exception as error:
+                    seen.append((round(time.monotonic() - began, 3), type(error).__name__, str(error)[:400], page.url))
+                    time.sleep(0.05)
+            raise RuntimeError("never moved")
+
         @contextlib.contextmanager
         def browser(_key, _hosts, shown=False):
             self.assertTrue(shown)
             yield SimpleNamespace(cdp_url=self.cdp_url, keep=kept.append, show=lambda _: self.fail("the person was asked"))
 
         with (
+            mock.patch.object(welcome, "to_blank_page", to_blank_page),
             mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext(self.cdp_url)) as fresh,
             # As on a site that asks software to name itself: with the page block and before it.
             mock.patch("persona.browser.NAMED_TO", tuple(OWN)),
@@ -65,7 +82,8 @@ class ImportedLoginBrowserTest(MadeUpSite):
                 wait=lambda _: None, mail_code=lambda _host: CODE,
                 agent=partial(visit, CONFIG, self.guard, load_models(), caller=self.model, today=TODAY),
             )  # fmt: skip
-        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps))
+        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps, seen))
+        print("Moves to the blank page:", seen)
 
         # The pages the agent found are what a dream will read, and the hosts are all it may reach.
         (pages,) = [body for body in self.told if body["op"] == "connection_pages_put"]

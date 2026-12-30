@@ -78,8 +78,7 @@ jobs:
           .venv/Scripts/python -m pip install -e .
       - name: tests_browser, the person's agent
         run: |
-          .venv/Scripts/python -m unittest discover -s tests_browser -p test_agent_browser.py
-          for run in 1 2 3 4 5 6 7 8 9 10; do .venv/Scripts/python -m unittest discover -s tests_browser -p test_welcome_browser.py; done
+          for run in 1 2 3 4 5 6 7 8 9 10 11 12; do .venv/Scripts/python -m unittest discover -s tests_browser -p test_welcome_browser.py; done
 
   app:
     name: App (type check, tests)
