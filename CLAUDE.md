@@ -46,8 +46,10 @@
     A code the site sent by mail may be read by the model in the user's connected mail
     (`persona/code_mail.py`; a founder's word of 29 December 2026), only by the welcome and
     only while the site's page waits for a code. Only a mail that came after that sign-in
-    began, from the site itself, and with that sender confirmed by Gmail (DMARC) is opened
-    for it. The code, of digits or of capitals and digits, counts only when the mail shows
+    began, and with its sender confirmed by Gmail (DMARC), is opened for it, and only when the
+    sender is the site itself or calls itself by the site's name: many shops mail through a
+    service with a domain of its own. Of any other mail that came meanwhile code looks at the
+    sender and nothing else. The code, of digits or of capitals and digits, counts only when the mail shows
     it just so. It is typed once, stored nowhere, and passed to no other model. A code sent
     to a phone number is the user's to type: no phone, no message and no mail that forwards
     one is read for it.
