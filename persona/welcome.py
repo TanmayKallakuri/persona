@@ -25,6 +25,8 @@ for this sign-in, and the site is its domain. Nobody has written down what such 
 so the welcome looks for the pages of the person's own history once the site has them signed
 in (persona/find_pages.py). Those pages and the hosts they need are kept with the person's
 connection, and a dream reads those and no others. A site where none is found is not kept.
+Where code cannot finish such a sign-in the model directs it (persona/steer_signin.py): it
+says what to press and which field takes what, and never sees the login.
 
 The password is in nothing this module returns, prints or sends.
 """
@@ -188,6 +190,7 @@ def run_welcome(
     person_signin: Callable = user_sign_in,
     mail_code: Callable[[str], str | None] | None = None,
     find: Callable | None = None,
+    steer: Callable | None = None,
 ) -> int:
     """Sign the user in to the site once and keep the session. Returns the exit code:
     0 when the session is kept and recorded, 1 otherwise. logins is the login store.
@@ -199,7 +202,8 @@ def run_welcome(
     It is asked only while the site's page waits for a code.
     find looks for the pages of the person's history on a site out of their password file
     (persona/find_pages.py). It is called with the signed-in page, the address of its
-    browser and the site's domain."""
+    browser and the site's domain. steer lets the model go on with a sign-in that code did
+    not finish there (persona/steer_signin.py)."""
     try:
         opened = store.connection_open(user_id, site)
     except DreamStoreError as error:
@@ -285,7 +289,7 @@ def run_welcome(
                                     close=lambda: store.signin_view_close(connection_id),
                                     code=mail_code,
                                 ),
-                                hosts, login,
+                                hosts, login, steer,
                             )  # fmt: skip
                         else:
                             signed = signin(

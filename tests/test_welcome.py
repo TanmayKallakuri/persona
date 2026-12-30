@@ -181,6 +181,7 @@ class WelcomeCase(unittest.TestCase):
         self.browser_calls: list[tuple] = []
         # The login the person handed over in the app for this sign-in, as the backend gives it.
         self.handed: tuple[int, dict] = (200, {"login": None})
+        self.steer = object()  # the model's hand on a sign-in: handed on as it is
         self.started_with = None  # where the person's sign-in began, and the login it was given
         # What the look for the history pages gives back, and what the backend says to them.
         self.found = FoundPages([dict(page) for page in OWN_PAGES], list(OWN_HOSTS), None, find_rows())
@@ -351,9 +352,10 @@ class WelcomeCase(unittest.TestCase):
     def named(self) -> list[dict]:
         return [body for body in self.calls if body["op"] == "connection_account_name"]
 
-    def person_signin(self, page, start, domain, view, hosts, login):
+    def person_signin(self, page, start, domain, view, hosts, login, steer):
         """The made-up sign-in by the person: it uses the door the way the real one does."""
         self.assertIs(page, self.tab)
+        self.assertIs(steer, self.steer)
         self.started_with = (start, login)
         self.assertEqual((domain, hosts), (OWN, [OWN, f"*.{OWN}"]))
         self.events.append("person's sign-in")
@@ -373,7 +375,7 @@ class WelcomeCase(unittest.TestCase):
             CONFIG, self.store, self.logins if logins is None else logins, USER, site,
             browser=self.browser, page=self.page, signin=self.signin, new_run_id=lambda: RUN,
             out=self.printed.append, wait=self.wait, claim=self.claim, read_name=self.read_name,
-            person_signin=self.person_signin, mail_code=self.mail_code, find=self.find,
+            person_signin=self.person_signin, mail_code=self.mail_code, find=self.find, steer=self.steer,
         )  # fmt: skip
 
     def recorded(self) -> list[dict]:
@@ -1148,7 +1150,7 @@ class OwnSiteWelcomeTest(WelcomeCase):
             self.assertEqual([body["outcome"] for body in self.recorded()], [outcome], outcome)
 
     def test_a_connection_that_drops_while_the_person_signs_in_is_theirs_to_ask_again(self):
-        def dropping(page, start, domain, view, hosts, login):
+        def dropping(page, start, domain, view, hosts, login, steer):
             raise BrowserConnectError("Could not connect to the Kernel browser.")
 
         self.person_signin = dropping
@@ -1293,9 +1295,9 @@ class WelcomeScriptTest(WelcomeCase):
             mock.patch.object(
                 welcome_script,
                 "run_welcome",
-                lambda config, store, logins, user, site, claim=None, mail_code=None, find=None: run_welcome(
+                lambda config, store, logins, user, site, claim=None, mail_code=None, find=None, steer=None: run_welcome(
                     config, store, logins, user, site, browser=self.browser, page=self.page,
-                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code, find=find,
+                    signin=self.signin, new_run_id=lambda: RUN, wait=self.wait, claim=claim, mail_code=mail_code, find=find, steer=steer,
                 ),
             ),
             mock.patch.object(welcome_script, "for_welcome", self.for_welcome),

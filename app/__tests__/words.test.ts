@@ -1,6 +1,6 @@
 import type { Dream, Site } from '../src/door';
 import {
-  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, importLabel, moreSitesLabel, othersLine, pageComingLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
+  briefLabel, canStartDream, codeLines, codesWanted, connectLabel, dreamLines, dreamNow, dreamSteps, errorLine, importLabel, moreSitesLabel, putAsideLine, sortingLine, storedLine, pageComingLine, pageLines, pagesWaiting, signingIn, siteName, statusLine,
   welcomeLines, when,
 } from '../src/words';
 
@@ -54,12 +54,17 @@ test('a site has a name people know, or its key with a capital', () => {
 
 test('the password import says how many sites it signs in to, what more there is, and what it left alone', () => {
   expect([importLabel([]), importLabel(['hulu.com']), importLabel(['hulu.com', 'etsy.com'])]).toEqual([
-    'Keep for the next sign-in', 'Sign in to hulu.com', 'Sign in to 2 sites',
+    'Sign in', 'Sign in to hulu.com', 'Sign in to 2 sites',
   ]);
   expect([moreSitesLabel(1), moreSitesLabel(14)]).toEqual(['Show 1 more site', 'Show 14 more sites']);
-  expect(othersLine(1)).toMatch(/ 1 other login in the file is not offered, /);
-  expect(othersLine(212)).toMatch(/ 212 other logins in the file are not offered, .* do not leave this phone and are not kept\.$/);
-  expect(othersLine(0)).not.toMatch(/other/);
+  expect([putAsideLine(1), putAsideLine(12)]).toEqual([
+    '1 other site is never signed in to, such as those of banks and mail.', '12 other sites are never signed in to, such as those of banks and mail.',
+  ]);
+  expect(storedLine(1, null)).toBe('1 login is stored, encrypted. Code types a login only on its own site.');
+  expect(storedLine(212, 0)).not.toMatch(/left out/);
+  expect(storedLine(212, 14)).toMatch(/^212 logins are stored, encrypted\. .* 14 rows of the file were left out: .*Google, YouTube and GitHub/);
+  expect(sortingLine({ saved: 9, sites: 7, waiting: 3, givenUp: false })).toBe('The AI has looked through 4 of 7 sites.');
+  expect(sortingLine({ saved: 9, sites: 7, waiting: 1, givenUp: true })).toBe('The AI gave no answer for 1 site.');
 });
 
 test('a sign-in that found no history is no failure, and can be asked for again', () => {

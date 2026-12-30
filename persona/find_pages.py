@@ -51,7 +51,7 @@ from persona.spend import SpendGuard
 ROLE = "account_reader"
 MAX_LOADS = 8  # pages opened, the start page among them
 MAX_TURNS = 16  # answers of the model
-MAX_SECONDS = 240  # after this no further page is opened
+MAX_SECONDS = 15 * 60  # after this no further page is opened
 BUILD_MS = 3_000  # for a page that puts itself together after it has loaded
 FIRST_LINKS, LAST_LINKS = 100, 40  # of one page: its menus stand at the top and at the end
 MAX_LINKS = 150  # offered at once

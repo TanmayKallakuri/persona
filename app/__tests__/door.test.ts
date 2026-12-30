@@ -1,4 +1,4 @@
-import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_MESSAGE, MAX_SITES, parseState, signinCodeOf, type DoorFunction } from '../src/door';
+import { codeOf, DoorError, makeDoor, MAX_HISTORY, MAX_LOGINS, MAX_MESSAGE, parseState, signinCodeOf, type DoorFunction } from '../src/door';
 
 const STATE = {
   sites: [
@@ -8,8 +8,8 @@ const STATE = {
   dream: { status: 'open', started_at: '2026-12-12T20:00:00+00:00', finished_at: null, sites: 2, sites_read: 1 },
 };
 
-function doorWith(answer: (name: DoorFunction, args?: Record<string, string>) => unknown) {
-  const calls: [DoorFunction, Record<string, string> | undefined][] = [];
+function doorWith(answer: (name: DoorFunction, args?: Record<string, unknown>) => unknown) {
+  const calls: [DoorFunction, Record<string, unknown> | undefined][] = [];
   const door = makeDoor(async (name, args) => {
     calls.push([name, args]);
     const reply = answer(name, args);
@@ -399,60 +399,66 @@ describe('a sign-in code', () => {
   });
 });
 
-describe('a login the user hands over', () => {
-  const LOGIN = { username: 'ada@example.com', password: ' made up, "quoted" ', address: 'https://www.hulu.com/login' };
+describe('the password file', () => {
+  const ADA = { username: 'ada@example.com', password: ' made up, "quoted" ', address: 'https://www.hulu.com/login' };
+  const ID = '6b0f7f0e-27c5-4a53-8f3c-0c5a1a0c6a11';
 
-  test('it goes as it is, for one site, and what is no site is sent nowhere', async () => {
-    const rpc = jest.fn(async () => ({ data: { given: true }, error: null }));
-    await makeDoor(rpc).signinLogin('hulu.com', LOGIN);
-    const sent = { p_site: 'hulu.com', p_username: LOGIN.username, p_password: LOGIN.password };
-    expect(rpc.mock.calls).toEqual([['app_signin_login', { ...sent, p_address: LOGIN.address }]]);
-    await makeDoor(rpc).signinLogin('hulu.com', { ...LOGIN, address: null });
-    expect(rpc).toHaveBeenLastCalledWith('app_signin_login', sent);
-    const none = jest.fn(async () => ({ data: null, error: null }));
-    await expect(makeDoor(none).signinLogin('Hulu', LOGIN)).rejects.toMatchObject({ code: 'not_approved' });
-    expect(none).not.toHaveBeenCalled();
+  test('its logins go as they are, two hundred in a call, and what the backend left out is counted', async () => {
+    const rpc = jest.fn(async (_name: DoorFunction, _args?: Record<string, unknown>) => ({ data: { stored: 1, left_out: 1 }, error: null }));
+    const many = Array.from({ length: MAX_LOGINS }, (_, n) => ({ ...ADA, username: `user-${n}`, address: null }));
+    expect(await makeDoor(rpc).putLogins([{ site: 'hulu.com', logins: [ADA] }, { site: 'etsy.com', logins: many }])).toBe(2);
+    const sent = rpc.mock.calls.map(([name, args]) => [name, (args as { p_logins: unknown[] }).p_logins] as const);
+    expect(sent.map(([name, logins]) => [name, logins.length])).toEqual([['app_logins_put', MAX_LOGINS], ['app_logins_put', 1]]);
+    expect(sent[0][1].slice(0, 2)).toEqual([{ site: 'hulu.com', ...ADA }, { site: 'etsy.com', username: 'user-0', password: ADA.password, address: null }]);
   });
 
-  test('an error holds nothing of the login', async () => {
-    const rpc = jest.fn(async () => ({ data: null, error: { message: `made-up text with ${LOGIN.password}` }, status: 400 }));
-    const error = await makeDoor(rpc).signinLogin('hulu.com', LOGIN).catch((caught: Error) => caught);
+  test('an error holds nothing of a login', async () => {
+    const rpc = jest.fn(async () => ({ data: null, error: { message: `made-up text with ${ADA.password}` }, status: 400 }));
+    const error = await makeDoor(rpc).putLogins([{ site: 'hulu.com', logins: [ADA] }]).catch((caught: Error) => caught);
     expect([String(error), JSON.stringify(error)].join()).not.toContain('made up');
   });
-});
 
-describe('the sites of a password file, sorted', () => {
-  const never = async () => ({ data: null, error: null });
-
-  test('their domains are sent and nothing else, and only what was sent is told back', async () => {
-    const ask = jest.fn(async (_body: object) => ({
-      status: 200, data: { read: ['hulu.com', 'elsewhere.example', 'etsy.com', 5], other: ['reddit.com', 'chase.example'], more: 'x' },
-    }));
-    const sites = ['etsy.com', 'mybank.example', 'reddit.com', 'hulu.com'];
-    await expect(makeDoor(never, ask).sortSites(sites)).resolves.toEqual({ read: ['hulu.com', 'etsy.com'], other: ['reddit.com'] });
-    expect(ask.mock.calls).toEqual([[{ sites }]]);
-  });
-
-  test('a long file goes in parts, and the most telling of each part come first', async () => {
-    const sites = Array.from({ length: MAX_SITES + 2 }, (_, n) => `site-${n}.example`);
-    const ask = jest.fn(async (body: object) => {
-      const { sites: sent } = body as { sites: string[] };
-      return { status: 200, data: { read: sent.slice(0, 2).reverse(), other: sent.slice(-1) } };
+  test('what can be picked comes in the backend\u2019s order, and what cannot be used is left out', async () => {
+    const reply = {
+      sites: [
+        { site: 'hulu.com', pick: 'read', logins: [{ id: ID, username: 'ada', host: 'www.hulu.com', password: 'made-up' }, { id: 'x', username: 'bob' }] },
+        { site: 'reddit.com', pick: 'other', logins: [{ id: ID, username: 'ada', host: null }] },
+        { site: 'No Site', pick: 'read', logins: [{ id: ID, username: 'ada' }] }, { site: 'etsy.com', pick: 'read', logins: [] }, null, 5,
+      ],
+      waiting: 0, put_aside: 3,
+    };
+    const { door, calls } = doorWith((name) => ({ data: name === 'app_logins' ? reply : null, error: null }));
+    expect(await door.logins()).toEqual({
+      sites: [
+        { site: 'hulu.com', read: true, logins: [{ id: ID, username: 'ada', host: 'www.hulu.com' }] },
+        { site: 'reddit.com', read: false, logins: [{ id: ID, username: 'ada', host: null }] },
+      ],
+      putAside: 3,
     });
-    const sorted = await makeDoor(never, ask).sortSites(sites);
-    expect(ask.mock.calls.map(([body]) => (body as { sites: string[] }).sites.length)).toEqual([MAX_SITES, 2]);
-    expect(sorted.read).toEqual(['site-1.example', `site-${MAX_SITES + 1}.example`, 'site-0.example', `site-${MAX_SITES}.example`]);
-    expect(await makeDoor(never, ask).sortSites([])).toEqual({ read: [], other: [] });
+    await door.signinSaved(ID);
+    await door.forgetLogins('hulu.com');
+    await door.forgetLogins();
+    await door.sortAgain();
+    expect(calls.slice(1)).toEqual([
+      ['app_signin_saved', { p_login: ID }], ['app_logins_forget', { p_site: 'hulu.com' }], ['app_logins_forget', undefined], ['app_logins_sort', undefined],
+    ]);
+    // What is no id and no site is sent nowhere: with no site everything would go.
+    await expect(door.signinSaved('x')).rejects.toMatchObject({ code: 'unknown' });
+    await expect(door.forgetLogins('')).rejects.toMatchObject({ code: 'unknown' });
+    expect(calls).toHaveLength(5);
+    for (const data of [null, 'x', {}, { sites: 'x' }]) {
+      await expect(makeDoor(async () => ({ data, error: null })).logins()).rejects.toMatchObject({ code: 'unknown' });
+    }
   });
 
-  test('a refusal keeps its own code, and a reply that is none sorts nothing in', async () => {
-    for (const [status, code] of [[409, 'google_first'], [401, 'sign_in_first'], [429, 'chat_cap_reached'], [0, 'offline'], [502, 'chat_failed']] as const) {
-      const ask = async () => ({ status, data: { error: 'made-up text' } });
-      await expect(makeDoor(never, ask).sortSites(['hulu.com'])).rejects.toMatchObject({ code });
-    }
-    for (const data of [null, 'x', {}, { read: 'hulu.com', other: null }]) {
-      await expect(makeDoor(never, async () => ({ status: 200, data })).sortSites(['hulu.com'])).resolves.toEqual({ read: [], other: [] });
-    }
+  test('the state says how much is stored and how far the model is, and nothing from a backend that stores none', () => {
+    const logins = { saved: 9, sites: 7, waiting: 3, given_up: false };
+    const site = { site: 'hulu.com', status: 'new', paused: false, login_saved: true };
+    const state = parseState({ sites: [site], dream: null, logins });
+    expect(state.stored).toEqual({ saved: 9, sites: 7, waiting: 3, givenUp: false });
+    expect(state.sites[0].loginSaved).toBe(true);
+    expect(parseState({ sites: [], dream: null, logins: { saved: 'x', sites: 2, waiting: 5, given_up: true } }).stored).toEqual({ saved: 0, sites: 2, waiting: 2, givenUp: true });
+    expect('stored' in parseState({ sites: [], dream: null })).toBe(false);
   });
 });
 

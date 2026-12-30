@@ -165,9 +165,10 @@ class ModalAppTest(unittest.TestCase):
         self.assertEqual(ast.unparse(function.body[-1]), "return asgi_app(after=state.commit)")
 
     def test_one_start_has_time_for_the_one_piece_it_takes(self):
-        from persona.pickup import DREAM_SECONDS, WELCOME_SECONDS
+        from persona.pickup import DREAM_SECONDS, READS, SORT_SECONDS, WELCOME_SECONDS
 
-        self.assertGreater(constant("TIMEOUT_SECONDS"), max(DREAM_SECONDS, WELCOME_SECONDS) + 10 * 60)
+        dream = DREAM_SECONDS + sum(seconds for *_, seconds in READS)
+        self.assertGreater(constant("TIMEOUT_SECONDS"), max(dream, SORT_SECONDS, WELCOME_SECONDS) + 10 * 60)
         self.assertIn('"--max", "1"', SOURCE)
 
     def test_the_welcome_reads_its_login_from_the_secret_and_the_spend_total_is_on_the_volume(self):

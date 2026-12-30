@@ -1,6 +1,6 @@
 /** What the app says. Plain sentences, and never a backend message. */
 
-import type { Bank, DoorCode, Dream, DreamRead, Github, Google, ReadName, Site } from './door';
+import type { Bank, DoorCode, Dream, DreamRead, Github, Google, ReadName, Site, Stored } from './door';
 
 const SITE_NAMES: Record<string, string> = {
   amazon: 'Amazon',
@@ -22,32 +22,45 @@ export function siteName(key: string): string {
 export const IMPORT = {
   title: 'Import your passwords',
   detail:
-    'Choose the password file (CSV) you exported from your browser or password manager. This phone reads it. The AI is sent the names of the sites in it, to pick those worth reading, and never a username or a password. You see its picks before anything else is sent.',
+    'Choose the password file (CSV) you exported from your browser or password manager. Persona stores its logins first, encrypted on its server. Then the AI picks the sites worth reading by their names. It never sees a username or a password.',
   needsGoogle: 'Connect Google first.',
   button: 'Choose password file',
   found: 'Sites to sign in to',
   notAPasswordFile: 'That is not a password file. Choose the CSV file your browser or password manager exported.',
   notRead: 'That file could not be read. Try again.',
-  notSorted: 'The sites in that file could not be looked through just now. Try again later.',
   noneFound: 'That file has no login for a site Persona can use.',
+  notStored: 'Your logins could not all be stored just now. Choose the file again: nothing is stored twice.',
   deleteFile: 'Now delete the exported file: anyone who opens it can read your passwords.',
+  looking: 'This can take a few minutes. You can close the app.',
 };
+
+/** What is stored. `leftOut`: the rows of the file that were not, or null when no file was
+ * read since the screen opened. */
+export function storedLine(saved: number, leftOut: number | null): string {
+  const line = `${many(saved, 'login is', 'logins are')} stored, encrypted. Code types a login only on its own site.`;
+  if (!leftOut) return line;
+  return `${line} ${many(leftOut, 'row of the file was', 'rows of the file were')} left out: logins of apps with no website, rows with no username, and Google, YouTube and GitHub, which you connect on their own pages.`;
+}
+
+/** How far the AI is with the sites of the file. */
+export function sortingLine(stored: Stored): string {
+  if (stored.givenUp) return `The AI gave no answer for ${many(stored.waiting, 'site', 'sites')}.`;
+  return `The AI has looked through ${stored.sites - stored.waiting} of ${many(stored.sites, 'site', 'sites')}.`;
+}
 
 /** The sites the AI did not pick and the user still may. */
 export function moreSitesLabel(more: number): string {
-  return `Show ${more} more ${more === 1 ? 'site' : 'sites'}`;
+  return `Show ${many(more, 'more site', 'more sites')}`;
 }
 
-/** What happens to the logins that are picked, and to those that are not on the list. */
-export function othersLine(others: number): string {
-  const kept = 'Code types each login you pick once, on its own site. They are kept on this phone, encrypted, for the next sign-in.';
-  if (others === 0) return kept;
-  return `${kept} ${others === 1 ? '1 other login in the file is' : `${others} other logins in the file are`} not offered, such as those of banks and mail. They do not leave this phone and are not kept.`;
+/** The sites that are on no list. */
+export function putAsideLine(count: number): string {
+  return `${many(count, 'other site is', 'other sites are')} never signed in to, such as those of banks and mail.`;
 }
 
-/** What the button under the logins says. `sites`: those a sign-in can be asked for now. */
+/** What the button under the logins says. */
 export function importLabel(sites: string[]): string {
-  if (sites.length === 0) return 'Keep for the next sign-in';
+  if (sites.length === 0) return 'Sign in';
   return sites.length === 1 ? `Sign in to ${siteName(sites[0])}` : `Sign in to ${sites.length} sites`;
 }
 

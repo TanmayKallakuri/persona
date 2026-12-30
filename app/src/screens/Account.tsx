@@ -65,8 +65,7 @@ export function Account(props: {
             Delete everything
           </Text>
           <Text style={styles.dim}>
-            This deletes your account and everything Persona learned about you, and the logins you imported from this
-            phone. The sign-ins it keeps for your sites are removed later. It cannot be undone.
+            This deletes your account and everything Persona learned about you, and the logins you imported. The sign-ins it keeps for your sites are removed later. It cannot be undone.
           </Text>
         </View>
         {/* Said in a line of its own: a placeholder is gone at the first letter. */}

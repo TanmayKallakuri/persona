@@ -1,18 +1,16 @@
-/** The user's own logins, from the password file they exported (step CI). The file is read
- * here, on the phone, by this code. The file is what brings the sites: each is the domain a
- * login was saved for. Only a login the user picks leaves the phone, and only to sign Persona
- * in to its site. The rest of the file is counted and forgotten. */
+/** The user's own logins, from the password file they exported (steps CI and CK). The file is
+ * read here, on the phone, by this code. The file is what brings the sites: each is the domain
+ * a login was saved for. Its logins then go to the backend, which stores them encrypted. No
+ * password is kept on the phone. */
 
 /** `address`: the page the login was saved on, without what stands behind its path. Null:
  * the file has no https address for it. */
 export type Login = { username: string; password: string; address: string | null };
-/** `host`: where the login was saved, as the file names it. */
-export type FoundLogin = Login & { host: string };
 /** `site`: a domain, such as hulu.com. */
-export type FoundSite = { site: string; logins: FoundLogin[] };
-/** `others`: how many logins in the file are for nothing a browser can sign in to with them. */
+export type FoundSite = { site: string; logins: Login[] };
+/** `others`: how many rows of the file are no login a browser can sign in to a site with: an
+ * app's, one with no username, or one of an account that is connected on its own page. */
 export type FromFile = { found: FoundSite[]; others: number };
-export type Chosen = { site: string; login: Login };
 
 const MAX_FILE = 5_000_000; // letters: thousands of logins stay far below it
 const MAX_FIELD = 300; // what the backend takes
@@ -77,7 +75,7 @@ function placeOf(saved: string): { host: string; address: string | null } | null
   }
 }
 
-const usable = (value: string) => value.length > 0 && value.length <= MAX_FIELD;
+const usable = (value: string) => value.length > 0 && value.length <= MAX_FIELD && !value.includes('\0');
 
 /** The logins in a password file, by the site each was saved for. Null: it is no password
  * file. Every browser and password manager names the three columns in its own way: "url",
@@ -88,57 +86,20 @@ export function loginsFrom(text: string): FromFile | null {
   const names = (head ?? []).map((name) => name.trim().toLowerCase().replace(/^login_/, '').replace(/^uri$/, 'url'));
   const [url, username, password] = ['url', 'username', 'password'].map((name) => names.indexOf(name));
   if (url < 0 || username < 0 || password < 0) return null;
-  const found = new Map<string, FoundLogin[]>();
+  const found = new Map<string, Login[]>();
   let others = 0;
   for (const row of rows) {
+    if (row.every((field) => field === '')) continue;
     const login = { username: row[username] ?? '', password: row[password] ?? '' };
-    if (!usable(login.username) || !usable(login.password)) continue;
     const place = placeOf(row[url] ?? '');
     const site = place && siteOf(place.host);
-    if (!place || !site) {
+    if (!place || !site || !usable(login.username) || !usable(login.password)) {
       others += 1;
       continue;
     }
     const logins = found.get(site) ?? [];
-    if (!logins.some((seen) => seen.username === login.username && seen.password === login.password)) logins.push({ ...login, ...place });
+    if (!logins.some((seen) => seen.username === login.username && seen.password === login.password)) logins.push({ ...login, address: place.address });
     found.set(site, logins);
   }
   return { found: [...found].map(([site, logins]) => ({ site, logins })), others };
-}
-
-/** What keeps one encrypted value on the phone: see sessionStore.ts. */
-export type Store = {
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-  removeItem(key: string): Promise<void>;
-};
-
-/** The logins the user picked, kept on this phone so that the file is needed once: "Sign in
- * again" uses them. They are encrypted like the session, and go with "Delete everything". */
-export type KeptLogins = {
-  get(site: string): Promise<Login | null>;
-  keep(chosen: Chosen[]): Promise<void>;
-  forget(): Promise<void>;
-};
-
-const KEPT = 'persona.logins';
-
-export function makeKeptLogins(store: Store): KeptLogins {
-  async function all(): Promise<Record<string, Login>> {
-    const kept: unknown = JSON.parse((await store.getItem(KEPT)) ?? '{}');
-    return typeof kept === 'object' && kept !== null ? (kept as Record<string, Login>) : {};
-  }
-  return {
-    async get(site) {
-      // A phone that cannot read them now holds none: the user signs in on the site's page.
-      const kept = await all().catch(() => ({}) as Record<string, Login>);
-      return kept[site] ?? null;
-    },
-    async keep(chosen) {
-      const kept = await all().catch(() => ({}) as Record<string, Login>);
-      for (const { site, login: { username, password, address } } of chosen) kept[site] = { username, password, address };
-      await store.setItem(KEPT, JSON.stringify(kept));
-    },
-    forget: () => store.removeItem(KEPT),
-  };
 }

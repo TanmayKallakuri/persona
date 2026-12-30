@@ -37,7 +37,7 @@ test('the delete card says what is deleted now and what is removed later', async
   await render(<Account door={door} auth={auth} onDeleted={deleted} onSessionEnded={ended} />);
   expect(
     screen.getByText(
-      'This deletes your account and everything Persona learned about you, and the logins you imported from this phone. ' +
+      'This deletes your account and everything Persona learned about you, and the logins you imported. ' +
         'The sign-ins it keeps for your sites are removed later. It cannot be undone.',
     ),
   ).toBeOnTheScreen();

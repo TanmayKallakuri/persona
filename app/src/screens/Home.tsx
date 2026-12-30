@@ -3,11 +3,11 @@ import { AccessibilityInfo, ActivityIndicator, RefreshControl, ScrollView, Style
 
 import { DoorError, signinCodeOf, type Door, type Site, type State } from '../door';
 import type { GoogleOutcome } from '../google';
-import type { Chosen, KeptLogins } from '../logins';
+import type { FoundSite } from '../logins';
 import { Orb } from '../Orb';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, FadeIn, Group, Icon, Problem, Row, useBar, Waiting, type IconName } from '../ui';
-import { canSignIn, Import } from './Import';
+import { Import, type Chosen } from './Import';
 import {
   bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
@@ -19,7 +19,7 @@ const WATCH_MS = 30_000; // how often the state is read again while a dream runs
 // and the user has three minutes to give it.
 const SIGNIN_WATCH_MS = 5_000;
 
-export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, connectGithub, signInOnSite, pickPasswords, logins }: {
+export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectBank, connectGithub, signInOnSite, pickPasswords }: {
   door: Door;
   onSessionEnded: () => void;
   /** Told each time a dream is seen running. The chat comes with it. */
@@ -37,8 +37,6 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   signInOnSite?: (site: string) => Promise<State>;
   /** The phone's file picker, for the password file the user exported. Gives its text. */
   pickPasswords?: () => Promise<string | null>;
-  /** The logins the user picked from that file, kept on this phone. */
-  logins?: KeptLogins;
 }) {
   const [state, setState] = useState<State | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -122,10 +120,12 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
     AccessibilityInfo.announceForAccessibilityWithOptions('Dreaming', { queue: true });
   }, [dreaming]);
 
-  // Somebody else is at work, a dream or a sign-in, and the screen shows what the backend
+  // Somebody else is at work, a dream, a sign-in or the model, and the screen shows what the backend
   // last said. It is asked again every so often, so the user does not have to pull.
   const signing = state !== null && signingIn(state.sites);
-  const watching = dreaming || signing;
+  // The model is looking through the sites of the password file.
+  const sorting = state?.stored !== undefined && state.stored.waiting > 0 && !state.stored.givenUp;
+  const watching = dreaming || signing || sorting;
   useEffect(() => {
     if (!watching) return;
     // While a dream runs the screen is the dream and shows no code box: the slow watch.
@@ -136,23 +136,38 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const pull = () => void run('refresh', () => door.state());
   const connect = (site: Site) =>
     void run(site.site, async () => {
-      // With a login the user imported, code signs in with it. Without one they do it themselves.
-      const login = logins ? await logins.get(site.site) : null;
-      await (login ? door.signinLogin(site.site, login) : door.connect(site.site));
+      // With a stored login, code signs in with it. Without one they do it themselves.
+      await door.connect(site.site);
       setAsked([site.site]);
       setOpened(null);
       return door.state();
     });
-  // The logins picked from the password file: kept on this phone, and each site is asked for
-  // its sign-in. One the backend refuses does not hold up the others, and is said after them.
+  // The file is stored before anything else is done with it. What can be picked of it comes
+  // later, from what is stored.
+  const store = async (found: FoundSite[]) => {
+    const leftOut = await door.putLogins(found);
+    await run('import', () => door.state());
+    return leftOut;
+  };
+  const sortAgain = () =>
+    void run('sort', async () => {
+      await door.sortAgain();
+      return door.state();
+    });
+  const forget = (site?: string) =>
+    void run('forget', async () => {
+      await door.forgetLogins(site);
+      return door.state();
+    });
+  // Each picked site is asked for its sign-in with its stored login. One the backend refuses
+  // does not hold up the others, and is said after them.
   const importLogins = (chosen: Chosen[]) =>
     void run('import', async () => {
-      await logins?.keep(chosen);
       const going: string[] = [];
       let refused: unknown = null;
-      for (const { site, login } of chosen.filter((one) => canSignIn(state?.sites ?? [], one.site))) {
+      for (const { site, login } of chosen) {
         try {
-          await door.signinLogin(site, login);
+          await door.signinSaved(login);
           going.push(site);
         } catch (error) {
           refused ??= error;
@@ -460,15 +475,19 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
 
         <Text accessibilityRole="header" style={styles.section}>Your Sites</Text>
         {signInOnSite && coming.length > 0 ? <Text style={styles.dim}>{pageComingLine(coming)}</Text> : null}
-        {pickPasswords && logins ? (
+        {pickPasswords && state.stored ? (
           <Import
+            stored={state.stored}
             sites={state.sites}
             google={state.google.status === 'connected'}
-            busy={busy === 'import'}
+            busy={busy === 'import' || busy === 'sort' || busy === 'forget' ? busy : null}
             disabled={busy !== null}
             pick={pickPasswords}
-            sort={door.sortSites}
+            store={store}
+            picks={door.logins}
             onSignIn={importLogins}
+            onSortAgain={sortAgain}
+            onForget={forget}
           />
         ) : null}
         {state.sites.length === 0 ? (

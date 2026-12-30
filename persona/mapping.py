@@ -14,7 +14,6 @@ from persona.guards import host_of
 from persona.models import Models
 from persona.runner import WorkerRun, run_worker
 from persona.site_record import stamp_site_record, validate_site_record
-from persona.site_sort import is_domain
 from persona.spend import SpendGuard
 
 # The practice sites. Their logins are test accounts a machine holds.
@@ -25,10 +24,13 @@ SITES = {
 }
 
 
+_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
+
+
 def own_site(site: str) -> bool:
     """Whether the key is that of a site out of a person's password file: a domain. Such a
     site is on no list. It is there because somebody imported a login for it (step CI)."""
-    return site not in SITES and is_domain(site)
+    return site not in SITES and len(site) <= 60 and _DOMAIN.fullmatch(site) is not None
 
 
 ROLE = "site_mapper"

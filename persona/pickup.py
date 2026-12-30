@@ -3,6 +3,7 @@
 A pickup asks the dream endpoint for one piece of work at a time. The database marks a
 piece as taken when it hands it out and never hands it out again. For each piece the
 pickup runs the script a founder would run by hand, in a process of its own:
+scripts/sort_sites.py for a password file whose sites the model has not looked at yet,
 scripts/welcome.py for a sign-in and scripts/dream.py for a dream.
 
 After a dream the pickup starts the reads for that dream's user itself (step AJ), each
@@ -47,24 +48,29 @@ from persona.mapping import own_site
 
 SCRIPTS = REPO_ROOT / "scripts"
 
-# A sign-in is a few page loads, seven minutes for the person where the site wants them, and
-# four for finding the pages of their history. The database closes a claimed sign-in with no
-# outcome after 15 minutes, so this stays below that.
-WELCOME_SECONDS = 13 * 60 + 45
-# A job runs for 20 minutes at most and a dream has 50 jobs at most.
-DREAM_SECONDS = 3 * 60 * 60
+# None of these is there to hurry the model (a founder's word of 30 December 2026): each ends
+# a script that hangs.
+# A call for 25 sites at a time, and three tries for those that got no answer.
+SORT_SECONDS = 60 * 60
+# A sign-in is a few page loads, the model's steps where the form is not a plain one, seven
+# minutes for the person where the site wants them, and the search for the pages of their
+# history. The database closes a started sign-in with no outcome after 60 minutes, so this
+# stays below that.
+WELCOME_SECONDS = 55 * 60
+# A job runs for 50 minutes at most and a dream has 50 jobs at most.
+DREAM_SECONDS = 6 * 60 * 60
 # What the pickup runs after a dream, for the dream's user, in this order: the name the
 # database knows the read by, the name the pickup's lines use, the script, the arguments
 # after --user, and the deadline in seconds. With the
-# dream and each script's stop, one start stays below the four hours the host gives it
-# (deploy/modal_app.py): 180 + 5 + 25 + 5 + 3 + 15 minutes, and at most a minute to stop each.
+# dream and each script's stop, one start stays below the ten hours the host gives it
+# (deploy/modal_app.py): 360 + 5 + 60 + 5 + 3 + 120 minutes, and at most a minute to stop each.
 TRAITS_TZ = "America/Los_Angeles"  # the zone a founder gave scripts/traits.py by hand
 READS = (
     ("calendar", "calendar read", "read_google_calendar.py", (), 5 * 60),
-    ("mail", "mail read", "read_mail.py", (), 25 * 60),
+    ("mail", "mail read", "read_mail.py", (), 60 * 60),
     ("bank", "bank read", "sync_plaid.py", (), 5 * 60),
     ("github", "GitHub read", "read_github.py", (), 3 * 60),
-    ("traits", "traits run", "traits.py", ("--tz", TRAITS_TZ), 15 * 60),
+    ("traits", "traits run", "traits.py", ("--tz", TRAITS_TZ), 2 * 60 * 60),
 )
 # How often a running read's pickup asks whether the read is still wanted. A skip stops
 # a read within this long, and the stop itself takes GRACE_SECONDS at most.
@@ -100,6 +106,8 @@ def command_for(work: dict, python: str = sys.executable) -> list[str] | None:
     user = _uuid(work["user_id"])
     if user is None:
         return None
+    if work["kind"] == "sort":
+        return [python, str(SCRIPTS / "sort_sites.py"), "--user", user]
     if work["kind"] == "welcome":
         if not _SITE.fullmatch(work["site"]):
             return None
@@ -382,7 +390,7 @@ def run_pickup(
             out(f"Took a {kind} that holds a value no script takes. It is not run.")
             not_well += 1
             continue
-        seconds = WELCOME_SECONDS if kind == "welcome" else DREAM_SECONDS
+        seconds = {"sort": SORT_SECONDS, "welcome": WELCOME_SECONDS}.get(kind, DREAM_SECONDS)
         out(f"Took a {kind}.")
         try:
             code = run(command, child_environment(environ, work), seconds)

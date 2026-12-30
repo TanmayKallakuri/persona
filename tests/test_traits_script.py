@@ -8,7 +8,6 @@ import io
 import json
 import tempfile
 import unittest
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -175,11 +174,8 @@ class ScriptCase(unittest.TestCase):
         self.joining: list[tuple] = []
         self.roles: list[tuple] = []
         self.caps: list[float] = []
-        self.limits: set[int] = set()  # the seconds a label call was given
-        self.join_limits: set[int] = set()
 
-        def caller(seconds, model_id, messages, schema, schema_name):
-            (self.join_limits if schema_name == JOIN_SCHEMA_NAME else self.limits).add(seconds)
+        def caller(model_id, messages, schema, schema_name):
             if schema_name == JOIN_SCHEMA_NAME:
                 self.joining.append((model_id, messages))
                 content = interests if isinstance(interests, (str, BaseException)) else json.dumps({"interests": list(interests)})
@@ -205,7 +201,7 @@ class ScriptCase(unittest.TestCase):
         with (
             mock.patch.object(script, "load_config", lambda: config),
             mock.patch.object(script, "load_models", lambda: Models(self.roles)),
-            mock.patch.object(script, "caller_for", lambda provider, config, seconds: partial(caller, seconds)),
+            mock.patch.object(script, "caller_for", lambda provider, config: caller),
             mock.patch.object(script, "PersonaStore", lambda url, token: store),
             mock.patch.object(script, "SpendGuard", guard),
             contextlib.redirect_stdout(out),
@@ -556,21 +552,10 @@ class TraitsScriptTest(ScriptCase):
         ((_, messages),) = self.asked
         self.assertEqual(messages[1], {"role": "system", "content": SUBJECTS_MESSAGE + "desk lamps; garden hoses"})
 
-    def test_a_call_has_longer_than_a_workers_call_and_three_fit_in_the_time_of_the_read(self):
-        # The first dream on Kimi, 27 December 2026: 40 items were not labelled within 75 seconds.
-        self.run_script(FakeStore())
-        (limit,) = self.limits
-        self.assertGreater(limit, MODEL_CALL_TIMEOUT_SECONDS)
+    def test_ten_calls_that_all_hang_fit_in_the_time_of_the_read(self):
+        # No call here is hurried: each has the one limit every call of the model has.
         (seconds,) = [seconds for name, _, _, _, seconds in READS if name == "traits"]
-        self.assertLess(3 * limit, seconds)
-
-    def test_the_joining_call_has_longer_and_fits_beside_two_label_calls_at_their_limit(self):
-        # The first read of a calendar brings many more subjects than any run before it.
-        self.run_script(FakeStore(searches=[*many(3), {**many(1, words="desk")[0], "id": "id-9"}]))
-        (limit,), (joining,) = self.limits, self.join_limits
-        self.assertGreater(joining, limit)
-        (seconds,) = [seconds for name, _, _, _, seconds in READS if name == "traits"]
-        self.assertLess(2 * limit + joining, seconds)
+        self.assertLess(10 * MODEL_CALL_TIMEOUT_SECONDS, seconds)
 
     def test_a_failed_third_chunk_leaves_two_labels_calls_made_and_no_publish(self):
         for failure, label_code in (

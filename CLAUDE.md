@@ -3,9 +3,8 @@
    `*.csv` stay git-ignored. One code is stored: the sign-in code a user types into the app
    for a site that asked for one is kept in `signin_codes`, the code alone, until the
    welcome takes it. It is wiped as it is handed out, and is never handed out more than
-   five minutes after the site asked. One login is held the same way: the one a user hands
-   over from their password file for a sign-in they asked for is kept in the Vault until the
-   welcome takes it, once (rule 10).
+   five minutes after the site asked. The logins of a user's password file are stored in the
+   Vault and nowhere else, until the user takes them out (rule 10).
 2. The browsing agent is read-only: it navigates and reads. It never buys, cancels, edits or submits.
 3. No stealth mode, proxies, fingerprint spoofing or CAPTCHA solving. A block is logged and the
    run stops. Persona does not pass itself off as a person: a dream waits 7 seconds between
@@ -26,8 +25,8 @@
    Never turn off TLS verification and never add a certificate to a trust store. If a
    connection fails with a certificate or proxy error, stop and report it.
 10. Sign-in is done only by the welcome (`scripts/welcome.py`), by code in the main
-    process, with no worker and no gateway, and no model but for the mailed code below. A
-    dream never signs in. A password is typed only on the host of the sign-in address saved
+    process, with no worker and no gateway, and no model but for the mailed code and the
+    steering below. A dream never signs in. A password is typed only on the host of the sign-in address saved
     with the login, and one from a person's password file only on the domain it was saved
     for. It is never printed, logged, stored, put in an error or passed to a model. Coding
     agents never run `scripts/set_login.py`, never pipe input into it, never open a file of
@@ -54,13 +53,24 @@
     dream gets the pages found for that one connection and the hosts they needed, and no
     others (rule 11).
     The welcome opens the page the login was saved on, or the site's front door, in its
-    browser, and follows the site's own "Sign in" by code. When the person handed over their
-    login for this sign-in (`app_signin_login`), code types it into the site's form: once,
-    only on that domain, and never where the page leaves a doubt about its form. When the
-    site then asks for a code and mails it, code types and sends that too, once. It then
-    opens the address that asked for the sign-in in a tab of its own. When that asks for
-    none any more, the person is signed in and that is all. In every other case, and with no
-    login handed over, it is the person's turn: Kernel gives an address at which that
+    browser, and follows the site's own "Sign in" by code. When a login of the person's
+    password file is tied to this sign-in (`app_signin_saved`), code types it into the site's
+    form: once, only on that domain, and never where the page leaves a doubt about its form.
+    When the site then asks for a code and mails it, code types and sends that too, once. It
+    then opens the address that asked for the sign-in in a tab of its own. When that asks for
+    none any more, the person is signed in and that is all.
+    Wherever that stops, the model goes on with the sign-in (`persona/steer_signin.py`; a
+    founder's word of 30 December 2026: the sign-in program does not say no to it). It says
+    what to press, which fields take the login and which one takes a mailed code, and code
+    does it without weighing it again. It answers with ids. It is told the names of the
+    page's headings, fields, buttons and links, with the username and the password blanked
+    out where the page shows them, and never what stands in a field: rule 5 stands. No id
+    stands for these, so it cannot ask for them: anything on a page that is not on the site's
+    own domain, the password in a field that would show it or a second time in one sign-in,
+    a puzzle that asks for proof of being human, and a control that buys, pays, cancels,
+    deletes, signs out, opens an account or resets a password. A press that leads to another
+    site is taken back. A 403 or a 429 ends the sign-in.
+    In every other case, and with no login tied to it, it is the person's turn: Kernel gives an address at which that
     browser can be used for a few minutes, and the app opens that address for the signed-in
     user whose connection it is. The person signs in there by their own hand, and what the
     site asks of them, a code or a puzzle among it, is theirs to answer. The welcome waits,
@@ -76,20 +86,23 @@
     the account, by code, from a page on the site's own host, with no request sent. It is
     the one read made without rule 12's page block. The name is never printed, logged,
     put in an error or passed to a model, and a value of the login is never kept as one.
-    The password file is read on the person's phone, by the app's code. The names of the
-    sites in it are sent to the model (rule 21), which says which of them can hold a history
-    worth reading, and never a username, a password or an address. The person sees the
-    answer and picks. Only a login the person ticked leaves the phone, over the signed-in
-    connection, for one sign-in of their own. The backend keeps it in the Vault, hands it to
-    the welcome of that sign-in once, wipes it as it does, and wipes one that was not taken
-    when the sign-in has ended or six hours have gone by. The ticked logins are also kept on
-    the phone, encrypted with a key in its keychain, for the next sign-in the person asks
-    for, and go with "Delete everything". The rest of the file is counted and forgotten.
+    The password file is read on the person's phone, by the app's code, and stored first,
+    before a model is asked anything (`app_logins_put`; a founder's word of 30 December 2026).
+    All its logins for a website are stored, those of banks among them. The username, the
+    password and the address are in the Vault alone. Our tables (`saved_sites`,
+    `saved_logins`) hold the site, a digest and the Vault's id, and no role is given a right
+    to read them. No password is kept on the phone. Then a pickup shows the model the names
+    of the stored sites (`scripts/sort_sites.py`, rule 21), and never a username, a password
+    or an address. The model says which of them can hold a history worth reading. The person
+    sees the answer, with the usernames, and picks. A login is handed out only for a site the
+    model did not put aside, only to the welcome of a sign-in the person asked for with it,
+    and once for each. It stays for the next one, until the person takes it out with a tap
+    (`app_logins_forget`) or deletes everything: the Vault's entry goes with its row.
     Google, YouTube and GitHub are never among them: the app leaves them out and the backend
-    refuses them (rules 18 and 22). Only a user who has connected Google may hand over a
-    login: an account of the app is made without a name, and nobody may use Persona to try
-    logins that are not theirs. Banks, mail, health and the like are left out by the model
-    and by nothing else, so the person's own tick is what stands behind it (rule 19).
+    refuses them (rules 18 and 22). Only a user who has connected Google may store a login:
+    an account of the app is made without a name, and nobody may use Persona to try logins
+    that are not theirs. Banks, mail, health and the like are put aside by the model and by
+    nothing else, so the person's own tick is what stands behind it (rule 19).
     On a site a founder set up by hand that is not a practice site, a login a machine holds
     is one person's own account: a welcome starts there, and a dream reads there, only for
     the user `site_login_owners` names for the site. Only a founder writes that table and
@@ -132,23 +145,25 @@
     does not take is not followed by a second. The user asks for a new sign-in from the
     app, with a tap on that site: that is one new pass, by the welcome, into the same
     profile. On a site out of the person's password file, a sign-in that did not end signed
-    in may be asked for again by that person from the app, unless the site is stopped. A login they handed over is typed once
-    for each time they ask, and never again by itself.
-16. The phone app reaches the backend only as the signed-in user, through the fifteen `app_`
+    in may be asked for again by that person from the app, unless the site is stopped. A stored
+    login is typed once for each time they ask, and never again by itself.
+16. The phone app reaches the backend only as the signed-in user, through the nineteen `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app
     only whether it was taken. The eleventh, `app_signin_view`, hands the user the
     address of a site's sign-in page that waits for them, and the twelfth,
-    `app_signin_done`, takes their word that they are back from it. The fifteenth,
-    `app_signin_login`, takes the user's own login for one sign-in (rule 10) and makes the
-    site known when nobody had imported a login for it, and no function gives a login back
-    to the app. It never holds the ingest token, and neither an
+    `app_signin_done`, takes their word that they are back from it. Five are for the user's
+    password file (rule 10): `app_logins_put` stores its logins, `app_logins` tells the sites
+    and the usernames, `app_logins_forget` takes logins out, `app_logins_sort` has the model
+    look again at the sites it gave no answer for, and `app_signin_saved` asks for a sign-in
+    with a stored login and makes the site known when nobody had. No function gives a password
+    back to the app. It never holds the ingest token, and neither an
     `app_` function nor the chat takes a user id from its caller. A signed-in user is
     given no direct read of any table. A test account is one a founder named in
     `test_users`: only it starts a dream more than once a day, and only it may end its
     own open dream (`app_skip_dream`). A row is added there only on a founder's word.
 17. In `app/`, the backend is called in one place, through `src/door.ts`, and only the
-    fifteen `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
+    nineteen `app_` functions, the `chat` function and Supabase Auth are used. No key, token, password, user id or
     Kernel profile name is written into the app's code: the address and the publishable
     key come from `app/.env`, which stays git-ignored. A backend message is never shown
     to the user. A password from the person's file is never shown on the screen, printed or
@@ -219,10 +234,7 @@
     so the persona can show that one word as a brand. The note's text is then stored
     twice: in `chat_notes` and in the payload of its event.
     The app is told how many notes were kept and never their words. The chat signs in
-    nowhere, opens no page and reads no account. The same function takes the names of the
-    sites in a password file and hands back the model's sorting of them (rule 10), from a
-    user who has connected Google, within the chat's daily cap. The names are domains and
-    nothing else, and they are not stored, printed or logged.
+    nowhere, opens no page and reads no account.
     With each message the `chat` function hands the model what Persona holds on the
     person: how far the newest dream is, as times and counts, and the person's traits (a
     founder's word of 18 December 2026). It is read by `chat_context`, for the user
@@ -232,15 +244,20 @@
     only in an answer of the chat.
 21. One model does every model job: the one `model` names in `models.toml`, Kimi K3.1 Pro on
     Tinfoil (a founder's word of 26 December 2026). It is the site mapper, the extractor,
-    the trait maker and the chat's model. There is no router and no fallback to another
+    the trait maker and the chat's model. It has the time and the tokens it needs (a founder's
+    word of 30 December 2026): a call ends after ten minutes, only so that a connection that
+    hangs does. Two are shorter: the chat's answer, because the host and the backend end a
+    request after 150 seconds, and the read of a mailed code, because the code lapses. The
+    daily caps of rule 4 stand. There is no router and no fallback to another
     model. It has to be on a private provider. Rule 5 stands: no password is among what it
     is given, and no verification code but a mailed sign-in code. It picks among eligible
     Dream jobs and directs the signed-in Kernel reader using page signals and approved
     action IDs. The navigation prompt never includes raw browser state. Code enforces the
-    read-only limits. On a site out of a person's password file it also finds the history
+    read-only limits. It goes on with a sign-in where code stops (rule 10). On a site out of a person's password file it also finds the history
     pages. It is told the site's name and shown link names, paths, headings and counts of
     signed-in pages, never their text (only the extractor gets that), and picks one id among
-    links code allows on that site's domain. No founder approves those addresses or hosts
+    links code allows on that site's domain. It sorts the sites of a stored password file by
+    their domains (`persona/site_sort.py`): the domains are not printed or logged. No founder approves those addresses or hosts
     beforehand. The key is `TINFOIL_API_KEY`, kept like every other key (rule 1).
 22. GitHub is connected only on GitHub's own sign-in page. Persona never sees or types a
     GitHub password, and no browser of the pipeline signs in to GitHub. No scope is asked

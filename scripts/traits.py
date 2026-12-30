@@ -43,13 +43,6 @@ from persona.traits import (
 # The kinds of item that are counted apart, each with its source as the printed lines name it.
 OTHER_SOURCES = {"calendar": "the calendar", "github": "GitHub"}
 STORED_AT_ONCE = 200  # how many labels the backend takes in one call
-# How long one call may take. A reply holds a label for each of up to 40 items, and no worker
-# waits for it. Three such calls fit in the time the pickup gives this script.
-CALL_SECONDS = 240
-# How long the one joining call may take. After a first read of a calendar it is sent several
-# times the subjects of any run before. Two label calls at their limit fit beside it, and a
-# chunk's labels are stored at once, so a run that is stopped is taken up where it was.
-JOIN_SECONDS = 410
 
 
 def uuid_text(value: str) -> str:
@@ -188,8 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         models = load_models()
         model = models.model_for(ROLE)
         provider = models.provider_for(ROLE)
-        caller = caller_for(provider, config, CALL_SECONDS)
-        joiner = caller_for(provider, config, JOIN_SECONDS)
+        caller = caller_for(provider, config)
     except ModelsError as error:
         print(f"Models error: {error}", file=sys.stderr)
         return 1
@@ -271,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         labels, version, call = join(
             store, args.user, args.tz, maker, items, labels,
-            lambda known: join_subjects(guard, model, joiner, in_use, known),
+            lambda known: join_subjects(guard, model, caller, in_use, known),
         )  # fmt: skip
         tokens_in += call.tokens_in
         tokens_out += call.tokens_out

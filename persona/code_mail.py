@@ -34,7 +34,9 @@ from persona.models import Model, load_models
 from persona.spend import SpendGuard
 
 ROLE = "extractor"
-MODEL_SECONDS = 30  # how long one model call may take: a person is waiting
+# How long one model call may take. Shorter than any other: the code itself lapses, and the one
+# the person types into the app is not looked at meanwhile.
+MODEL_SECONDS = 120
 MOST_CALLS = 4  # model calls for one sign-in, a failed one included
 NEWEST_LOOKED_AT = 5
 TEXT_CHARS = 4000

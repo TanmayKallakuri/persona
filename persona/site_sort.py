@@ -1,23 +1,26 @@
-"""Step CI: which sites of a person's password file are worth a sign-in.
+"""Which sites of a person's password file are worth a sign-in (steps CI and CK).
 
-The phone reads the file and sends the domains in it, and nothing else of it: no username,
-no password, no address. The model puts each domain in one of three groups. A login leaves
-the phone only for a site the person then ticks, and only sites of the first two groups can
-be ticked. So a bank's login stays on the phone.
+The file is stored before the model is asked anything. A pickup then shows the model the
+domains of the stored sites, some at a time, and nothing else of the file: no username, no
+password, no address. The model puts each domain in one of three groups, and the backend
+keeps what it said. So a call that fails costs only its own sites a second try, and the
+person does not have to wait with the app open.
 
-A domain is told back only when the model put it in one group and no other: one it left out
-or put in two counts as never. The domains are not stored, printed or logged, and are in no
-error.
+Only sites of the first two groups can be ticked by the person, and only for those is a
+login ever handed out. A domain counts only when the model put it in one group and no other:
+one it left out or put in two counts as never. The domains are not printed or logged, and
+are in no error.
 """
 
 from __future__ import annotations
 
 import json
-import re
+from typing import Any, Callable
 
-MAX_SITES = 150
-DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
-MAX_DOMAIN_CHARS = 60
+from persona.dream_store import DreamStore
+from persona.gateway import ModelCaller
+from persona.models import Model
+from persona.spend import SpendCapReached, SpendFileError, SpendGuard
 
 INSTRUCTIONS = """Persona learns what a person likes from their own accounts. The person hands it their password file. Persona then signs in to some of the sites with the person's own login, only reads, and looks for the person's own history there. You are shown the domains of the sites in that file. Put every domain in exactly one of three groups, written as it was given to you.
 
@@ -37,21 +40,6 @@ SCHEMA = {
 }
 
 
-def is_domain(value: object) -> bool:
-    return isinstance(value, str) and len(value) <= MAX_DOMAIN_CHARS and DOMAIN.fullmatch(value) is not None
-
-
-def read_request(raw: bytes) -> list[str] | None:
-    """The domains of a request, 1 to 150 and each once, or None when it is no such request.
-    It never raises."""
-    try:
-        sites = json.loads(raw)["sites"]
-        fits = 1 <= len(sites) <= MAX_SITES and all(map(is_domain, sites)) and len(set(sites)) == len(sites)
-    except Exception:
-        return None
-    return list(sites) if fits and isinstance(sites, list) else None
-
-
 def messages_for(sites: list[str]) -> list[dict]:
     return [{"role": "system", "content": INSTRUCTIONS}, {"role": "user", "content": json.dumps(sites)}]
 
@@ -66,3 +54,42 @@ def read_reply(text: object, sites: list[str]) -> dict[str, list[str]] | None:
     placed = [site for group in groups.values() for site in group]
     sure = {site for site in sites if placed.count(site) == 1}
     return {name: [site for site in groups[name] if site in sure] for name in ("read", "other")}
+
+
+def sort_stored(
+    store: DreamStore, user_id: str, guard: SpendGuard, model: Model, caller: ModelCaller, out: Callable[[str], Any] = print
+) -> int:
+    """Have the model sort the stored sites of a user until none is handed out any more.
+    Returns the exit code: 0 when it has an answer for each. It prints counts only."""
+    waiting: set[str] = set()
+    done = failed = 0
+    shown: list[str] = []
+    groups: dict[str, list[str]] = {"read": [], "other": []}
+    try:
+        guard.check()  # before any site counts as shown
+        while sites := store.saved_sites_sort(user_id, shown, groups["read"], groups["other"]):
+            waiting.update(sites)
+            shown, groups = [], {"read": [], "other": []}
+            made = None
+            try:
+                response = guard.call(model, lambda: caller(model.id, messages_for(sites), SCHEMA, SCHEMA_NAME))
+                made = read_reply(response.choices[0].message.content, sites)
+            except (SpendCapReached, SpendFileError):
+                raise
+            except Exception:
+                pass  # no answer, or one with no text. Its error may quote the provider
+            if made is None:
+                failed += 1
+                continue
+            shown, groups = sites, made
+            waiting.difference_update(sites)
+            done += len(sites)
+            out(f"... {done} sites sorted")
+    except SpendCapReached:
+        out("The day's spend cap was reached: the sorting stopped there.")
+        waiting.add("")
+    except SpendFileError:
+        out("The day's spend total could not be read, so the model was not asked.")
+        waiting.add("")
+    out(f"Sites sorted: {done}. Calls with no answer that can be used: {failed}.")
+    return 1 if waiting else 0

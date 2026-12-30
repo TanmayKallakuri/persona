@@ -18,7 +18,7 @@ import httpx
 FINISH_JOB_TRIES = 3
 FINISH_JOB_WAIT_SECONDS = 2.0
 # What a claim hands out, and the fields each kind comes with.
-WORK_FIELDS = {"welcome": ("user_id", "site", "claim"), "dream": ("dream_id", "user_id")}
+WORK_FIELDS = {"sort": ("user_id",), "welcome": ("user_id", "site", "claim"), "dream": ("dream_id", "user_id")}
 
 
 class DreamStoreError(Exception):
@@ -231,9 +231,9 @@ class DreamStore:
         self._object({"op": "signin_code_close", "connection_id": connection_id}, "closed")
 
     def signin_login_take(self, connection_id: str) -> tuple[str, str, str] | None:
-        """The username and password the person handed over for this sign-in, and the address
-        they were saved on or "", or None. The backend wipes them as it hands them out: they
-        are given once. Sent once, and never printed or put in an error."""
+        """The username and password stored for this sign-in, and the address they were saved
+        on or "", or None. The backend hands them out once for each sign-in the person asks
+        for. Sent once, and never printed or put in an error."""
         login = self._object({"op": "signin_login_take", "connection_id": connection_id}, "login")["login"]
         if not isinstance(login, dict):
             return None
@@ -241,6 +241,16 @@ class DreamStore:
         if not isinstance(username, str) or not isinstance(password, str):
             return None
         return username, password, address if isinstance(address, str) else ""
+
+    def saved_sites_sort(self, user_id: str, shown: list[str], read: list[str], other: list[str]) -> list[str]:
+        """Keep what the model made of the sites it was shown, and get the next ones of the
+        user's password file to show it: their domains. None are left when the list is empty.
+        Not sent again by itself: each handing-out counts as one of a site's three tries."""
+        body = {"op": "saved_sites_sort", "user_id": user_id, "shown": shown, "read": read, "other": other}
+        sites = self._object(body, "next")["next"]
+        if not isinstance(sites, list) or not all(isinstance(site, str) for site in sites):
+            raise DreamStoreError(200, "the reply holds no sites that can be used")
+        return sites
 
     def connection_pages_put(self, connection_id: str, pages: list[dict], hosts: list[str]) -> None:
         """Keep what the welcome found on a site out of the person's password file: the pages
@@ -339,9 +349,10 @@ class DreamStore:
 
     def claim(self, signin_sites: list[str]) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
-        is a welcome (user_id, site, and the claim that names this handing-out) or a dream
-        (dream_id, user_id), and the database has marked it as taken. signin_sites are the sites the caller can sign in to: a
-        welcome is handed out for those only. Sent once: a claim whose reply is lost is not
+        is the sorting of a stored password file (user_id), a welcome (user_id, site, and the
+        claim that names this handing-out) or a dream (dream_id, user_id), and the database has
+        marked it as taken. signin_sites are the sites the caller can sign in to: a welcome is
+        handed out for those only. Sent once: a claim whose reply is lost is not
         asked for again, because the work it took would be handed out to nobody a second
         time."""
         work = self._object({"op": "claim", "signin_sites": list(signin_sites)}, "work")["work"]
