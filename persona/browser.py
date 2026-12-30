@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 from kernel import APIError, Kernel, NotFoundError
 from playwright.sync_api import sync_playwright
@@ -44,6 +45,20 @@ class NoKeptSession(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("Kernel holds no kept session for this connection.")
+
+
+def to_blank_page(page, wait: Callable[[float], Any] = time.sleep) -> None:
+    """Send a tab to a blank page. The browser breaks a move off when another one is under way
+    in that tab: one the page itself began, or one of a connection that has just let go. So a
+    move that failed is made again, twice at most. The last failure is raised."""
+    for last in (False, False, True):
+        try:
+            page.goto(BLANK_PAGE)
+            return
+        except Exception:
+            if last:
+                raise
+            wait(1.0)
 
 
 class SessionNotKept(RuntimeError):

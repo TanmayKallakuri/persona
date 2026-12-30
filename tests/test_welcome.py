@@ -85,8 +85,8 @@ def agent_rows() -> list[dict]:
 class FakeTab:
     """The welcome's tab: it records where it is sent, and holds its browser's cookies."""
 
-    def __init__(self, case, moves: bool = True, raises: bool = False) -> None:
-        self.case, self.moves, self.raises = case, moves, raises
+    def __init__(self, case, moves: bool = True, raises: int = 0) -> None:
+        self.case, self.moves, self.raises = case, moves, raises  # raises: how many moves fail
         self.url = LOGIN.check_url  # where a confirmed sign-in leaves the tab
         self.context = SimpleNamespace(pages=[self], new_cdp_session=lambda page: self)
         self.cookies: list[dict] = []
@@ -105,6 +105,7 @@ class FakeTab:
     def goto(self, address):
         self.case.events.append(f"tab sent to {address}")
         if self.raises:
+            self.raises -= 1
             raise RuntimeError(f"made-up failure with {MARKER}")
         if self.moves:
             self.url = address
@@ -529,7 +530,7 @@ class WelcomeTest(WelcomeCase):
     def test_a_session_is_never_saved_with_a_page_of_the_site_open(self):
         for name, tab in (
             ("the tab did not move", FakeTab(self, moves=False)),
-            ("moving the tab raised", FakeTab(self, raises=True)),
+            ("moving the tab raised each time", FakeTab(self, raises=3)),
         ):
             self.setUp()
             tab.case, self.tab = self, tab
@@ -538,6 +539,12 @@ class WelcomeTest(WelcomeCase):
             self.assertEqual(self.kept, [], name)
             self.assertEqual(self.recorded()[0]["outcome"], "session_not_kept", name)
             self.assert_nothing_leaked()
+        # Another move was under way in the tab, and the browser broke this one off.
+        self.setUp()
+        self.tab = FakeTab(self, raises=2)
+        self.assertEqual(self.welcome(), 0)
+        self.assertEqual(self.recorded()[0]["outcome"], SIGNED_IN)
+        self.assertEqual(self.events.count("tab sent to about:blank"), 3)
         # A second tab still on the site counts too.
         self.setUp()
         self.tab.context.pages.append(SimpleNamespace(url=f"https://{SITE_HOST}/"))

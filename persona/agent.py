@@ -40,7 +40,7 @@ from playwright.sync_api import sync_playwright
 
 from persona import extract
 from persona.agent_rules import READ_KINDS, on_site
-from persona.browser import BLANK_PAGE
+from persona.browser import to_blank_page
 from persona.config import Config
 from persona.gateway import ModelCaller, caller_for
 from persona.guards import (
@@ -159,15 +159,15 @@ def _as_shown(value: str) -> str:
 
 
 def leave_site(cdp_url: str) -> None:
-    """Leave one tab, on a blank page. It is asked for before the page block goes: no page of
-    the site is left to write anything."""
+    """Put a blank page into every tab. It is asked for before the page block goes: no page of
+    the site is left to write anything. No tab is closed: which of them the welcome holds is
+    not known here."""
     with sync_playwright() as playwright:
         browser = playwright.chromium.connect_over_cdp(cdp_url)
         try:
-            first, *others = [page for context in browser.contexts for page in context.pages]
-            for page in others:
-                page.close()
-            first.goto(BLANK_PAGE)
+            for page in [page for context in browser.contexts for page in context.pages]:
+                if not page.url.startswith("chrome:"):  # Chrome's own
+                    to_blank_page(page)
         finally:
             browser.close()
 

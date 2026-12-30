@@ -248,12 +248,18 @@ class AgentBrowserTest(MadeUpSite):
 <li>Nov 2, 2026 <a href="/my/orders/A1002">Order A1002</a></li></ul>"""
         self.members["/my/orders/A1001"] = """<h1>Order A1001</h1><p>Order date: Dec 5, 2026</p><table><tr><th>Item</th><th>Qty</th>
 <th>Price</th></tr><tr><td>Blue Kettle</td><td>1</td><td>$30.00</td></tr></table>"""
-        plan = iter(["signed_in", "Purchases", "orders", "Order A1001", "order", "done"])
+        # A press can open a tab of its own, and the agent goes on there. In the end every tab
+        # is left, and none is closed: one of them is the welcome's.
+        self.members["/"] = HOME + """<button onclick="window.open('/offers')">See offers</button>"""
+        plan = iter(["signed_in", "See offers", "home", "Purchases", "orders", "Order A1001", "order", "done"])
 
         def decide(text: str) -> dict:
             step, page = next(plan), text[text.rindex("<browser_state>") :]
             if step in ("orders", "order"):
                 return {"read_page": {"kind": step}}
+            if step == "home":
+                self.assertIn("Not here", page)
+                return {"navigate": {"url": f"{WWW}/", "new_tab": False}}
             if step == "done":
                 self.assertIn("Read as orders: 0 items", text)
                 self.assertIn("Read as order: 1 items", text)
@@ -264,6 +270,8 @@ class AgentBrowserTest(MadeUpSite):
         done = self.visit(None)  # the person has just signed in themselves
         self.assertEqual(done.outcome, SIGNED_IN, done.steps)
         self.assertEqual([page["address"] for page in done.pages], [f"{WWW}/my/orders", f"{WWW}/my/orders/*"])
+        self.assertIn(("GET", f"www.{SITE}/offers"), self.requests)
+        self.assertEqual(self.tabs(), ["about:blank"] * 2)
 
     def refusals(self, page: str, plan: dict[str, dict | None], login=Login(USERNAME, PASSWORD, "", "")) -> list[str | None]:
         """Have each step of a plan asked for on one page, and return the reason codes. A step

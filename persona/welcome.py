@@ -41,7 +41,6 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from persona.browser import (
-    BLANK_PAGE,
     PROFILE_NAME,
     BrowserConnectError,
     BrowserNotRestricted,
@@ -49,6 +48,7 @@ from persona.browser import (
     name_itself,
     open_page,
     signin_browser,
+    to_blank_page,
 )
 from persona.account_name import read_account_name
 from persona.agent import NEEDS_PERSON, Visited
@@ -136,7 +136,7 @@ def left_the_site(
     cookies of every other host are deleted once no page is open to set them again. out is
     told in one fixed word what stood in the way."""
     try:
-        page.goto(BLANK_PAGE)
+        to_blank_page(page, wait)
         if web_page_open(page):
             out("Site not left: a page is open")
             return False

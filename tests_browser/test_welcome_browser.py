@@ -17,7 +17,6 @@ from unittest import mock
 
 from test_agent_browser import CODE, PASSWORD, SITE, TODAY, USERNAME, WWW, MadeUpSite
 
-from persona import welcome
 from persona.agent import visit
 from persona.config import Config
 from persona.dream_store import DreamStore
@@ -48,20 +47,6 @@ class ImportedLoginBrowserTest(MadeUpSite):
 
     def test_a_login_from_the_file_is_all_it_takes(self):
         kept: list[str] = []
-        seen: list = []
-        leave = welcome.left_the_site
-
-        def left(page, wait, **given):
-            """Says what the browser holds when the site could not be left."""
-            done = leave(page, wait, **given)
-            if not done:
-                for look in (lambda: page.goto("about:blank"), lambda: [tab.url for tab in page.context.pages],
-                             lambda: page.context.new_cdp_session(page).send("Network.getAllCookies"), self.tabs):  # fmt: skip
-                    try:
-                        seen.append(str(look())[:600])
-                    except Exception as error:
-                        seen.append(f"{type(error).__name__}: {str(error)[:600]}")
-            return done
 
         @contextlib.contextmanager
         def browser(_key, _hosts, shown=False):
@@ -69,7 +54,6 @@ class ImportedLoginBrowserTest(MadeUpSite):
             yield SimpleNamespace(cdp_url=self.cdp_url, keep=kept.append, show=lambda _: self.fail("the person was asked"))
 
         with (
-            mock.patch.object(welcome, "left_the_site", left),
             mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext(self.cdp_url)) as fresh,
             # As on a site that asks software to name itself: with the page block and before it.
             mock.patch("persona.browser.NAMED_TO", tuple(OWN)),
@@ -81,7 +65,7 @@ class ImportedLoginBrowserTest(MadeUpSite):
                 wait=lambda _: None, mail_code=lambda _host: CODE,
                 agent=partial(visit, CONFIG, self.guard, load_models(), caller=self.model, today=TODAY),
             )  # fmt: skip
-        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps, seen))
+        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps))
 
         # The pages the agent found are what a dream will read, and the hosts are all it may reach.
         (pages,) = [body for body in self.told if body["op"] == "connection_pages_put"]
