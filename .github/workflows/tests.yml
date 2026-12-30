@@ -79,7 +79,7 @@ jobs:
       - name: tests_browser, the person's agent
         run: |
           .venv/Scripts/python -m unittest discover -s tests_browser -p test_agent_browser.py
-          for run in 1 2 3 4 5 6 7 8 9 10; do .venv/Scripts/python -m unittest discover -s tests_browser -p test_welcome_browser.py; done
+          .venv/Scripts/python -m unittest discover -s tests_browser -p test_welcome_browser.py
 
   app:
     name: App (type check, tests)

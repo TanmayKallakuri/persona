@@ -10,7 +10,6 @@ page block and the look at the kept session are the real ones.
 
 import contextlib
 import json
-import time
 import unittest
 from functools import partial
 from types import SimpleNamespace
@@ -50,27 +49,17 @@ class ImportedLoginBrowserTest(MadeUpSite):
     def test_a_login_from_the_file_is_all_it_takes(self):
         kept: list[str] = []
 
-        seen: list = []
         heard: list[str] = []  # the pages the welcome's own connection has heard of
-        before: list[str] = []  # those it knew before it was used again
-        name_itself = welcome.name_itself
+        before: list[str] = []  # those it knew when the visit was over
+        name_itself, to_blank_page = welcome.name_itself, welcome.to_blank_page
 
         def named(page, hosts):
             name_itself(page, hosts)
             page.on("framenavigated", lambda frame: heard.append(frame.url))
 
-        def to_blank_page(page, wait):  # says what Chrome said (the site is made up)
+        def moved(page, wait):
             before.extend(heard)
-            began = time.monotonic()
-            for _ in range(40):
-                try:
-                    page.goto("about:blank")
-                    seen.append((round(time.monotonic() - began, 3), "moved", page.url, self.tabs()))
-                    return
-                except Exception as error:
-                    seen.append((round(time.monotonic() - began, 3), type(error).__name__, str(error)[:400], page.url))
-                    time.sleep(0.05)
-            raise RuntimeError("never moved")
+            to_blank_page(page, wait)
 
         @contextlib.contextmanager
         def browser(_key, _hosts, shown=False):
@@ -79,7 +68,7 @@ class ImportedLoginBrowserTest(MadeUpSite):
 
         with (
             mock.patch.object(welcome, "name_itself", named),
-            mock.patch.object(welcome, "to_blank_page", to_blank_page),
+            mock.patch.object(welcome, "to_blank_page", moved),
             mock.patch("persona.profile_read.kernel_browser", return_value=contextlib.nullcontext(self.cdp_url)) as fresh,
             # As on a site that asks software to name itself: with the page block and before it.
             mock.patch("persona.browser.NAMED_TO", tuple(OWN)),
@@ -91,8 +80,8 @@ class ImportedLoginBrowserTest(MadeUpSite):
                 wait=lambda _: None, mail_code=lambda _host: CODE,
                 agent=partial(visit, CONFIG, self.guard, load_models(), caller=self.model, today=TODAY),
             )  # fmt: skip
-        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps, seen))
-        print("Moves to the blank page:", seen)
+        self.assertEqual((code, kept), (0, [PROFILE]), (self.printed, self.steps))
+        # It was read while the agent worked: what the agent did is not news to it afterwards.
         self.assertIn(f"{WWW}/my/orders", before)
         self.assertEqual(before[-1], "about:blank")
 
