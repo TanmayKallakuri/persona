@@ -11,7 +11,7 @@ import { Import, type Chosen } from './Import';
 import {
   ASK_ME, bankLabel, bankLine, briefLabel, canStartDream, codeLines, codesWanted, connectLabel, DREAM_NEEDS, dreamLines, dreamSteps, errorLine, githubLabel, githubLine, googleLabel, googleLine, needYou, pageComingLine, pageLines, pagesWaiting, signingIn,
   type DreamStep,
-  siteName, statusLine, welcomeLines,
+  siteName, statusLine, tryAgain, welcomeLines,
 } from '../words';
 
 const WATCH_MS = 30_000; // how often the state is read again while a dream runs
@@ -50,6 +50,7 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   const [asked, setAsked] = useState<string[]>([]);
   // Whether a dream that signs in by itself waits for the user when a site needs them.
   const [askMe, setAskMe] = useState(false);
+  const [again, setAgain] = useState(false);
   // The site whose page was opened and closed: the user can say that they are signed in.
   const [opened, setOpened] = useState<string | null>(null);
   const screen = useRef<ScrollViewInstance>(null);
@@ -246,7 +247,12 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
       return now;
     }
   };
-  const startDream = () => void run('dream', () => settled(() => door.startDream(askMe), (now) => now.dream?.status === 'open'));
+  const startDream = () =>
+    void run('dream', async () => {
+      const now = await settled(() => door.startDream(askMe, again), (then) => then.dream?.status === 'open');
+      if (alive.current) setAgain(false); // asked for each time, never kept on
+      return now;
+    });
   const skipDream = () =>
     void run('skip', () => settled(() => door.skipDream(), (now) => now.dream !== null && now.dream.status !== 'open'));
   const google = () =>
@@ -384,7 +390,9 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
   // The sites whose sign-in the user asked for and that is on its way.
   const coming = state.sites.filter((site) => asked.includes(site.site) && signingIn([site]));
   // Whether the next dream has sites of the password file to sign in to first.
-  const signsIn = state.stored !== undefined && state.stored.unsaid < state.stored.saved && (state.stored.next > 0 || sorting);
+  const mine = state.stored !== undefined && state.stored.unsaid < state.stored.saved ? state.stored : undefined;
+  const triesAgain = mine !== undefined && mine.again > 0;
+  const signsIn = mine !== undefined && (mine.next > 0 || sorting || (triesAgain && again));
   const waitForYou = needYou(state.sites);
   const siteRows = (these: Site[]) => (
     <Group>
@@ -445,22 +453,8 @@ export function Home({ door, onSessionEnded, onDreaming, connectGoogle, connectB
           {/* What the last dream did, step by step. */}
           {state.dream ? <Steps steps={dreamSteps(state.dream, state.bank.status === 'connected', state.github?.status === 'connected')} /> : null}
           {/* Asked once, before the start, so that nothing has to be asked after it. */}
-          {signsIn ? (
-            <View style={styles.ask}>
-              <View style={styles.askWords}>
-                <Text style={styles.stepLabel}>{ASK_ME.label}</Text>
-                <Text style={styles.stepDetail}>{askMe ? ASK_ME.on : ASK_ME.off}</Text>
-              </View>
-              <Switch
-                accessibilityLabel={ASK_ME.label}
-                accessibilityHint={askMe ? ASK_ME.on : ASK_ME.off}
-                value={askMe}
-                onValueChange={setAskMe}
-                disabled={busy !== null}
-                trackColor={{ true: colors.good }}
-              />
-            </View>
-          ) : null}
+          {triesAgain ? <Choice words={tryAgain(mine)} value={again} onChange={setAgain} disabled={busy !== null} /> : null}
+          {signsIn ? <Choice words={ASK_ME} value={askMe} onChange={setAskMe} disabled={busy !== null} /> : null}
           <Button
             label="Start dreaming"
             onPress={startDream}
@@ -577,6 +571,28 @@ const STEP_ICONS: Record<DreamStep['state'], { name: IconName; color: string }> 
   failed: { name: 'exclamationmark.circle.fill', color: colors.danger },
   skipped: { name: 'minus.circle.fill', color: colors.dim },
 };
+
+/** A choice made before the start: a switch, and what it means as it stands. */
+function Choice({ words, value, onChange, disabled }: {
+  words: { label: string; on: string; off: string }; value: boolean; onChange: (value: boolean) => void; disabled: boolean;
+}) {
+  return (
+    <View style={styles.ask}>
+      <View style={styles.askWords}>
+        <Text style={styles.stepLabel}>{words.label}</Text>
+        <Text style={styles.stepDetail}>{value ? words.on : words.off}</Text>
+      </View>
+      <Switch
+        accessibilityLabel={words.label}
+        accessibilityHint={value ? words.on : words.off}
+        value={value}
+        onValueChange={onChange}
+        disabled={disabled}
+        trackColor={{ true: colors.good }}
+      />
+    </View>
+  );
+}
 
 /** The steps of a dream: one line each, with a mark for where it stands. Nothing when
  * there is no step to show. */

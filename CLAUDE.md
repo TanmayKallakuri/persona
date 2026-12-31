@@ -108,7 +108,10 @@
     hold the logins of other people. Starting a dream then asks for the sign-ins of the sites
     the model found worth reading (`dream_new_sites`): only with a login the person called
     theirs, only where no sign-in was ever asked for, never on a stopped site, and no more than
-    one dream reads. The dream is handed out when they have ended. The person can also see the
+    one dream reads. With the start the person may also ask for the sites again whose sign-in
+    did not end signed in (`dream_again_sites`): for that one dream, and never for a site that
+    refused the login, is stopped or needs the person. Up to four sign-ins run at the same time,
+    each on a site of its own. The dream is handed out when they have ended. The person can also see the
     sites, with the usernames, and pick by hand. A login is handed out only for a site the
     model did not put aside, only to the welcome of a sign-in the person asked for in one of
     these two ways, and once for each. It stays for the next one, until the person takes it out with a tap
@@ -172,7 +175,8 @@
     profile. On a site out of the person's password file, a sign-in that did not end signed
     in may be asked for again by that person from the app, unless the site is stopped. A stored
     login is typed once for each time they ask, and never again by itself. The start of a dream
-    asks for a site once and only when nobody ever asked for it (rule 10).
+    asks for a site once and only when nobody ever asked for it, or when the person asks with that start for the
+    sites that failed to be tried once more (rule 10).
 16. The phone app reaches the backend only as the signed-in user, through the twenty `app_`
     functions and the `chat` function. The tenth, `app_signin_code`, takes the code a site
     sent the user, for a sign-in of their own that is waiting for it, and tells the app

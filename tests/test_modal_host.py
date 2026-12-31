@@ -169,7 +169,7 @@ class ModalAppTest(unittest.TestCase):
 
         dream = DREAM_SECONDS + sum(seconds for *_, seconds in READS)
         self.assertGreater(constant("TIMEOUT_SECONDS"), max(dream, SORT_SECONDS, WELCOME_SECONDS) + 10 * 60)
-        self.assertIn('"--max", "1"', SOURCE)
+        self.assertIn('"--max", "1", "--at-once", "4"]', SOURCE)
 
     def test_the_welcome_reads_its_login_from_the_secret_and_the_spend_total_is_on_the_volume(self):
         from persona.login_store import LOGINS_FROM

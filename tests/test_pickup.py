@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from dataclasses import replace
@@ -143,6 +144,14 @@ class ClaimTest(unittest.TestCase):
                 store, _ = store_answering((200, json.dumps(reply)))
                 with self.assertRaises(DreamStoreError):
                     store.claim([SITE])
+
+    def test_a_claim_says_that_sign_ins_are_running_only_when_they_are(self):
+        store, bodies = store_answering((200, json.dumps({"work": None})), (200, json.dumps({"work": None})))
+        self.assertIsNone(store.claim([SITE], beside=True))
+        self.assertIsNone(store.claim([SITE], beside=False))
+        self.assertEqual(bodies, [
+            {"op": "claim", "signin_sites": [SITE], "beside": True}, {"op": "claim", "signin_sites": [SITE]},
+        ])  # fmt: skip
 
     def test_a_claim_that_failed_is_not_sent_again(self):
         for status in (0, 500, 503, 400, 401):
@@ -342,6 +351,8 @@ class Endpoint:
     def __init__(self, *queue):
         self.queue = list(queue)
         self.claims: list[list[str]] = []
+        self.beside: list[bool] = []  # whether each claim said that sign-ins run
+        self.knows_rounds = True  # a backend from before step CM does not
         self.fail_at: int | None = None
         # What the endpoint was asked about the reads, and what it answers.
         self.marks: list[tuple] = []
@@ -351,10 +362,13 @@ class Endpoint:
         self.unwanted: set[str] = set()  # reads that are not wanted any more while they run
         self.broken: set[str] = set()  # the calls ("start", "wanted", "end") that get no answer
 
-    def claim(self, signin_sites):
+    def claim(self, signin_sites, beside=False):
         self.claims.append(signin_sites)
+        self.beside.append(beside)
         if self.fail_at == len(self.claims):
             raise DreamStoreError(503, "made-up refusal")
+        if beside and self.knows_rounds and self.queue and self.queue[0]["kind"] == "dream":
+            return None
         return self.queue.pop(0) if self.queue else None
 
     def _asked(self, call: str, *args) -> None:
@@ -797,6 +811,35 @@ class RunScriptTest(unittest.TestCase):
         self.assertIn(signal.SIGTERM, STOP_SIGNALS)
         self.assertIn(signal.SIGHUP, STOP_SIGNALS)
 
+    # The same with a round of two sign-ins, one of which does not listen.
+    ROUND_DRIVER = (
+        "import os, sys; from persona.pickup import interrupt_on_stop_signals, run_pickup, run_script;"
+        "interrupt_on_stop_signals();"
+        "modes = ['parent', 'deaf'];"
+        "work = dict(kind='welcome', user_id=sys.argv[3], site='shop-a', claim=sys.argv[3]);"
+        "store = type('Store', (), {'claim': lambda self, sites, beside=False: work if len(taken) < 2 else None})();"
+        "taken = [];"
+        "run = lambda command, env, seconds: (taken.append(1), run_script("
+        "[sys.executable, '-I', sys.argv[1], sys.argv[2], modes.pop()], dict(os.environ), 600, grace=3))[1];"
+        "run_pickup(store, ['shop-a'], run=run, at_once=2);"
+        "open(os.path.join(sys.argv[2], 'went-on'), 'w').close()"
+    )
+
+    @unittest.skipUnless(os.name == "posix", "signals for a background script are POSIX only")
+    def test_a_pickup_that_is_told_to_end_stops_every_script_of_a_round(self):
+        pickup = subprocess.Popen(
+            [sys.executable, "-c", self.ROUND_DRIVER, str(self.script), str(self.folder), USER],
+            cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )  # fmt: skip
+        self.addCleanup(pickup.kill)
+        self.wait_for("beat-parent", "beat-deaf", "beat-helper")
+        pickup.send_signal(signal.SIGTERM)
+        pickup.send_signal(signal.SIGTERM)
+        said, _ = pickup.communicate(timeout=20)
+        self.assert_all_stopped()
+        self.assertFalse((self.folder / "went-on").exists())
+        self.assertEqual(said, "Took a welcome.\nTook a welcome.\n")  # neither met a deadline
+
     @unittest.skipUnless(os.name == "posix", "signals for a background script are POSIX only")
     def test_a_second_signal_while_the_script_is_being_stopped_does_not_leave_it_behind(self):
         pickup = self.pickup_process("deaf", grace=3)  # deaf: the stop has to wait out the grace and kill
@@ -861,6 +904,110 @@ class RunScriptTest(unittest.TestCase):
             os.chdir(here)
         self.assertEqual(code, 0)
         self.assertEqual(out.read_text(), f"{ROOT}|yes|False|''")
+
+
+class SideBySideTest(PickupTest):
+    """Sign-ins that run at the same time (step CM)."""
+
+    def setUp(self):
+        super().setUp()
+        self.most = 0
+        self.now: list[str] = []
+        self.lock = threading.Lock()
+        self.together = threading.Event()
+        self.ends = threading.Event()
+        self.ends.set()
+
+    def run_script(self, command, env, seconds, wanted=None):
+        name = Path(command[1]).name
+        with self.lock:
+            self.now.append(name)
+            self.most = max(self.most, len(self.now))
+            if len(self.now) == 2:
+                self.together.set()
+        try:
+            if name == "welcome.py":
+                self.together.wait(2)
+                self.ends.wait(5)
+            else:
+                self.assertEqual(self.now, [name])  # a dream has the machine for itself
+            return super().run_script(command, env, seconds, wanted)
+        finally:
+            with self.lock:
+                self.now.remove(name)
+
+    def ran(self) -> list[str]:
+        return [Path(run["command"][1]).name for run in self.runs]
+
+    def test_sign_ins_run_side_by_side_and_a_dream_only_after_the_last(self):
+        endpoint = Endpoint(*[WELCOME] * 5, A_DREAM)
+        self.assertEqual(self.pickup(endpoint, at_once=2), 0)
+        self.assertEqual(self.most, 2)
+        self.assertEqual(self.ran(), ["welcome.py"] * 5 + ["dream.py"])
+        self.assertEqual((endpoint.beside[0], set(endpoint.beside[1:-2])), (False, {True}))
+        self.assertEqual(self.lines[-1], "Pieces of work taken: 6. Not ended well: 0.")
+
+    def test_a_round_is_one_piece_and_leaves_the_dream_to_the_next_look(self):
+        endpoint = Endpoint(*[WELCOME] * 3, A_DREAM)
+        self.assertEqual(self.pickup(endpoint, at_once=4, max_pieces=1), 0)
+        self.assertEqual((self.ran(), endpoint.queue), (["welcome.py"] * 3, [A_DREAM]))
+
+    def test_a_backend_that_does_not_know_of_rounds_hands_out_a_dream_that_waits_for_the_last(self):
+        endpoint = Endpoint(WELCOME, WELCOME, A_DREAM, WELCOME)
+        endpoint.knows_rounds = False
+        self.assertEqual(self.pickup(endpoint, at_once=3, max_pieces=1), 0)
+        self.assertEqual((self.ran(), endpoint.queue), (["welcome.py"] * 2 + ["dream.py"], [WELCOME]))
+
+    def test_one_that_fails_takes_no_other_with_it_and_is_not_run_again(self):
+        self.codes["welcome.py"] = 1
+        endpoint = Endpoint(*[WELCOME] * 3, {**WELCOME, "site": "Not A Site"})
+        self.assertEqual(self.pickup(endpoint, at_once=2), 1)
+        self.assertEqual(len(self.runs), 3)
+        self.assertEqual(self.lines[-1], "Pieces of work taken: 4. Not ended well: 4.")
+        self.codes["welcome.py"] = OSError("made up")
+        self.assertEqual(self.pickup(Endpoint(WELCOME, WELCOME), at_once=2), 1)
+        self.assertIn("The welcome could not be started (OSError). It is not run again.", self.lines)
+
+    def test_a_claim_that_fails_beside_a_sign_in_ends_the_look_after_it(self):
+        endpoint = Endpoint(WELCOME, WELCOME)
+        endpoint.fail_at = 2
+        self.assertEqual(self.pickup(endpoint, at_once=2), 1)
+        self.assertEqual((len(self.runs), len(endpoint.claims)), (1, 2))
+        self.assertEqual(self.lines[-1], "Stopped. The claim is not sent again.")
+
+    def test_a_script_that_cannot_be_stopped_ends_the_pickup_once_the_others_have_ended(self):
+        self.codes["welcome.py"] = StopFailed("made up")
+        endpoint = Endpoint(*[WELCOME] * 4)
+        with self.assertRaises(StopFailed):
+            self.pickup(endpoint, at_once=2)
+        self.assertLessEqual(len(self.runs), 3)
+        self.assertEqual((_Stop.holding, self.now), (False, []))
+
+    def test_after_two_hours_a_round_takes_no_new_sign_in(self):
+        with mock.patch.object(pickup_module, "ROUND_SECONDS", 0):
+            self.assertEqual(self.pickup(Endpoint(*[WELCOME] * 3), at_once=2, max_pieces=1), 0)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_sign_in_that_is_asked_for_while_one_runs_does_not_wait_for_it(self):
+        endpoint = Endpoint(WELCOME)
+        self.ends.clear()
+
+        def ask_later():
+            while len(endpoint.claims) < 3:
+                time.sleep(0.01)
+            endpoint.queue.append(WELCOME)
+            self.together.wait(5)
+            self.ends.set()
+
+        threading.Thread(target=ask_later, daemon=True).start()
+        with mock.patch.object(pickup_module, "ASK_AGAIN_SECONDS", 0.02):
+            self.assertEqual(self.pickup(endpoint, at_once=2), 0)
+        self.assertEqual((len(self.runs), self.most), (2, 2))
+
+
+for _name in dir(PickupTest):  # they have run above, one after another
+    if _name.startswith("test_"):
+        setattr(SideBySideTest, _name, None)
 
 
 class StopSignalTest(unittest.TestCase):
@@ -1300,7 +1447,7 @@ class PickupScriptTest(unittest.TestCase):
     def test_it_makes_stop_signals_interrupt_it_before_it_takes_any_work(self):
         order: list[str] = []
 
-        def pickup(store, signin_sites, max_pieces):
+        def pickup(store, signin_sites, max_pieces, at_once):
             order.append("pickup" if self.signals.called else "pickup before the signals were set")
             return 0
 
@@ -1309,7 +1456,7 @@ class PickupScriptTest(unittest.TestCase):
         self.signals.assert_called_once_with()
 
     def test_a_single_look_that_is_interrupted_ends_with_an_error_and_no_traceback(self):
-        def pickup(store, signin_sites, max_pieces):
+        def pickup(store, signin_sites, max_pieces, at_once):
             raise KeyboardInterrupt
 
         self.assertEqual(self.main([], pickup), 1)
@@ -1317,7 +1464,7 @@ class PickupScriptTest(unittest.TestCase):
     def test_it_runs_once_by_default_with_the_sites_this_machine_can_sign_in_to(self):
         calls: list = []
 
-        def pickup(store, signin_sites, max_pieces):
+        def pickup(store, signin_sites, max_pieces, at_once):
             calls.append((store, signin_sites, max_pieces))
             return 1
 
@@ -1329,7 +1476,7 @@ class PickupScriptTest(unittest.TestCase):
     def test_max_limits_what_one_look_takes(self):
         limits: list[int] = []
 
-        def pickup(store, signin_sites, max_pieces):
+        def pickup(store, signin_sites, max_pieces, at_once):
             limits.append(max_pieces)
             if len(limits) == 3:
                 raise KeyboardInterrupt
@@ -1342,12 +1489,30 @@ class PickupScriptTest(unittest.TestCase):
             with self.subTest(value=value), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 self.main(["--max", value], self.fail)
 
+    def test_at_once_says_how_many_sign_ins_run_side_by_side(self):
+        given: list[int] = []
+
+        def pickup(store, signin_sites, max_pieces, at_once):
+            given.append(at_once)
+            return 0
+
+        with mock.patch.object(self.script, "SHARED", True):
+            for arguments in ([], ["--at-once", "4"]):
+                self.assertEqual(self.main(arguments, pickup), 0)
+            for value in ("0", "many", str(pickup_module.MOST_AT_ONCE + 1)):
+                with self.subTest(value=value), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                    self.main(["--at-once", value], self.fail)
+        self.assertEqual(given, [1, 4])
+        # Without a lock the day's total would lose what two scripts spend at once.
+        with mock.patch.object(self.script, "SHARED", False), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            self.main(["--at-once", "2"], self.fail)
+
     def test_every_keeps_looking_until_it_is_stopped_by_hand_and_asks_for_the_sites_each_time(self):
         looks: list[list[str]] = []
         waits: list[float] = []
         ready = [[], [SITE], [SITE, "other-shop"]]
 
-        def pickup(store, signin_sites, max_pieces):
+        def pickup(store, signin_sites, max_pieces, at_once):
             looks.append(signin_sites)
             return 1  # a look that went badly does not end the watch
 

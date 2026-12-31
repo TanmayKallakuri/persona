@@ -26,8 +26,9 @@ export type Site = { site: string; status: SiteStatus; paused: boolean; codeWant
 /** The user's password file as the backend holds it, as counts: the logins stored, their
  * sites, and how many of those the model has not looked at yet. `givenUp`: it gave no answer
  * for them, and the user may have it look again. `unsaid`: the logins the user has not said
- * whose they are of. `next`: the sites the next dream signs in to by itself. */
-export type Stored = { saved: number; sites: number; waiting: number; givenUp: boolean; unsaid: number; next: number };
+ * whose they are of. `next`: the sites the next dream signs in to by itself. `again`: those that were tried, did
+ * not work, and may be tried once more when the user wants that. */
+export type Stored = { saved: number; sites: number; waiting: number; givenUp: boolean; unsaid: number; next: number; again: number };
 /** A username of the password file, and on how many sites it is. `own`: whether the user said
  * that it is theirs. Null: they did not say yet. */
 export type Username = { username: string; sites: number; own: boolean | null };
@@ -257,10 +258,10 @@ const READ_STATES: readonly string[] = ['waiting', 'running', 'done', 'failed', 
  * does not store one yet: there is nothing to offer. */
 function storedOf(value: unknown): Stored | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { saved, sites, waiting, given_up, unsaid, next } = value as Record<string, unknown>;
+  const { saved, sites, waiting, given_up, unsaid, next, again } = value as Record<string, unknown>;
   return {
     saved: count(saved), sites: count(sites), waiting: Math.min(count(waiting), count(sites)), givenUp: given_up === true,
-    unsaid: Math.min(count(unsaid), count(saved)), next: Math.min(count(next), count(sites)),
+    unsaid: Math.min(count(unsaid), count(saved)), next: Math.min(count(next), count(sites)), again: Math.min(count(again), count(sites)),
   };
 }
 
@@ -393,8 +394,8 @@ export type Door = {
   signinDone(site: string): Promise<void>;
   /** Before it reads, a dream signs in to the sites of the file it was not signed in to yet.
    * `askMe`: when one of them needs the user, wait for them. If not, it goes on, and what
-   * needs them is listed. */
-  startDream(askMe?: boolean): Promise<State>;
+   * needs them is listed. `again`: it also tries the sites once more that did not work. */
+  startDream(askMe?: boolean, again?: boolean): Promise<State>;
   /** End the dream that is running. For a test account only: the backend refuses any other. */
   skipDream(): Promise<State>;
   deleteEverything(): Promise<void>;
@@ -499,8 +500,9 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (!SITE_KEY.test(site)) return;
       await call('app_signin_done', { p_site: site });
     },
-    async startDream(askMe = false) {
-      return parseState(await call('app_start_dream', askMe ? { p_ask_me: true } : undefined));
+    async startDream(askMe = false, again = false) {
+      const wanted = { ...(askMe ? { p_ask_me: true } : {}), ...(again ? { p_again: true } : {}) };
+      return parseState(await call('app_start_dream', askMe || again ? wanted : undefined));
     },
     async skipDream() {
       return parseState(await call('app_skip_dream'));

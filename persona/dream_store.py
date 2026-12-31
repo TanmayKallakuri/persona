@@ -353,15 +353,17 @@ class DreamStore:
         finish_job: marking twice changes nothing."""
         self._object({"op": "mail_read", "user_id": user_id, "maker": maker, "ids": list(ids)}, "marked", tries=FINISH_JOB_TRIES)
 
-    def claim(self, signin_sites: list[str]) -> dict | None:
+    def claim(self, signin_sites: list[str], beside: bool = False) -> dict | None:
         """Take one piece of work the app asked for, or None when nothing waits. The work
         is the sorting of a stored password file (user_id), a welcome (user_id, site, the
         claim that names this handing-out, and alone when nobody is to be waited for) or a dream (dream_id, user_id), and the database has
         marked it as taken. signin_sites are the sites the caller can sign in to: a welcome is
-        handed out for those only. Sent once: a claim whose reply is lost is not
+        handed out for those only. beside says that sign-ins are running: no dream is handed out
+        then. Sent once: a claim whose reply is lost is not
         asked for again, because the work it took would be handed out to nobody a second
         time."""
-        work = self._object({"op": "claim", "signin_sites": list(signin_sites)}, "work")["work"]
+        asked = {"op": "claim", "signin_sites": list(signin_sites), **({"beside": True} if beside else {})}
+        work = self._object(asked, "work")["work"]
         if work is None:
             return None
         if not isinstance(work, dict) or work.get("kind") not in WORK_FIELDS:

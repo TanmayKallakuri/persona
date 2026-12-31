@@ -3,9 +3,10 @@
     modal deploy deploy/modal_app.py
 
 Modal starts `pickup` every two minutes. Each start takes one piece of the work the app
-asked for (the sorting of a password file, a sign-in or a dream), runs it with
-scripts/pickup.py and ends. Only one container runs at a time, so two starts never overlap:
-a start that comes while a dream is being run waits for it.
+asked for (the sorting of a password file, a round of sign-ins or a dream), runs it with
+scripts/pickup.py and ends. In a round up to four sign-ins run side by side. Only one
+container runs at a time, so two starts never overlap: a start that comes while a dream is
+being run waits for it, and one container counts all that is spent.
 
 What the container holds:
 
@@ -136,11 +137,11 @@ image = build_image() if modal.is_local() else modal.Image.debian_slim(python_ve
     max_containers=1,
     timeout=TIMEOUT_SECONDS,
     retries=0,  # nothing is run twice
-    memory=1024,
+    memory=3072,  # four sign-ins at once took 2.3 GB in a rehearsal
 )
 def pickup() -> None:
     try:
-        ended = subprocess.run([sys.executable, f"{HOME}/scripts/pickup.py", "--max", "1"], cwd=HOME)
+        ended = subprocess.run([sys.executable, f"{HOME}/scripts/pickup.py", "--max", "1", "--at-once", "4"], cwd=HOME)
     finally:
         state.commit()  # what this start spent is kept for the next
     if ended.returncode != 0:

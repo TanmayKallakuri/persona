@@ -11,6 +11,7 @@ import openai
 
 from persona.config import Config
 from persona.gateway import (
+    BUSY_WAITS,
     MODEL_CALL_TIMEOUT_SECONDS,
     PROVIDER_CALLERS,
     TOKEN_HEADER,
@@ -20,6 +21,7 @@ from persona.gateway import (
     tinfoil_caller,
 )
 from persona.models import PROVIDERS, ModelsError, build_models
+from persona.runner import WORKER_MODEL_TIMEOUT_SECONDS
 from persona.spend import SpendGuard
 
 MODELS = {
@@ -186,6 +188,25 @@ class TinfoilCallerTest(unittest.TestCase):
         config = Config("dummy-key", "kernel-made-up", "https://backend.invalid/ingest", "token")
         caller_for(PROVIDERS["tinfoil"], config, 240)
         self.assertEqual(FakeTinfoil.built[0].kwargs, {"api_key": "dummy-key", "timeout": 240})
+
+    def test_a_call_the_busy_provider_turned_away_is_asked_again_twice_and_no_other(self):
+        def refused(kind, status):
+            return kind("made up", response=httpx.Response(status, request=httpx.Request("POST", "https://model.invalid")), body=None)
+
+        for seconds, error, asked in (
+            (MODEL_CALL_TIMEOUT_SECONDS, refused(openai.RateLimitError, 429), 3),
+            (MODEL_CALL_TIMEOUT_SECONDS, refused(openai.InternalServerError, 500), 1),
+            (140, refused(openai.RateLimitError, 429), 1),  # a person waits for this one
+        ):
+            with self.subTest(seconds=seconds, error=type(error).__name__), mock.patch("persona.gateway.time.sleep") as sleep:
+                call = tinfoil_caller("dummy-key", seconds)
+                fake = FakeTinfoil.built[-1]
+                fake.error = error
+                with self.assertRaises(type(error)):
+                    call("model-a", [], None, "")
+                self.assertEqual((len(fake.requests), sleep.call_count), (asked, asked - 1))
+        # The waits and the call together end before the worker gives up.
+        self.assertLess(MODEL_CALL_TIMEOUT_SECONDS + sum(BUSY_WAITS), WORKER_MODEL_TIMEOUT_SECONDS)
 
     def test_an_sdk_timeout_comes_out_as_model_call_timeout(self):
         call = tinfoil_caller("dummy-key")

@@ -52,7 +52,7 @@ test('a site has a name people know, or its key with a capital', () => {
   expect(siteName('hulu.com')).toBe('hulu.com');
 });
 
-const told: Stored = { saved: 9, sites: 7, waiting: 0, givenUp: false, unsaid: 0, next: 0 };
+const told: Stored = { saved: 9, sites: 7, waiting: 0, givenUp: false, unsaid: 0, next: 0, again: 0 };
 
 test('the password import says how many sites it signs in to, what more there is, and what it left alone', () => {
   expect([importLabel([]), importLabel(['hulu.com']), importLabel(['hulu.com', 'etsy.com'])]).toEqual([

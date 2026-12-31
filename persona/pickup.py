@@ -24,6 +24,11 @@ A pickup is handed sign-ins for the practice sites it names, the ones this machi
 usable login for, and for every site out of a person's password file: no machine holds a
 login for those (step CI).
 
+Sign-ins may run side by side (step CM): each is on a site, in a browser and in a process of
+its own. A dream never runs beside one. A claim made while sign-ins run says so, and the
+backend then hands out no dream: a dream reads the sites that are signed in when it is handed
+out, so it waits until the last sign-in has ended.
+
 Nothing is tried twice here. When a script fails or is stopped at its deadline, the pickup
 goes on to the next piece, and the database closes what was left open (see pickup_claim in
 supabase/migrations). A script is stopped together with everything it started: its worker
@@ -43,7 +48,10 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Callable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from functools import partial
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from persona.config import REPO_ROOT
 from persona.dream_store import DreamStore, DreamStoreError
@@ -84,6 +92,14 @@ WANTED_SECONDS = 10
 UNWANTED = -4096
 # One run takes this many pieces at most, so a run always ends.
 MAX_PIECES = 50
+# What may run side by side: neither reads a site with a session that was kept.
+SIDE_BY_SIDE = ("sort", "welcome")
+MOST_AT_ONCE = 8  # Browser Use gives a project ten browsers at once
+# A round takes no new sign-in after this long, so that one start ends within the ten hours
+# the host gives it.
+ROUND_SECONDS = 2 * 60 * 60
+# How often a round with a free place asks whether another sign-in waits.
+ASK_AGAIN_SECONDS = 20
 # How long a script that is being stopped has to close its browser before it is killed.
 GRACE_SECONDS = 30
 LOOK_SECONDS = 0.5  # how often a running script's pickup looks for a stop signal
@@ -173,6 +189,21 @@ def _raise_noted() -> None:
         raise KeyboardInterrupt
 
 
+@contextmanager
+def _holding() -> Iterator[None]:
+    """Within this a stop signal is noted and not raised. Scripts that run side by side are
+    all inside one hold of the main thread: it raises the interrupt, once, when the last of
+    them has been stopped."""
+    outer = _Stop.holding
+    _Stop.holding = True
+    try:
+        yield
+    finally:
+        _Stop.holding = outer
+        if not outer:
+            _raise_noted()  # told to end meanwhile: the scripts are dealt with, now the pickup
+
+
 def interrupt_on_stop_signals() -> None:
     """Make every signal that ends this process do what Ctrl+C does, once.
 
@@ -247,8 +278,7 @@ def run_script(
     it says no, the script is stopped the same way and UNWANTED is returned."""
     # From before the start to the end a stop signal is noted and not raised. An interrupt
     # raised between two lines here could leave a script running that nobody stops.
-    _Stop.holding = True
-    try:
+    with _holding():
         process = subprocess.Popen(
             command,
             env=env,
@@ -264,9 +294,6 @@ def run_script(
         if code is None or code == UNWANTED:
             _stop_tree(process, grace)
         return code
-    finally:
-        _Stop.holding = False
-        _raise_noted()  # told to end meanwhile: the script is dealt with, now the pickup
 
 
 def _wait(
@@ -374,6 +401,100 @@ def _tell(store: DreamStore, dream: str, out: Callable[[str], Any]) -> None:
     out(f"The mail that the dream is ready: {told if told in TOLD else 'unknown'}.")
 
 
+def _not_started(kind: str, error: OSError) -> str:
+    return f"The {kind} could not be started ({type(error).__name__}). It is not run again."
+
+
+def _seconds(kind: str) -> int:
+    return {"sort": SORT_SECONDS, "welcome": WELCOME_SECONDS}.get(kind, DREAM_SECONDS)
+
+
+def _take(work: dict, out: Callable[[str], Any]) -> list[str] | None:
+    """The command of a piece that was handed out, or None when it cannot be run."""
+    command = command_for(work)
+    if command is None:
+        out(f"Took a {work['kind']} that holds a value no script takes. It is not run.")
+    else:
+        out(f"Took a {work['kind']}.")
+    return command
+
+
+def _ended_well(kind: str, code: int | None, out: Callable[[str], Any]) -> bool:
+    """Say how a piece's script ended, and whether that was well."""
+    if code is None:
+        out(
+            f"The {kind} was stopped at its deadline of {_seconds(kind) // 60} minutes,"
+            " with everything it started. It is not run again."
+        )
+    else:
+        out(f"The {kind} ended with exit code {code}.")
+    return code == 0
+
+
+def _round(
+    first: dict,
+    claim: Callable[[], dict | None],
+    run: Callable[..., int | None],
+    environ: Mapping[str, str],
+    out: Callable[[str], Any],
+    at_once: int,
+) -> tuple[int, int, dict | None]:
+    """Run a sign-in, and beside it every other one that waits, at_once at a time, until none
+    waits and the last has ended. Returns how many pieces were taken, how many of them did
+    not end well, and a piece that may not run beside them, for the caller to run next: a
+    backend that does not know of rounds hands out a dream here. A claim that failed, or a
+    script that could not be stopped, is raised once the others have ended."""
+    began = time.monotonic()
+    taken = not_well = 0
+    alone: dict | None = None
+    failure: Exception | None = None
+    running: dict[Future, str] = {}
+
+    def another() -> dict | None:
+        nonlocal alone, failure
+        late = time.monotonic() - began >= ROUND_SECONDS
+        if alone or failure or late or _Stop.noted or len(running) >= at_once:
+            return None
+        try:
+            found = claim()
+        except DreamStoreError as error:
+            failure = error
+            return None
+        if found is not None and found["kind"] not in SIDE_BY_SIDE:
+            alone, found = found, None
+        return found
+
+    with _holding():
+        with ThreadPoolExecutor(at_once) as pool:
+            work: dict | None = first
+            while work is not None or running:
+                if work is not None:
+                    taken += 1
+                    kind = work["kind"]
+                    command = _take(work, out)
+                    if command is None:
+                        not_well += 1
+                    else:
+                        running[pool.submit(run, command, child_environment(environ, work), _seconds(kind))] = kind
+                else:
+                    for future in wait(running, ASK_AGAIN_SECONDS, FIRST_COMPLETED).done:
+                        kind = running.pop(future)
+                        try:
+                            code = future.result()
+                        except StopFailed as error:
+                            failure = error
+                        except OSError as error:
+                            out(_not_started(kind, error))
+                            not_well += 1
+                        else:
+                            # One that was stopped with the pickup did not meet its deadline.
+                            not_well += not _Stop.noted and not _ended_well(kind, code, out)
+                work = another()
+        if failure is not None:
+            raise failure
+    return taken, not_well, alone
+
+
 def run_pickup(
     store: DreamStore,
     signin_sites: Sequence[str],
@@ -382,9 +503,11 @@ def run_pickup(
     out: Callable[[str], Any] = print,
     max_pieces: int = MAX_PIECES,
     reads: Sequence[tuple] = READS,
+    at_once: int = 1,
 ) -> int:
     """Take and run the waiting work until none is left. signin_sites are the sites this
-    machine can sign in to. Returns the exit code: 0 when every piece that was taken ran
+    machine can sign in to. at_once is how many sign-ins may run side by side: a round of
+    them counts as one piece of max_pieces. Returns the exit code: 0 when every piece that was taken ran
     and its script ended with 0. After a dream that was started, the reads are run for its
     user, unless the person skipped the dream. How they end is said in the lines and does
     not change the exit code: a user who connected no bank or no mail has a read that ends
@@ -394,9 +517,18 @@ def run_pickup(
     not_well = 0
     reads_run = 0
     reads_not_well = 0
-    while taken < max_pieces:
+    looks = 0
+    alone: dict | None = None  # what a round was handed and may not run
+    while alone is not None or looks < max_pieces:
+        looks += 1
         try:
-            work = store.claim(list(signin_sites))
+            work, alone = (store.claim(list(signin_sites)) if alone is None else alone), None
+            if work is not None and work["kind"] in SIDE_BY_SIDE and at_once > 1:
+                beside = partial(store.claim, list(signin_sites), beside=True)
+                ran, failed, alone = _round(work, beside, run, environ, out, at_once)
+                taken += ran
+                not_well += failed
+                continue
         except DreamStoreError as error:
             out(f"The dream endpoint replied {error.status}: {error.text}")
             out("Stopped. The claim is not sent again.")
@@ -405,29 +537,17 @@ def run_pickup(
             break
         taken += 1
         kind = work["kind"]
-        command = command_for(work)
+        command = _take(work, out)
         if command is None:
-            out(f"Took a {kind} that holds a value no script takes. It is not run.")
             not_well += 1
             continue
-        seconds = {"sort": SORT_SECONDS, "welcome": WELCOME_SECONDS}.get(kind, DREAM_SECONDS)
-        out(f"Took a {kind}.")
         try:
-            code = run(command, child_environment(environ, work), seconds)
+            code = run(command, child_environment(environ, work), _seconds(kind))
         except OSError as error:
-            out(f"The {kind} could not be started ({type(error).__name__}). It is not run again.")
+            out(_not_started(kind, error))
             not_well += 1
             continue
-        if code is None:
-            out(
-                f"The {kind} was stopped at its deadline of {seconds // 60} minutes,"
-                " with everything it started. It is not run again."
-            )
-            not_well += 1
-        else:
-            out(f"The {kind} ended with exit code {code}.")
-            if code != 0:
-                not_well += 1
+        not_well += not _ended_well(kind, code, out)
         if kind == "dream" and reads:
             ran, failed = run_reads(work, store, run, environ, out, reads)
             reads_run += ran

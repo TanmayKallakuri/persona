@@ -712,7 +712,7 @@ const OWN: State = {
   ...SETTLED,
   google: { status: 'connected', email: 'ada@example.com' },
   sites: [{ site: 'amazon.com', status: 'signed_in', paused: false }, { site: 'ebay', status: 'not_connected', paused: false }],
-  stored: { saved: 0, sites: 0, waiting: 0, givenUp: false, unsaid: 0, next: 0 },
+  stored: { saved: 0, sites: 0, waiting: 0, givenUp: false, unsaid: 0, next: 0, again: 0 },
 };
 const PASSWORDS = [
   'name,url,username,password', 'a,https://www.hulu.com/login,ada@example.com,made-up-1', 'b,https://auth.hulu.com,bob@example.com,made-up-2',
@@ -730,7 +730,7 @@ const PICKS: Picks = {
   putAside: 1,
 };
 /** The file is stored and the user said whose its logins are. */
-const stored = (waiting = 0, givenUp = false, next = 2) => ({ saved: 6, sites: 5, waiting, givenUp, unsaid: 0, next });
+const stored = (waiting = 0, givenUp = false, next = 2) => ({ saved: 6, sites: 5, waiting, givenUp, unsaid: 0, next, again: 0 });
 /** Nobody said yet. */
 const unsaid = (waiting = 0) => ({ ...stored(waiting), unsaid: 6, next: 0 });
 const picksOf = (...own: boolean[]): Picks => ({ ...PICKS, usernames: PICKS.usernames.map((entry, n) => ({ ...entry, own: own[n] })) });
@@ -780,7 +780,7 @@ test('the file is stored, one question is asked, and the start does the rest', a
     expect([...screen.queryAllByText(/made-up-/), ...screen.queryAllByLabelText(/made-up-/)]).toEqual([]);
     door.startDream.mockResolvedValue(DREAMING);
     await press('Start dreaming');
-    expect(door.startDream.mock.calls).toEqual([[false]]);
+    expect(door.startDream.mock.calls).toEqual([[false, false]]);
     expect([door.signinSaved.mock.calls, door.connect.mock.calls]).toEqual([[], []]);
   } finally {
     jest.useRealTimers();
@@ -794,7 +794,24 @@ test('before the start the user says once whether a site that needs them may sto
   expect(screen.getByText('Persona waits up to seven minutes for you at a puzzle or a code.')).toBeOnTheScreen();
   door.startDream.mockResolvedValue(DREAMING);
   await press('Start dreaming');
-  expect(door.startDream.mock.calls).toEqual([[true]]);
+  expect(door.startDream.mock.calls).toEqual([[true, false]]);
+});
+
+test('sites that did not work are tried again only when the user says so, and for that one start', async () => {
+  const failed = { ...OWN, stored: { ...stored(0, false, 0), again: 3 } };
+  const { door } = await withPasswords(async () => null, failed);
+  const choice = () => screen.getByRole('switch', { name: 'Try 3 sites again' });
+  expect(screen.queryByRole('switch', { name: 'Ask me when a site needs me' })).toBeNull();
+  expect(choice().props.value).toBe(false);
+  expect(screen.getByText('Persona tried before and got nothing there.')).toBeOnTheScreen();
+  await fireEvent(choice(), 'valueChange', true);
+  expect(screen.getByText('Persona signs in there once more, with the login you stored.')).toBeOnTheScreen();
+  // Now there are sites to sign in to, so the other choice counts as well.
+  expect(screen.getByRole('switch', { name: 'Ask me when a site needs me' })).toBeOnTheScreen();
+  door.startDream.mockResolvedValue(failed);
+  await press('Start dreaming');
+  expect(door.startDream.mock.calls).toEqual([[false, true]]);
+  expect(choice().props.value).toBe(false);
 });
 
 test('with no site to sign in to there is no such choice', async () => {

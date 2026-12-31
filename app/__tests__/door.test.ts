@@ -224,7 +224,12 @@ describe('the door', () => {
     const { door, calls } = doorWith(() => ({ data: STATE, error: null }));
     expect((await door.startDream()).dream?.status).toBe('open');
     await door.startDream(true);
-    expect(calls).toEqual([['app_start_dream', undefined], ['app_start_dream', { p_ask_me: true }]]);
+    await door.startDream(false, true);
+    await door.startDream(true, true);
+    expect(calls).toEqual([
+      ['app_start_dream', undefined], ['app_start_dream', { p_ask_me: true }], ['app_start_dream', { p_again: true }],
+      ['app_start_dream', { p_ask_me: true, p_again: true }],
+    ]);
   });
 
   test('deleting everything needs the backend to say it is deleted', async () => {
@@ -456,12 +461,12 @@ describe('the password file', () => {
   });
 
   test('the state says how much is stored and how far the model is, and nothing from a backend that stores none', () => {
-    const logins = { saved: 9, sites: 7, waiting: 3, given_up: false, unsaid: 4, next: 2 };
+    const logins = { saved: 9, sites: 7, waiting: 3, given_up: false, unsaid: 4, next: 2, again: 5 };
     const site = { site: 'hulu.com', status: 'new', paused: false, login_saved: true };
     const state = parseState({ sites: [site], dream: null, logins });
-    expect(state.stored).toEqual({ saved: 9, sites: 7, waiting: 3, givenUp: false, unsaid: 4, next: 2 });
+    expect(state.stored).toEqual({ saved: 9, sites: 7, waiting: 3, givenUp: false, unsaid: 4, next: 2, again: 5 });
     expect(state.sites[0].loginSaved).toBe(true);
-    expect(parseState({ sites: [], dream: null, logins: { saved: 'x', sites: 2, waiting: 5, given_up: true, next: 9 } }).stored).toEqual({ saved: 0, sites: 2, waiting: 2, givenUp: true, unsaid: 0, next: 2 });
+    expect(parseState({ sites: [], dream: null, logins: { saved: 'x', sites: 2, waiting: 5, given_up: true, next: 9, again: 9 } }).stored).toEqual({ saved: 0, sites: 2, waiting: 2, givenUp: true, unsaid: 0, next: 2, again: 2 });
     expect('stored' in parseState({ sites: [], dream: null })).toBe(false);
   });
 });

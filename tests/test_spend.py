@@ -1,11 +1,14 @@
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from persona.config import REPO_ROOT
 from persona.models import Model
-from persona.spend import SPEND_FILE, SPEND_PATH, SpendCapReached, SpendFileError, SpendGuard, spend_path
+from persona.spend import SHARED, SPEND_FILE, SPEND_PATH, SpendCapReached, SpendFileError, SpendGuard, spend_path
 
 FLASH = Model("made-up-model", "tinfoil", 0.60, 1.45)
 
@@ -50,6 +53,19 @@ class SpendGuardTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {SPEND_FILE: str(named)}):
                 other = SpendGuard(cap_usd=1.00, path=Path(folder) / "other.json")
                 self.assertEqual(other.total_today(), 0.0)
+
+    @unittest.skipUnless(SHARED, "no lock on this system, and scripts run one after another there")
+    def test_several_processes_that_spend_at_once_lose_nothing_of_the_total(self):
+        spend = (
+            "import sys; from pathlib import Path; from persona.models import Model; from persona.spend import SpendGuard;"
+            "guard = SpendGuard(cap_usd=1000.0, path=Path(sys.argv[1]));"
+            "[(guard.check(), guard.record(Model('made-up-model', 'tinfoil', 1.0, 1.0), 1_000_000, 0)) for _ in range(60)]"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "spend.json"
+            running = [subprocess.Popen([sys.executable, "-c", spend, str(path)], cwd=REPO_ROOT) for _ in range(4)]
+            self.assertEqual([process.wait(60) for process in running], [0] * 4)
+            self.assertAlmostEqual(SpendGuard(cap_usd=1000.0, path=path).total_today(), 240.0)
 
     def test_a_missing_folder_stops_the_call_before_it_is_made(self):
         with tempfile.TemporaryDirectory() as folder:

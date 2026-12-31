@@ -370,6 +370,15 @@ export const ASK_ME = {
   off: 'Persona goes on without you and lists those sites at the end.',
 };
 
+/** Said with the choice to have the sites tried again that did not work before. */
+export function tryAgain(stored: Stored): { label: string; on: string; off: string } {
+  return {
+    label: `Try ${many(stored.again, 'site', 'sites')} again`,
+    on: 'Persona signs in there once more, with the login you stored.',
+    off: 'Persona tried before and got nothing there.',
+  };
+}
+
 /** The sites whose own sign-in page is open and waits for the user, in the order the
  * backend gives them. */
 export function pagesWaiting(sites: Site[]): Site[] {
