@@ -27,9 +27,12 @@ export const IMPORT = {
   button: 'Choose password file',
   found: 'Sites to sign in to',
   whose: 'Which of these are yours?',
-  whoseDetail: 'A password file can hold logins of other people too. Persona picks only sites with a login of yours.',
+  whoseDetail: 'A password file can hold logins of other people too. Persona signs in by itself only with yours.',
   mine: 'These are mine',
-  byUsername: 'Pick by username',
+  noneMine: 'None of these are mine',
+  pickMine: 'Pick those of mine',
+  byHand: 'Choose sites myself',
+  changeMine: 'Change which are mine',
   notAPasswordFile: 'That is not a password file. Choose the CSV file your browser or password manager exported.',
   notRead: 'That file could not be read. Try again.',
   noneFound: 'That file has no login for a site Persona can use.',
@@ -50,6 +53,14 @@ export function storedLine(saved: number, leftOut: number | null): string {
 export function sortingLine(stored: Stored): string {
   if (stored.givenUp) return `The AI gave no answer for ${many(stored.waiting, 'site', 'sites')}.`;
   return `The AI has looked through ${stored.sites - stored.waiting} of ${many(stored.sites, 'site', 'sites')}.`;
+}
+
+/** What happens with the stored logins next. `next` counts the sites the next dream signs in
+ * to by itself. */
+export function nextLine(stored: Stored): string {
+  if (stored.waiting > 0 && !stored.givenUp) return 'You can start dreaming now. Persona signs in to the sites the AI finds worth reading.';
+  if (stored.next === 0) return 'Persona has tried every site worth reading that has a login of yours.';
+  return `When you start dreaming, Persona signs in to ${many(stored.next, 'new site', 'new sites')} by itself.`;
 }
 
 /** The sites the AI did not pick and the user still may. */
@@ -93,6 +104,8 @@ export function statusLine(site: Site): string {
       return 'Persona could not sign in to this site.';
     case 'nothing_found':
       return 'Signed in, and found no history to read. Nothing was kept.';
+    case 'needs_you':
+      return 'This site wants you: a puzzle, a code or a question. Sign in to finish.';
     case 'needs_sign_in':
       return 'Persona was signed out of this site.';
     case 'not_connected':
@@ -341,7 +354,29 @@ export function connectLabel(site: Site): string | null {
   if (site.status === 'signin_retry' || site.status === 'nothing_found') return `Try ${siteName(site.site)} again`;
   // Persona was signed out: only the user asking starts a new sign-in.
   if (site.status === 'needs_sign_in') return `Sign in to ${siteName(site.site)} again`;
+  if (site.status === 'needs_you') return `Sign in to ${siteName(site.site)}`;
   return null;
+}
+
+/** The sites where only the user can go on. They are listed together, first on the screen. */
+export function needYou(sites: Site[]): Site[] {
+  return sites.filter((site) => site.status === 'needs_you' && !site.paused);
+}
+
+/** Said with the choice a dream that signs in by itself gives the user. */
+export const ASK_ME = {
+  label: 'Ask me when a site needs me',
+  on: 'Persona waits up to seven minutes for you at a puzzle or a code.',
+  off: 'Persona goes on without you and lists those sites at the end.',
+};
+
+/** Said with the choice to have the sites tried again that did not work before. */
+export function tryAgain(stored: Stored): { label: string; on: string; off: string } {
+  return {
+    label: `Try ${many(stored.again, 'site', 'sites')} again`,
+    on: 'Persona signs in there once more, with the login you stored.',
+    off: 'Persona tried before and got nothing there.',
+  };
 }
 
 /** The sites whose own sign-in page is open and waits for the user, in the order the

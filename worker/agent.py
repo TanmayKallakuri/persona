@@ -48,7 +48,8 @@ PAGE_CHARS = 16_000  # of the page, for one answer of the model
 
 # What the model is told of a reason code that says too little by itself.
 SAID = {
-    "signin_code_not_received": "no mail with a code has come",
+    # Where the person is there, their own turn goes on looking for the mail.
+    "signin_code_not_received": "no mail with a code came within a minute. Unless the page says that the code went to a mail address, finish with phone_code now: the person has it, and it lapses",
     "signin_wrong_host": "that field is not on the site's own page",
     "url_off_site": "only pages on the same host as the first one can be read",
     "address_not_approved": "a page like this one cannot be opened later",

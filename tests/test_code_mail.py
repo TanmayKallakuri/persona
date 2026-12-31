@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from persona import code_mail
-from persona.code_mail import code_in, from_site, mailed_code, sender_confirmed, shown
+from persona.code_mail import code_in, from_site, goes_by, mailed_code, sender_confirmed, shown
 from persona.config import Config
 from persona.mail import MailError
 from persona.models import Model
@@ -82,7 +82,7 @@ class LookTest(unittest.TestCase):
         self.assertIsNone(self.look(PAGE))
         self.mails = [message()]
         self.assertEqual(self.look(PAGE), CODE)
-        self.assertEqual(self.asked[0], ("", {"q": f"after:{int(BEGAN)} from:(shop.example)", "maxResults": "5", "fields": "messages(id)"}))
+        self.assertEqual(self.asked[0], ("", {"q": f"after:{int(BEGAN)}", "maxResults": "10", "fields": "messages(id)"}))
         self.mails = [message("m2"), message()]
         self.assertIsNone(self.look(PAGE))
         self.assertEqual((self.tokens, self.guard.calls), (1, 1))
@@ -98,7 +98,7 @@ class LookTest(unittest.TestCase):
         self.mails = [
             message("m1", after=-1),
             message("m2", sender="Phone <15550100@txt.voice.google.com>"),  # a text a phone forwarded
-            message("m3", sender="Shop <no-reply@shop.example.evil.example>"),
+            message("m3", sender="no-reply@shop.example.evil.example"),
             message("m4", sender='"no-reply@shop.example" <x@evil.example>'),
             message("m5", results=PASSED.replace("dmarc=pass", "dmarc=fail")),
         ]
@@ -106,6 +106,23 @@ class LookTest(unittest.TestCase):
         self.mails = [message("m6", results=""), message("m7", html="<p>Someone signed in.</p>", subject="Hello")]
         self.assertIsNone(self.look(PAGE))
         self.assertEqual((self.read, self.guard.calls), ([], 0))
+
+    def test_a_mail_service_that_goes_by_the_sites_name_counts_and_its_mail_has_to_be_confirmed_too(self):
+        service = "Shop <store+123@t.service.example>"
+        self.mails = [message(sender=service, results=PASSED.replace("dmarc=pass", "dmarc=fail"))]
+        self.assertIsNone(self.look(PAGE))
+        self.assertEqual(self.read, [])
+        self.mails = [message("m2", sender=service)]
+        self.assertEqual(self.look(PAGE), CODE)
+        self.assertIn("Website: shop.example", self.read[0])  # so that the model can say that it is another's
+
+    def test_of_a_mail_from_somebody_else_only_the_sender_is_asked_for_and_once(self):
+        self.mails = [message(sender="Bank <no-reply@bank.example>")]
+        self.assertIsNone(self.look(PAGE))
+        self.assertIsNone(self.look(PAGE))
+        opened = [params for path, params in self.asked if path]
+        self.assertEqual([(each["format"], each["fields"]) for each in opened], [("metadata", "internalDate,payload/headers")])
+        self.assertEqual(self.guard.calls, 0)
 
     def test_digits_the_mail_does_not_show_are_no_code(self):
         self.mails = [message()]
@@ -152,6 +169,18 @@ class PartsTest(unittest.TestCase):
             self.assertTrue(from_site(domain, hosts), domain)
         for domain in (None, "", "com", "notamazon.com", "amazon.com.evil.example", "oe.target.com"):
             self.assertFalse(from_site(domain, hosts), domain)
+
+    def test_a_sender_goes_by_the_name_of_the_site_in_whole_words(self):
+        for sender, site in (
+            ("nordic <store+1@t.service.example>", "nordic.example"), ("Fashion Nova Support <a@b.example>", "fashionnova.example"),
+            ('"H&M" <a@b.example>', "www.hm.example"), ("The Old-Shop <a@b.example>", "old-shop.example"),
+        ):  # fmt: skip
+            self.assertTrue(goes_by(sender, site), sender)
+        for sender, site in (
+            ("Motorola <a@b.example>", "ola.example"), ("Shop <a@b.example>", "shopping.example"), ("a@shop.example", "shop.example"),
+            ('"no-reply@shop.example" <x@evil.example>', "shop.example"), ("", "shop.example"),
+        ):  # fmt: skip
+            self.assertFalse(goes_by(sender, site), sender)
 
     def test_only_gmails_own_note_confirms_a_sender(self):
         self.assertTrue(sender_confirmed(PASSED))

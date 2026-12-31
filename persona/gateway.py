@@ -21,6 +21,7 @@ import hmac
 import json
 import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -36,6 +37,11 @@ TOKEN_HEADER = "x-gateway-token"
 # call whose connection hangs. Lower than the worker's own limit
 # (WORKER_MODEL_TIMEOUT_SECONDS in persona/runner.py), so the gateway gives up first.
 MODEL_CALL_TIMEOUT_SECONDS = 600
+# Several sign-ins may ask the model at once. A call the provider turned away because it has
+# too many (429) was not made and costs nothing: it is asked again after these waits, which
+# with the call itself stay below the worker's limit. No other failed call is asked again, and
+# none with a shorter time limit of its own: there a person or a page waits for the answer.
+BUSY_WAITS = (5, 15)
 
 
 class ModelCallTimeout(Exception):
@@ -54,6 +60,7 @@ def tinfoil_caller(api_key: str, seconds: int = MODEL_CALL_TIMEOUT_SECONDS) -> M
     # No retries by the SDK. Set on the OpenAI client that TinfoilAI wraps, which reads it
     # at request time. The client is never copied: it carries the verified connection.
     client.client.max_retries = 0
+    waits = BUSY_WAITS if seconds >= MODEL_CALL_TIMEOUT_SECONDS else ()
 
     def call(model_id: str, messages: list, schema: dict | None, schema_name: str) -> Any:
         extra: dict[str, Any] = {}
@@ -62,10 +69,15 @@ def tinfoil_caller(api_key: str, seconds: int = MODEL_CALL_TIMEOUT_SECONDS) -> M
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "schema": schema},
             }
-        try:
-            return client.chat.completions.create(model=model_id, messages=messages, **extra)
-        except openai.APITimeoutError:
-            raise ModelCallTimeout from None
+        for wait in (*waits, None):
+            try:
+                return client.chat.completions.create(model=model_id, messages=messages, **extra)
+            except openai.APITimeoutError:
+                raise ModelCallTimeout from None
+            except openai.RateLimitError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
 
     return call
 

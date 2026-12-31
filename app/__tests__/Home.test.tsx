@@ -75,7 +75,8 @@ function setUp(first: State | DoorError = RESTING) {
     }),
     connect: jest.fn(async (_site: string) => undefined),
     putLogins: jest.fn(async (_found: FoundSite[]) => 0),
-    logins: jest.fn(async (): Promise<Picks> => ({ sites: [], putAside: 0 })),
+    logins: jest.fn(async (): Promise<Picks> => ({ sites: [], usernames: [], putAside: 0 })),
+    ownLogins: jest.fn(async (_usernames: string[]) => undefined),
     forgetLogins: jest.fn(async (_site?: string) => undefined),
     sortAgain: jest.fn(async () => undefined),
     signinSaved: jest.fn(async (_login: string) => undefined),
@@ -711,7 +712,7 @@ const OWN: State = {
   ...SETTLED,
   google: { status: 'connected', email: 'ada@example.com' },
   sites: [{ site: 'amazon.com', status: 'signed_in', paused: false }, { site: 'ebay', status: 'not_connected', paused: false }],
-  stored: { saved: 0, sites: 0, waiting: 0, givenUp: false },
+  stored: { saved: 0, sites: 0, waiting: 0, givenUp: false, unsaid: 0, next: 0, again: 0 },
 };
 const PASSWORDS = [
   'name,url,username,password', 'a,https://www.hulu.com/login,ada@example.com,made-up-1', 'b,https://auth.hulu.com,bob@example.com,made-up-2',
@@ -725,9 +726,14 @@ const PICKS: Picks = {
     { site: 'etsy.com', read: true, logins: [{ id: 'etsy-ada', username: 'ada@example.com', host: 'login.etsy.com' }] },
     { site: 'reddit.com', read: false, logins: [{ id: 'reddit-ada', username: 'ada@example.com', host: null }] },
   ],
+  usernames: [{ username: 'ada@example.com', sites: 5, own: null }, { username: 'bob@example.com', sites: 1, own: null }],
   putAside: 1,
 };
-const stored = (waiting = 0, givenUp = false) => ({ saved: 6, sites: 5, waiting, givenUp });
+/** The file is stored and the user said whose its logins are. */
+const stored = (waiting = 0, givenUp = false, next = 2) => ({ saved: 6, sites: 5, waiting, givenUp, unsaid: 0, next, again: 0 });
+/** Nobody said yet. */
+const unsaid = (waiting = 0) => ({ ...stored(waiting), unsaid: 6, next: 0 });
+const picksOf = (...own: boolean[]): Picks => ({ ...PICKS, usernames: PICKS.usernames.map((entry, n) => ({ ...entry, own: own[n] })) });
 /** Home once the file is stored, with these sites asked for since. */
 const withSites = (...sites: Site[]): State => ({ ...OWN, stored: stored(), sites: [...OWN.sites, ...sites] });
 const on = (site: string, more: Partial<Site> = {}): Site => ({ site, status: 'new', paused: false, loginSaved: true, ...more });
@@ -742,105 +748,143 @@ async function withPasswords(file: () => Promise<string | null>, first: State = 
 }
 const press = (name: string) => fireEvent.press(screen.getByRole('button', { name }));
 const rows = () => screen.queryAllByRole('checkbox').map((row) => [row.props.accessibilityLabel, row.props.accessibilityState.checked]);
-/** The file holds logins of two people. The user says that ada is them. */
-async function sayMine() {
-  await fireEvent.press(screen.getByRole('checkbox', { name: /^ada@example\.com, / }));
-  await press('These are mine');
-}
 
-test('a password file is stored first, then the model looks through its sites, then one tap signs in to its picks', async () => {
+test('the file is stored, one question is asked, and the start does the rest', async () => {
   jest.useFakeTimers();
   try {
     const { door } = await withPasswords(async () => PASSWORDS);
     door.putLogins.mockResolvedValue(1);
-    door.state.mockResolvedValue({ ...OWN, stored: stored(5) });
+    door.state.mockResolvedValue({ ...OWN, stored: unsaid(5) });
     await press('Choose password file');
     // The whole file, the bank with it, and no account that has a page of its own.
     expect(door.putLogins.mock.calls[0][0].map(({ site, logins }) => [site, logins.length])).toEqual([
       ['hulu.com', 2], ['etsy.com', 1], ['amazon.com', 1], ['mybank.example', 1], ['reddit.com', 1],
     ]);
-    expect(screen.getByText(/^6 logins are stored, encrypted\. .* 2 rows of the file were left out/)).toBeOnTheScreen();
     expect(screen.getByText(/^Now delete the exported file/)).toBeOnTheScreen();
+    // The question does not wait for the model. None of several usernames is ticked for the user.
     expect(screen.getByText('The AI has looked through 0 of 5 sites.')).toBeOnTheScreen();
-    expect(door.logins).not.toHaveBeenCalled(); // nothing is offered before the model has looked at all of them
-    // The screen looks again by itself.
-    door.state.mockResolvedValue({ ...OWN, stored: stored(2) });
-    await act(async () => jest.advanceTimersByTime(5_000));
-    expect(screen.getByText('The AI has looked through 3 of 5 sites.')).toBeOnTheScreen();
-    door.state.mockResolvedValue({ ...OWN, stored: stored() });
-    await act(async () => jest.advanceTimersByTime(5_000));
-    await sayMine();
-    expect(rows()).toEqual([
-      ['hulu.com, ada@example.com, saved for www.hulu.com', true],
-      ['hulu.com, bob@example.com, saved for auth.hulu.com', false],
-      ['amazon.com, ada@example.com', false], // signed in already
-      ['etsy.com, ada@example.com', true],
-    ]);
-    expect([...screen.queryAllByText(/made-up-/), ...screen.queryAllByLabelText(/made-up-/)]).toEqual([]);
-    expect(screen.getByText('1 other site is never signed in to, such as those of banks and mail.')).toBeOnTheScreen();
-    // The other login of the same site takes the first one's place.
-    await fireEvent.press(screen.getAllByRole('checkbox')[1]);
-    door.state.mockResolvedValue(withSites(on('etsy.com'), on('hulu.com')));
-    await press('Sign in to 2 sites');
-    expect(door.signinSaved.mock.calls).toEqual([['hulu-bob'], ['etsy-ada']]);
-    expect(door.connect).not.toHaveBeenCalled();
-    expect(screen.getAllByText('Signing you in. This can take a few minutes.')).toHaveLength(2);
-    expect(screen.getByText(/^Persona signs in to 2 sites, one after another\./)).toBeOnTheScreen();
+    expect(screen.getByText('Which of these are yours?')).toBeOnTheScreen();
+    expect(rows()).toEqual([['ada@example.com, 5 sites', false], ['bob@example.com, 1 site', false]]);
+    expect(screen.queryByRole('switch')).toBeNull(); // nothing would be signed in to yet
+    await fireEvent.press(screen.getAllByRole('checkbox')[0]);
+    door.state.mockResolvedValue({ ...OWN, stored: stored(5, false, 0) });
+    await press('These are mine');
+    expect(door.ownLogins.mock.calls).toEqual([[['ada@example.com']]]);
     expect(rows()).toEqual([]);
+    expect(screen.getByText(/^6 logins are stored, encrypted\. .* 2 rows of the file were left out/)).toBeOnTheScreen();
+    expect(screen.getByText('You can start dreaming now. Persona signs in to the sites the AI finds worth reading.')).toBeOnTheScreen();
+    // The screen looks again by itself.
+    door.state.mockResolvedValue({ ...OWN, stored: stored(0, false, 3) });
+    await act(async () => jest.advanceTimersByTime(5_000));
+    expect(screen.getByText('When you start dreaming, Persona signs in to 3 new sites by itself.')).toBeOnTheScreen();
+    expect([...screen.queryAllByText(/made-up-/), ...screen.queryAllByLabelText(/made-up-/)]).toEqual([]);
+    door.startDream.mockResolvedValue(DREAMING);
+    await press('Start dreaming');
+    expect(door.startDream.mock.calls).toEqual([[false, false]]);
+    expect([door.signinSaved.mock.calls, door.connect.mock.calls]).toEqual([[], []]);
   } finally {
     jest.useRealTimers();
   }
 });
 
-test('in a file with logins of several people nothing is picked before the user says which are theirs', async () => {
-  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored(5) });
-  const login = (id: string, username: string) => ({ id, username, host: null });
-  door.logins.mockResolvedValue({
-    sites: [
-      { site: 'bobs-shop.example', read: true, logins: [login('bobs', 'bob@example.com')] },
-      { site: 'hulu.com', read: true, logins: [login('hulu-bob', 'bob@example.com'), login('hulu-ada', ' Ada@Example.com')] },
-      { site: 'etsy.com', read: true, logins: [login('etsy-ada', 'ada@example.com')] },
-      { site: 'steam.example', read: true, logins: [login('steam-ada', 'ada_plays')] },
-      { site: 'reddit.com', read: false, logins: [login('reddit-ada', 'ada@example.com')] },
-    ],
-    putAside: 0,
-  });
-  door.state.mockResolvedValue({ ...OWN, stored: stored() });
+test('before the start the user says once whether a site that needs them may stop it', async () => {
+  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored() });
+  expect(screen.getByText('Persona goes on without you and lists those sites at the end.')).toBeOnTheScreen();
+  await fireEvent(screen.getByRole('switch', { name: 'Ask me when a site needs me' }), 'valueChange', true);
+  expect(screen.getByText('Persona waits up to seven minutes for you at a puzzle or a code.')).toBeOnTheScreen();
+  door.startDream.mockResolvedValue(DREAMING);
+  await press('Start dreaming');
+  expect(door.startDream.mock.calls).toEqual([[true, false]]);
+});
+
+test('sites that did not work are tried again only when the user says so, and for that one start', async () => {
+  const failed = { ...OWN, stored: { ...stored(0, false, 0), again: 3 } };
+  const { door } = await withPasswords(async () => null, failed);
+  const choice = () => screen.getByRole('switch', { name: 'Try 3 sites again' });
+  expect(screen.queryByRole('switch', { name: 'Ask me when a site needs me' })).toBeNull();
+  expect(choice().props.value).toBe(false);
+  expect(screen.getByText('Persona tried before and got nothing there.')).toBeOnTheScreen();
+  await fireEvent(choice(), 'valueChange', true);
+  expect(screen.getByText('Persona signs in there once more, with the login you stored.')).toBeOnTheScreen();
+  // Now there are sites to sign in to, so the other choice counts as well.
+  expect(screen.getByRole('switch', { name: 'Ask me when a site needs me' })).toBeOnTheScreen();
+  door.startDream.mockResolvedValue(failed);
+  await press('Start dreaming');
+  expect(door.startDream.mock.calls).toEqual([[false, true]]);
+  expect(choice().props.value).toBe(false);
+});
+
+test('with no site to sign in to there is no such choice', async () => {
+  await withPasswords(async () => null, { ...OWN, stored: stored(0, false, 0) });
+  expect(screen.queryByRole('switch')).toBeNull();
+  expect(screen.getByText('Persona has tried every site worth reading that has a login of yours.')).toBeOnTheScreen();
+});
+
+test('one username alone is ticked already, none may be theirs, and what was said can be changed', async () => {
+  const { door } = await withPasswords(async () => null);
+  const [ada, bob] = PICKS.usernames;
+  door.logins.mockResolvedValue({ ...PICKS, usernames: [ada] });
+  door.state.mockResolvedValue({ ...OWN, stored: unsaid() });
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
-  // The usernames and no site, the one on the most sites first. None is ticked for the user.
-  expect(screen.getByText('Which of these are yours?')).toBeOnTheScreen();
-  expect(rows()).toEqual([['Ada@Example.com, 3 sites', false], ['bob@example.com, 2 sites', false], ['ada_plays, 1 site', false]]);
-  expect(screen.getByRole('button', { name: 'These are mine' })).toBeDisabled();
+  expect(rows()).toEqual([['ada@example.com, 5 sites', true]]);
   await fireEvent.press(screen.getAllByRole('checkbox')[0]);
-  await fireEvent.press(screen.getAllByRole('checkbox')[2]);
+  door.logins.mockResolvedValue({ ...PICKS, usernames: [{ ...ada, own: false }, { ...bob, own: true }] });
+  door.state.mockResolvedValue({ ...OWN, stored: stored() });
+  await press('None of these are mine');
+  expect(door.ownLogins.mock.calls).toEqual([[[]]]);
+  await press('Change which are mine');
+  expect(rows()).toEqual([['ada@example.com, 5 sites', false], ['bob@example.com, 1 site', true]]);
+  await fireEvent.press(screen.getAllByRole('checkbox')[0]);
   await press('These are mine');
-  // Theirs are picked. A site with none of theirs stands with those the AI did not pick.
-  expect(rows()).toEqual([['hulu.com, bob@example.com', false], ['hulu.com,  Ada@Example.com', true], ['etsy.com, ada@example.com', true], ['steam.example, ada_plays', true]]);
-  expect(screen.getByRole('button', { name: 'Show 2 more sites' })).toBeOnTheScreen();
-  // The answer can be changed.
-  await press('Pick by username');
-  await fireEvent.press(screen.getByRole('checkbox', { name: /^ada_plays/ }));
-  await press('These are mine');
-  await press('Sign in to 2 sites');
-  expect(door.signinSaved.mock.calls).toEqual([['hulu-ada'], ['etsy-ada']]);
+  expect(door.ownLogins).toHaveBeenLastCalledWith(['bob@example.com', 'ada@example.com']);
 });
 
 test('of many usernames the first ones are shown, and the others on a tap', async () => {
-  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored(5) });
-  door.logins.mockResolvedValue({ sites: Array.from({ length: 9 }, (_, n) => ({ site: `site-${n}.example`, read: true, logins: [{ id: `${n}`, username: `user-${n}`, host: null }] })), putAside: 0 });
-  door.state.mockResolvedValue({ ...OWN, stored: stored() });
+  const { door } = await withPasswords(async () => null);
+  door.logins.mockResolvedValue({ ...PICKS, usernames: Array.from({ length: 9 }, (_, n) => ({ username: `user-${n}`, sites: 1, own: null })) });
+  door.state.mockResolvedValue({ ...OWN, stored: unsaid() });
   await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
   expect(rows()).toHaveLength(6);
   await press('Show 3 more usernames');
   expect(rows()).toHaveLength(9);
 });
 
-test('twenty sites are picked at most, and the user can add from the others', async () => {
+test('the user can choose the sites by hand, and none is picked for them', async () => {
+  const { door } = await withPasswords(async () => null, withSites(on('hulu.com', { status: 'signin_retry' })));
+  door.logins.mockResolvedValue(picksOf(true, false));
+  expect(door.logins).not.toHaveBeenCalled();
+  await press('Choose sites myself');
+  expect(rows()).toEqual([
+    ['hulu.com, ada@example.com, saved for www.hulu.com', false],
+    ['hulu.com, bob@example.com, saved for auth.hulu.com', false],
+    ['amazon.com, ada@example.com', false], // signed in already
+    ['etsy.com, ada@example.com', false],
+  ]);
+  expect(screen.getByRole('checkbox', { name: /^amazon\.com/ })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled();
+  expect(screen.getByText('1 other site is never signed in to, such as those of banks and mail.')).toBeOnTheScreen();
+  // Those with a login of theirs can be picked together. The ones that are signed in stay as they are.
+  await press('Pick those of mine');
+  expect(rows().map(([, picked]) => picked)).toEqual([true, false, false, true]);
+  // The other login of the same site takes the first one's place.
+  await fireEvent.press(screen.getAllByRole('checkbox')[1]);
+  door.state.mockResolvedValue(withSites(on('etsy.com'), on('hulu.com')));
+  await press('Sign in to 2 sites');
+  expect(door.signinSaved.mock.calls).toEqual([['hulu-bob'], ['etsy-ada']]);
+  expect(door.connect).not.toHaveBeenCalled();
+  expect(screen.getAllByText('Signing you in. This can take a few minutes.')).toHaveLength(2);
+  expect(screen.getByText(/^Persona signs in to 2 sites, one after another\./)).toBeOnTheScreen();
+  expect(rows()).toEqual([]);
+});
+
+test('twenty sites are picked at most with one tap, and the user can add from the others', async () => {
   const names = Array.from({ length: 22 }, (_, n) => `site-${n}.example`);
-  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored(5) });
-  door.logins.mockResolvedValue({ sites: names.map((site, n) => ({ site, read: n < 21, logins: [{ id: site, username: 'ada', host: null }] })), putAside: 0 });
-  door.state.mockResolvedValue({ ...OWN, stored: stored() });
-  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored() });
+  door.logins.mockResolvedValue({
+    sites: names.map((site, n) => ({ site, read: n < 21, logins: [{ id: site, username: ' Ada', host: null }] })), usernames: [{ username: 'ada', sites: 22, own: true }], putAside: 0,
+  });
+  await press('Choose sites myself');
+  await press('Pick those of mine');
   expect(rows().map(([, picked]) => picked)).toEqual([...Array(20).fill(true), false]);
   await press('Show 1 more site');
   await fireEvent.press(screen.getByRole('checkbox', { name: /^site-21\.example/ }));
@@ -849,25 +893,18 @@ test('twenty sites are picked at most, and the user can add from the others', as
   expect(door.signinSaved).not.toHaveBeenCalledWith('site-20.example');
 });
 
-test('once a login was used the sites stay closed until the user asks, and none is picked for them', async () => {
-  const { door } = await withPasswords(async () => null, withSites(on('hulu.com', { status: 'signin_retry' })));
-  expect(door.logins).not.toHaveBeenCalled();
-  await press('Choose sites');
-  expect(rows().map(([, picked]) => picked)).toEqual([false, false, false, false]);
-  expect(screen.getByRole('checkbox', { name: /^amazon\.com/ })).toBeDisabled(); // signed in already
-  expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled();
-  // Those of one username can be picked together. The ones that are signed in stay as they are.
-  await press('Pick by username');
-  await sayMine();
-  expect(rows().map(([, picked]) => picked)).toEqual([true, false, false, true]);
-  await fireEvent.press(screen.getAllByRole('checkbox')[0]);
-  await press('Sign in to etsy.com');
-  expect(door.signinSaved.mock.calls).toEqual([['etsy-ada']]);
+test('the sites that need the user stand together, before everything else, each with one tap', async () => {
+  const { door } = await withPasswords(async () => null, withSites(on('hulu.com', { status: 'needs_you' }), on('etsy.com', { status: 'signed_in' }), on('x.com', { status: 'needs_you', paused: true })));
+  expect(screen.getByText('These Need You')).toBeOnTheScreen();
+  expect(screen.getAllByText('hulu.com')).toHaveLength(1);
+  expect(screen.getByText('This site wants you: a puzzle, a code or a question. Sign in to finish.')).toBeOnTheScreen();
+  await press('Sign in to hulu.com');
+  expect(door.connect.mock.calls).toEqual([['hulu.com']]);
 });
 
 test('one tap takes out the stored logins of a site, and one takes out all of them', async () => {
   const { door } = await withPasswords(async () => null, { ...OWN, stored: stored() });
-  await sayMine();
+  await press('Choose sites myself');
   await press('Remove the stored logins for hulu.com');
   expect(door.forgetLogins.mock.calls).toEqual([['hulu.com']]);
   door.state.mockResolvedValue(OWN);
@@ -880,7 +917,7 @@ test('one tap takes out the stored logins of a site, and one takes out all of th
 test('when the model gave no answer for some sites the user can have it look again, and sign in to the rest', async () => {
   const { door } = await withPasswords(async () => null, { ...OWN, stored: stored(2, true) });
   expect(screen.getByText('The AI gave no answer for 2 sites.')).toBeOnTheScreen();
-  await sayMine();
+  await press('Choose sites myself');
   expect(rows()).toHaveLength(4);
   door.state.mockResolvedValue({ ...OWN, stored: stored(2) });
   await press('Look again');
@@ -889,22 +926,22 @@ test('when the model gave no answer for some sites the user can have it look aga
 });
 
 test('a list that did not come is said in one line and can be asked for again', async () => {
-  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored(5) });
+  const { door } = await withPasswords(async () => null, { ...OWN, stored: stored() });
   door.logins.mockRejectedValueOnce(new DoorError('offline'));
-  door.state.mockResolvedValue({ ...OWN, stored: stored() });
-  await act(async () => screen.getByTestId('home').props.refreshControl.props.onRefresh());
+  await press('Choose sites myself');
   expect(screen.getByRole('alert')).toHaveTextContent(/^No connection\./);
-  await press('Show the sites');
-  await sayMine();
+  await press('Try again');
   expect(rows()).toHaveLength(4);
   expect(screen.queryByRole('alert')).toBeNull();
 });
 
 test('a site the backend refuses does not hold up the others, and is said after them', async () => {
   const { door } = await withPasswords(async () => null, { ...OWN, stored: stored() });
+  door.logins.mockResolvedValue(picksOf(true, false));
   door.signinSaved.mockRejectedValueOnce(new DoorError('site_stopped'));
   door.state.mockResolvedValue(withSites(on('etsy.com')));
-  await sayMine();
+  await press('Choose sites myself');
+  await press('Pick those of mine');
   await press('Sign in to 2 sites');
   expect(door.signinSaved.mock.calls).toEqual([['hulu-ada'], ['etsy-ada']]);
   expect(screen.getByRole('alert')).toHaveTextContent('This site is paused.');
@@ -964,7 +1001,9 @@ test('two pages do not open over each other', async () => {
   const { door, signIn } = await withPasswords(async () => null, { ...OWN, stored: stored() });
   const page = { viewWanted: true };
   door.state.mockResolvedValue(withSites(on('hulu.com', page), on('etsy.com', page)));
-  await sayMine();
+  door.logins.mockResolvedValue(picksOf(true, false));
+  await press('Choose sites myself');
+  await press('Pick those of mine');
   await press('Sign in to 2 sites');
   // The first page was opened and closed, for a code perhaps: the second waits for the user.
   await act(async () => {

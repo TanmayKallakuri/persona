@@ -1,16 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { DoorError, type Picks, type PickSite, type Site, type Stored, type StoredLogin } from '../door';
+import { DoorError, type Picks, type Site, type Stored, type StoredLogin } from '../door';
 import { loginsFrom, type FoundSite } from '../logins';
 import { colors, CONTROL_HEIGHT, radius, space, type } from '../theme';
 import { Button, Card, Icon, Problem, tick } from '../ui';
 import {
-  connectLabel, errorLine, IMPORT, importLabel, moreSitesLabel, moreUsernamesLabel, putAsideLine, siteName, sortingLine, statusLine,
+  connectLabel, errorLine, IMPORT, importLabel, moreSitesLabel, moreUsernamesLabel, nextLine, putAsideLine, siteName, sortingLine, statusLine,
   storedLine, usernameLine,
 } from '../words';
 
-/** How many of the sites worth reading are picked to begin with. A dream reads no more. */
+/** How many of the sites worth reading are picked with one tap. A dream reads no more. */
 const PICKED = 20;
 /** How many usernames are shown to begin with, the ones on the most sites first. */
 const USERNAMES = 6;
@@ -25,38 +25,26 @@ function canSignIn(sites: Site[], key: string): boolean {
   return !known || connectLabel(known) !== null;
 }
 
-/** One name for a username however the file spells it. */
-const nameOf = (login: StoredLogin) => login.username.trim().toLowerCase();
+/** One name for a username however the file spells it, as the backend has it. */
+const nameOf = (username: string) => username.trim().toLowerCase();
 
-/** The usernames of the file, the one on the most sites first. */
-function usernamesOf({ sites }: Picks): { name: string; shown: string; sites: number }[] {
-  const found = new Map<string, { name: string; shown: string; sites: number }>();
-  for (const { logins } of sites) {
-    for (const name of new Set(logins.map(nameOf))) {
-      const before = found.get(name);
-      if (before) before.sites += 1;
-      else found.set(name, { name, shown: logins.find((login) => nameOf(login) === name)!.username.trim(), sites: 1 });
-    }
-  }
-  return [...found.values()].sort((one, other) => other.sites - one.sites);
-}
-
-/** The sites worth reading that can be signed in to now, each with its first login, or with
- * the first one of the names that are the user's own. */
-function best(offered: Picks, sites: Site[], mine: string[] | null): Record<string, string> {
+/** The sites worth reading that can be signed in to now and hold a login of the user's own,
+ * each with that login. */
+function best(offered: Picks, sites: Site[]): Record<string, string> {
+  const mine = offered.usernames.filter(({ own }) => own).map(({ username }) => nameOf(username));
   const found = offered.sites.filter(({ site, read }) => read && canSignIn(sites, site)).flatMap(({ site, logins }) => {
-    const login = logins.find((one) => mine === null || mine.includes(nameOf(one)));
+    const login = logins.find(({ username }) => mine.includes(nameOf(username)));
     return login ? [[site, login.id] as const] : [];
   });
   return Object.fromEntries(found.slice(0, PICKED));
 }
 
-/** The password file (steps CI and CK). It is stored first, before anything else is done with
- * it. Then the model looks through the names of its sites, which goes on with the app closed.
- * Then the user signs in to those it picked with one tap, or changes the picks first. A file
- * can hold logins of other people: with more than one username in it the user says first which
- * are theirs, and nothing else is picked for them. No password is ever on the screen. */
-export function Import({ stored, sites, google, busy, disabled, pick, store, picks, onSignIn, onSortAgain, onForget }: {
+/** The password file (steps CI, CK and CL). It is stored first, before anything else is done
+ * with it. A file can hold logins of other people, so the user says once which usernames in it
+ * are theirs. That is all: the model looks through the names of the sites with the app closed,
+ * and the next dream signs in to those it found worth reading. The user can also pick sites by
+ * hand. No password is ever on the screen. */
+export function Import({ stored, sites, google, busy, disabled, pick, store, picks, onOwn, onSignIn, onSortAgain, onForget }: {
   /** What the backend holds of the file, as counts. */
   stored: Stored;
   /** The sites on Home as they stand now. */
@@ -64,7 +52,7 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
   /** Whether a Google account is connected. Without one no login is taken. */
   google: boolean;
   /** What the user asked for on this card and is running, or null. */
-  busy: 'import' | 'sort' | 'forget' | null;
+  busy: 'import' | 'own' | 'sort' | 'forget' | null;
   disabled: boolean;
   /** The phone's file picker. Gives the file's text, or null when the user closed it. */
   pick: () => Promise<string | null>;
@@ -72,6 +60,8 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
   store: (found: FoundSite[]) => Promise<number>;
   /** The stored logins the user can pick from. */
   picks: () => Promise<Picks>;
+  /** The user said which usernames are theirs. */
+  onOwn: (usernames: string[]) => void;
   onSignIn: (chosen: Chosen[]) => void;
   onSortAgain: () => void;
   /** Take out the logins of one site, or with none all of them. */
@@ -80,36 +70,29 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
   const [offered, setOffered] = useState<Picks | null>(null);
   // The login picked for each site, by its id. None: that site is left alone.
   const [picked, setPicked] = useState<Record<string, string | undefined>>({});
-  const [all, setAll] = useState(false); // whether the sites that were not picked are shown
-  const [mine, setMine] = useState<string[] | null>(null); // the usernames that are the user's. null: not said
-  const [asking, setAsking] = useState(false); // whether the usernames are shown in place of the sites
+  const [all, setAll] = useState(false); // whether the sites the model did not pick are shown
+  const [mine, setMine] = useState<string[]>([]); // the usernames that are ticked as the user's
   const [allNames, setAllNames] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [leftOut, setLeftOut] = useState<number | null>(null); // set once a password file was read here
-  const [opened, setOpened] = useState<boolean | null>(null); // null: nobody said
+  const [opened, setOpened] = useState<'names' | 'sites' | null>(null); // what the user opened
   const [tries, setTries] = useState(0);
   const asked = useRef(picks);
   asked.current = picks;
 
-  // Until a login of the file was used for the first time, the picks open by themselves.
-  const first = !sites.some((site) => site.loginSaved);
-  const sorted = stored.saved > 0 && (stored.waiting === 0 || stored.givenUp);
-  const open = sorted && (opened ?? first);
-  const { saved, waiting } = stored;
-  const now = useRef({ first, sites });
-  now.current = { first, sites };
+  const { saved, waiting, unsaid } = stored;
+  // Until every login is said to be the user's or not, that is the question on the card.
+  const open = saved === 0 ? null : unsaid > 0 ? 'names' : opened;
   useEffect(() => {
     if (!open) return setOffered(null);
     let alive = true;
     asked.current().then(
       (told) => {
         if (!alive) return;
-        const { first: begin, sites: known } = now.current;
-        const several = usernamesOf(told).length > 1;
-        setMine(null);
-        setAsking(begin && several);
-        setPicked(begin && !several ? best(told, known, null) : {});
+        // One username alone in the file is ticked already. Of several none is.
+        setMine(told.usernames.filter(({ own }) => own ?? told.usernames.length === 1).map(({ username }) => username));
+        setPicked({});
         setAll(!told.sites.some(({ read }) => read));
         setOffered(told);
         setProblem(null);
@@ -119,7 +102,7 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
     return () => {
       alive = false;
     };
-  }, [open, saved, waiting, tries]);
+  }, [open, saved, waiting, unsaid, tries]);
 
   async function choose() {
     setPicking(true);
@@ -133,7 +116,6 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
       setLeftOut(file.others); // it was a password file: it should not stay on the phone
       if (file.found.length === 0) return setProblem(IMPORT.noneFound);
       setLeftOut(file.others + (await store(file.found)));
-      setOpened(true);
     } catch (error) {
       const code = error instanceof DoorError ? error.code : 'unknown';
       setProblem(['offline', 'google_first', 'sign_in_first'].includes(code) ? errorLine(code) : IMPORT.notStored);
@@ -190,20 +172,19 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
       </Pressable>
     );
   };
-  const names = open && offered ? usernamesOf(offered) : [];
-  const listed = open && offered && !asking ? offered.sites : [];
-  const said = mine !== null && mine.length > 0;
-  const comesFirst = ({ read, logins }: PickSite) => read && (!said || logins.some((login) => mine.includes(nameOf(login))));
-  const more = listed.filter((entry) => !comesFirst(entry)).length;
+  const names = open === 'names' && offered ? offered.usernames : [];
+  const listed = open === 'sites' && offered ? offered.sites : [];
+  const more = listed.filter(({ read }) => !read).length;
   const chosen = listed.flatMap(({ site, logins }) => logins.filter(({ id }) => picked[site] === id).map(({ id }) => ({ site, login: id })));
+  const title = open === 'names' ? IMPORT.whose : open === 'sites' ? IMPORT.found : 'Your passwords';
   return (
     <Card>
       <View accessible style={styles.pair}>
-        <Text accessibilityRole="header" style={styles.title}>{!open ? 'Your passwords' : asking ? IMPORT.whose : IMPORT.found}</Text>
-        <Text style={styles.dim}>{open && asking ? IMPORT.whoseDetail : storedLine(stored.saved, leftOut)}</Text>
+        <Text accessibilityRole="header" style={styles.title}>{title}</Text>
+        <Text style={styles.dim}>{open === 'names' ? IMPORT.whoseDetail : storedLine(saved, leftOut)}</Text>
       </View>
       {told}
-      {stored.waiting > 0 ? (
+      {waiting > 0 ? (
         <View style={styles.sorting}>
           {stored.givenUp ? null : <ActivityIndicator size="small" color={colors.accent} />}
           <View accessible style={styles.words}>
@@ -213,27 +194,27 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
         </View>
       ) : null}
       {stored.givenUp ? <Button label="Look again" onPress={onSortAgain} busy={busy === 'sort'} disabled={off} kind="quiet" /> : null}
-      {open && asking && offered ? (
+      {names.length > 0 ? (
         <>
           <View style={styles.names}>
-            {names.slice(0, allNames ? undefined : USERNAMES).map(({ name, shown, sites: many }) => {
-              const on = mine !== null && mine.includes(name);
+            {names.slice(0, allNames ? undefined : USERNAMES).map(({ username, sites: many }) => {
+              const on = mine.includes(username);
               return (
                 <Pressable
-                  key={name}
+                  key={username}
                   accessibilityRole="checkbox"
-                  accessibilityLabel={`${shown}, ${usernameLine(many)}`}
+                  accessibilityLabel={`${username}, ${usernameLine(many)}`}
                   accessibilityState={{ checked: on, disabled: off }}
                   disabled={off}
                   onPress={() => {
                     tick();
-                    setMine((before) => (on ? (before ?? []).filter((one) => one !== name) : [...(before ?? []), name]));
+                    setMine((before) => (on ? before.filter((one) => one !== username) : [...before, username]));
                   }}
                   style={({ pressed }) => [styles.login, pressed && styles.pressed]}
                 >
                   <Icon name={on ? 'checkmark.circle.fill' : 'circle'} color={on ? colors.accent : colors.dim} />
                   <View style={styles.words}>
-                    <Text style={styles.site}>{shown}</Text>
+                    <Text style={styles.site}>{username}</Text>
                     <Text style={styles.dim}>{usernameLine(many)}</Text>
                   </View>
                 </Pressable>
@@ -244,16 +225,18 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
             <Button label={moreUsernamesLabel(names.length - USERNAMES)} onPress={() => setAllNames(true)} kind="quiet" disabled={off} />
           )}
           <Button
-            label={IMPORT.mine}
+            label={mine.length > 0 ? IMPORT.mine : IMPORT.noneMine}
             onPress={() => {
-              setPicked(best(offered, sites, mine));
-              setAsking(false);
+              setOpened(null);
+              onOwn(mine);
             }}
-            disabled={off || !said}
+            busy={busy === 'own'}
+            disabled={off}
+            kind={mine.length > 0 ? 'main' : 'quiet'}
           />
         </>
       ) : null}
-      {listed.filter((entry) => comesFirst(entry) || all).map(({ site, logins }) => (
+      {listed.filter(({ read }) => read || all).map(({ site, logins }) => (
         <View key={site} style={styles.group}>
           <View style={styles.logins}>{logins.map((login) => row(site, login, logins.length > 1))}</View>
           <Pressable
@@ -267,15 +250,15 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
           </Pressable>
         </View>
       ))}
-      {open && offered && !asking ? (
+      {open === 'sites' && offered ? (
         <>
-          {names.length > 1 ? <Button label={IMPORT.byUsername} onPress={() => setAsking(true)} kind="quiet" disabled={off} /> : null}
+          <Button label={IMPORT.pickMine} onPress={() => setPicked(best(offered, sites))} kind="quiet" disabled={off} />
           {all || more === 0 ? null : <Button label={moreSitesLabel(more)} onPress={() => setAll(true)} kind="quiet" disabled={off} />}
           {offered.putAside > 0 ? <Text style={styles.dim}>{putAsideLine(offered.putAside)}</Text> : null}
           <Button
             label={importLabel(chosen.map(({ site }) => site))}
             onPress={() => {
-              setOpened(false);
+              setOpened(null);
               onSignIn(chosen);
             }}
             disabled={off || chosen.length === 0}
@@ -283,8 +266,14 @@ export function Import({ stored, sites, google, busy, disabled, pick, store, pic
         </>
       ) : null}
       <Problem text={problem} />
-      {open && !offered && problem ? <Button label="Show the sites" onPress={() => setTries(tries + 1)} disabled={off} /> : null}
-      {sorted && !open ? <Button label="Choose sites" onPress={() => setOpened(true)} disabled={off} /> : null}
+      {open && !offered && problem ? <Button label="Try again" onPress={() => setTries(tries + 1)} disabled={off} /> : null}
+      {open ? null : (
+        <>
+          <Text style={styles.dim}>{nextLine(stored)}</Text>
+          <Button label={IMPORT.byHand} onPress={() => setOpened('sites')} disabled={off || (waiting > 0 && !stored.givenUp)} kind="quiet" />
+          <Button label={IMPORT.changeMine} onPress={() => setOpened('names')} disabled={off} kind="quiet" />
+        </>
+      )}
       {file('quiet')}
       <Button label="Remove all stored logins" onPress={() => onForget()} busy={busy === 'forget'} disabled={off} kind="quiet" />
     </Card>

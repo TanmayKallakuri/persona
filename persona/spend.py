@@ -3,15 +3,29 @@
 It prices each call from the token counts the API returns and the model's prices in
 models.toml, keeps the day's total in a git-ignored local file, and refuses a call once
 the total has reached the cap. PERSONA_SPEND_FILE names another place for that file.
+
+Several scripts may spend at the same time (step CM): each reads and writes the file with no
+other in between, so nothing that was spent is lost from the total.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import tempfile
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+
+try:
+    import fcntl
+except ImportError:  # Windows: scripts run one after another there
+    fcntl = None
+
+# Whether scripts that run at the same time can share the spend file here.
+SHARED = fcntl is not None
 
 from persona.config import DEFAULT_DAILY_CAP_USD, REPO_ROOT
 from persona.models import Model
@@ -29,6 +43,19 @@ def spend_path(environ=None) -> Path:
     return Path(named) if named else SPEND_PATH
 
 
+@contextmanager
+def _alone(path: Path) -> Iterator[None]:
+    """Hold the spend file for this process and thread alone. The lock is a file in this
+    machine's temp folder: a host's Volume may not know locks."""
+    if not SHARED:
+        yield
+        return
+    name = hashlib.sha256(str(path.absolute()).encode()).hexdigest()[:16]
+    with open(Path(tempfile.gettempdir()) / f"persona-spend-{name}.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # let go when the file is closed, or its process ends
+        yield
+
+
 class SpendCapReached(Exception):
     """The day's total has reached the cap, so the call was not made."""
 
@@ -43,6 +70,10 @@ class SpendGuard:
         self.path = spend_path() if path is None else path
 
     def total_today(self) -> float:
+        with _alone(self.path):
+            return self._total()
+
+    def _total(self) -> float:
         try:
             text = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -73,11 +104,12 @@ class SpendGuard:
     def record(self, model: Model, input_tokens: int, output_tokens: int) -> float:
         """Add one call's cost to the day's total and return that cost."""
         cost = model.cost_usd(input_tokens, output_tokens)
-        total = self.total_today() + cost
-        self.path.write_text(
-            json.dumps({"date": date.today().isoformat(), "total_usd": total}),
-            encoding="utf-8",
-        )
+        with _alone(self.path):
+            total = self._total() + cost
+            self.path.write_text(
+                json.dumps({"date": date.today().isoformat(), "total_usd": total}),
+                encoding="utf-8",
+            )
         return cost
 
     def call(self, model: Model, make_call: Callable[[], Any]) -> Any:

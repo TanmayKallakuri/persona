@@ -1,4 +1,4 @@
-/** The app's door: the nineteen backend functions a signed-in user may call, and the chat.
+/** The app's door: the twenty backend functions a signed-in user may call, and the chat.
  * The app calls nothing else and reads no table. */
 
 import type { FoundSite } from './logins';
@@ -6,13 +6,15 @@ import type { FoundSite } from './logins';
 /** What the backend says about a site. `new`: a sign-in was asked for and is on its way.
  * `signin_retry`: it never reported an end, and the user may ask again. `signin_failed`: it
  * ended and kept no session, and the app cannot ask again. `nothing_found`: it was good, and
- * the site showed no history to read. */
+ * the site showed no history to read. `needs_you`: only the user can go on, at a puzzle or a
+ * code, in a sign-in that did not stop for them. */
 export type SiteStatus =
   | 'not_connected'
   | 'new'
   | 'signin_retry'
   | 'signin_failed'
   | 'nothing_found'
+  | 'needs_you'
   | 'signed_in'
   | 'needs_sign_in'
   | 'unknown';
@@ -23,16 +25,22 @@ export type SiteStatus =
 export type Site = { site: string; status: SiteStatus; paused: boolean; codeWanted?: boolean; viewWanted?: boolean; loginSaved?: boolean };
 /** The user's password file as the backend holds it, as counts: the logins stored, their
  * sites, and how many of those the model has not looked at yet. `givenUp`: it gave no answer
- * for them, and the user may have it look again. */
-export type Stored = { saved: number; sites: number; waiting: number; givenUp: boolean };
+ * for them, and the user may have it look again. `unsaid`: the logins the user has not said
+ * whose they are of. `next`: the sites the next dream signs in to by itself. `again`: those that were tried, did
+ * not work, and may be tried once more when the user wants that. */
+export type Stored = { saved: number; sites: number; waiting: number; givenUp: boolean; unsaid: number; next: number; again: number };
+/** A username of the password file, and on how many sites it is. `own`: whether the user said
+ * that it is theirs. Null: they did not say yet. */
+export type Username = { username: string; sites: number; own: boolean | null };
 /** A stored login the user can pick: by its id, and never with its password. `host`: where it
  * was saved. */
 export type StoredLogin = { id: string; username: string; host: string | null };
 /** A site of the password file that can be signed in to. `read`: the model found it worth
  * reading. */
 export type PickSite = { site: string; read: boolean; logins: StoredLogin[] };
-/** The most telling site first. `putAside`: how many sites are never signed in to. */
-export type Picks = { sites: PickSite[]; putAside: number };
+/** The most telling site first, and the username on the most sites. `putAside`: how many
+ * sites are never signed in to. */
+export type Picks = { sites: PickSite[]; usernames: Username[]; putAside: number };
 export type DreamStatus = 'open' | 'finished' | 'stopped' | 'unknown';
 /** One of the reads that follow a dream's sites, and how far it is. */
 export type ReadName = 'calendar' | 'mail' | 'bank' | 'github' | 'traits';
@@ -106,7 +114,7 @@ export class DoorError extends Error {
   }
 }
 
-export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done' | 'app_logins_put' | 'app_logins' | 'app_logins_forget' | 'app_logins_sort' | 'app_signin_saved';
+export type DoorFunction = 'app_state' | 'app_connect' | 'app_start_dream' | 'app_delete_everything' | 'app_google_begin' | 'app_google_finish' | 'app_plaid_begin' | 'app_plaid_finish' | 'app_github_begin' | 'app_github_finish' | 'app_skip_dream' | 'app_signin_code' | 'app_signin_view' | 'app_signin_done' | 'app_logins_put' | 'app_logins' | 'app_logins_forget' | 'app_logins_sort' | 'app_logins_own' | 'app_signin_saved';
 
 /** What the backend client gives the door: one call by name. */
 export type RpcError = { message?: string; code?: string };
@@ -129,7 +137,7 @@ export const MAX_HISTORY = 20;
 export const MAX_LOGINS = 200;
 const MODEL = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 
-const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'nothing_found', 'signed_in', 'needs_sign_in'];
+const SITE_STATUSES: readonly string[] = ['not_connected', 'new', 'signin_retry', 'signin_failed', 'nothing_found', 'needs_you', 'signed_in', 'needs_sign_in'];
 const DREAM_STATUSES: readonly string[] = ['open', 'finished', 'stopped'];
 const GOOGLE_STATUSES: readonly string[] = ['not_connected', 'connected', 'needs_sign_in'];
 /** A state of a Google or GitHub sign-in or of a bank's try, and the link code that ends one: 64 hex characters. */
@@ -250,13 +258,16 @@ const READ_STATES: readonly string[] = ['waiting', 'running', 'done', 'failed', 
  * does not store one yet: there is nothing to offer. */
 function storedOf(value: unknown): Stored | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { saved, sites, waiting, given_up } = value as Record<string, unknown>;
-  return { saved: count(saved), sites: count(sites), waiting: Math.min(count(waiting), count(sites)), givenUp: given_up === true };
+  const { saved, sites, waiting, given_up, unsaid, next, again } = value as Record<string, unknown>;
+  return {
+    saved: count(saved), sites: count(sites), waiting: Math.min(count(waiting), count(sites)), givenUp: given_up === true,
+    unsaid: Math.min(count(unsaid), count(saved)), next: Math.min(count(next), count(sites)), again: Math.min(count(again), count(sites)),
+  };
 }
 
 /** The stored logins the user can pick from. Anything the app cannot use is left out. */
 function picksOf(value: unknown): Picks {
-  const { sites, put_aside } = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
+  const { sites, usernames, put_aside } = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   if (!Array.isArray(sites)) throw new DoorError('unknown');
   const picks = sites.flatMap((entry): PickSite[] => {
     const { site, pick, logins } = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
@@ -268,7 +279,11 @@ function picksOf(value: unknown): Picks {
     });
     return usable.length > 0 ? [{ site, read: pick === 'read', logins: usable }] : [];
   });
-  return { sites: picks, putAside: count(put_aside) };
+  const names = (Array.isArray(usernames) ? usernames : []).flatMap((entry): Username[] => {
+    const { username, sites: many, own } = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<string, unknown>;
+    return typeof username === 'string' && username !== '' ? [{ username, sites: count(many), own: typeof own === 'boolean' ? own : null }] : [];
+  });
+  return { sites: picks, usernames: names, putAside: count(put_aside) };
 }
 
 /** The reads of a dream. One the app does not know, by its name or its state, is left out. */
@@ -361,6 +376,9 @@ export type Door = {
   logins(): Promise<Picks>;
   /** Take the stored logins of a site out, or with no site all of them. */
   forgetLogins(site?: string): Promise<void>;
+  /** Say which usernames of the file are the user's own. Every other one is then marked as
+   * somebody else's, and no dream signs in with it. */
+  ownLogins(usernames: string[]): Promise<void>;
   /** Have the model look again at the sites it gave no answer for. */
   sortAgain(): Promise<void>;
   /** Ask for a sign-in with a stored login. It is used for the site from then on. */
@@ -374,7 +392,10 @@ export type Door = {
   /** The user is back from that page. The backend then looks whether the site shows them
    * signed in. */
   signinDone(site: string): Promise<void>;
-  startDream(): Promise<State>;
+  /** Before it reads, a dream signs in to the sites of the file it was not signed in to yet.
+   * `askMe`: when one of them needs the user, wait for them. If not, it goes on, and what
+   * needs them is listed. `again`: it also tries the sites once more that did not work. */
+  startDream(askMe?: boolean, again?: boolean): Promise<State>;
   /** End the dream that is running. For a test account only: the backend refuses any other. */
   skipDream(): Promise<State>;
   deleteEverything(): Promise<void>;
@@ -453,6 +474,9 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (site !== undefined && !SITE_KEY.test(site)) throw new DoorError('unknown');
       await call('app_logins_forget', site === undefined ? undefined : { p_site: site });
     },
+    async ownLogins(usernames) {
+      await call('app_logins_own', { p_usernames: usernames });
+    },
     async sortAgain() {
       await call('app_logins_sort');
     },
@@ -476,8 +500,9 @@ export function makeDoor(rpc: Rpc, ask?: Ask): Door {
       if (!SITE_KEY.test(site)) return;
       await call('app_signin_done', { p_site: site });
     },
-    async startDream() {
-      return parseState(await call('app_start_dream'));
+    async startDream(askMe = false, again = false) {
+      const wanted = { ...(askMe ? { p_ask_me: true } : {}), ...(again ? { p_again: true } : {}) };
+      return parseState(await call('app_start_dream', askMe || again ? wanted : undefined));
     },
     async skipDream() {
       return parseState(await call('app_skip_dream'));
